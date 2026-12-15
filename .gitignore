@@ -1,0 +1,27 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# macOS & Xcode
+.DS_Store
+*.dSYM/
+integrations/swift/SiliconLLMKit/.build/
+integrations/swift/SiliconLLMKit/.swiftpm/
+
+# Compiled Local Native Libraries (rebuilt via `sh native/build.sh`)
+native/*.dylib
+
+# Heavy Local Traces, Temporary Checkpoints & Partial Downloads
+profiles/*.gputrace/
+profiles/*.trace/
+profiles/timeline_perfetto.json
+profiles/*.html
+*.part
+tmp_*/
+exported_*/

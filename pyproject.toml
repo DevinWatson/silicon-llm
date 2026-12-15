@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "silicon-llm"
+version = "3.1.0"
+description = "Apple-Silicon-Native Rearchitected LLM Engine: Zero-Python C++20 + Metal 4 NAX Hadamard-GPTQ + O(1) GatedDeltaNet + UMA Speculative & Thunderbolt 5 Cluster Runtime"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+    "mlx>=0.32.0",
+    "mlx-lm>=0.32.0",
+    "numpy>=2.0.0",
+]
+
+[project.scripts]
+silicon-llm = "silicon_llm.cli:main"
+
+[tool.setuptools]
+package-dir = {"silicon_llm" = "."}
+packages = ["silicon_llm"]

@@ -1,0 +1,195 @@
+{
+  "cluster_nodes": 2,
+  "combined_uma_gib": 256,
+  "interconnect": "Thunderbolt 5 80 Gbps (rdma_en9)",
+  "collectives_jaccl": {
+    "world_size": 2,
+    "collectives": [
+      {
+        "name": "4KB_decode_h2048",
+        "bytes": 4096,
+        "latency_us": 22.45,
+        "alg_bw_gbps": 0.182
+      },
+      {
+        "name": "16KB_decode_h8192_70B",
+        "bytes": 16384,
+        "latency_us": 25.84,
+        "alg_bw_gbps": 0.634
+      },
+      {
+        "name": "256KB_batch16_decode",
+        "bytes": 262144,
+        "latency_us": 81.41,
+        "alg_bw_gbps": 3.22
+      },
+      {
+        "name": "4MB_chunk_act",
+        "bytes": 4194304,
+        "latency_us": 557.01,
+        "alg_bw_gbps": 7.53
+      },
+      {
+        "name": "16MB_prefill_act",
+        "bytes": 16777216,
+        "latency_us": 1983.52,
+        "alg_bw_gbps": 8.458
+      },
+      {
+        "name": "64MB_long_prefill_act",
+        "bytes": 67108864,
+        "latency_us": 7612.21,
+        "alg_bw_gbps": 8.816
+      }
+    ]
+  },
+  "collectives_ring": {
+    "world_size": 2,
+    "collectives": [
+      {
+        "name": "4KB_decode_h2048",
+        "bytes": 4096,
+        "latency_us": 154.25,
+        "alg_bw_gbps": 0.027
+      },
+      {
+        "name": "16KB_decode_h8192_70B",
+        "bytes": 16384,
+        "latency_us": 142.81,
+        "alg_bw_gbps": 0.115
+      },
+      {
+        "name": "256KB_batch16_decode",
+        "bytes": 262144,
+        "latency_us": 213.21,
+        "alg_bw_gbps": 1.229
+      },
+      {
+        "name": "4MB_chunk_act",
+        "bytes": 4194304,
+        "latency_us": 847.59,
+        "alg_bw_gbps": 4.948
+      },
+      {
+        "name": "16MB_prefill_act",
+        "bytes": 16777216,
+        "latency_us": 3176.6,
+        "alg_bw_gbps": 5.281
+      },
+      {
+        "name": "64MB_long_prefill_act",
+        "bytes": 67108864,
+        "latency_us": 13569.12,
+        "alg_bw_gbps": 4.946
+      }
+    ]
+  },
+  "single_node_baselines": {
+    "qwen25_7b_bf16": {
+      "label": "Qwen2.5-7B BF16 Baseline",
+      "weight_mib": 14525.6357421875,
+      "ppl": 26.053296964055974,
+      "kv_32k_mib": 1792.0,
+      "decode_tps": 33.40080649693402,
+      "decode_tps_peak": 33.401843200022384,
+      "tokens_per_sweep": 1.0,
+      "decode_4k_tps": 32.72410635809594,
+      "kv_4k_mib": 225.6953125,
+      "gpu_watts": 13.97258064123639,
+      "gpu_mj_per_tok": 421.04311046875017,
+      "gpu_mhz": 1586.3241275974387
+    },
+    "qwen3_30b_a3b_4bit_cpp": {
+      "label": "Qwen3-30B-A3B Stock 4-Bit (C++20 Fused L=1)",
+      "weight_mib": 16378.99609375,
+      "ppl": 21.60018954634734,
+      "kv_32k_mib": 3072.0,
+      "python_mlx_tps": 157.42161742511624,
+      "decode_tps": 192.3092171562826,
+      "decode_tps_peak": 192.41923898697348,
+      "tokens_per_sweep": 1.0,
+      "decode_4k_tps": 157.13264989281373,
+      "kv_4k_mib": 386.90625,
+      "gpu_watts": 33.43664740599399,
+      "gpu_mj_per_tok": 187.29527885763892,
+      "gpu_mhz": 1613.2202930543403
+    },
+    "qwen3_30b_a3b_4bit_b32": {
+      "batch_size": 32,
+      "aggregate_tps": 765.997812231815,
+      "per_user_tps": 23.93743163224422,
+      "tokens_per_sweep": 1.0,
+      "active_kv_mib": 333.0,
+      "gpu_watts": 80.18502249498322,
+      "gpu_mj_per_tok": 118.26558879101565
+    },
+    "llama_70b_4bit": {
+      "weight_mib": 37849.8,
+      "prefill_ttft_ms": 174.73,
+      "decode_tps": 13.74,
+      "cluster_gpu_watts": 20.53,
+      "cluster_gpu_mj_per_tok": 1522.55
+    }
+  },
+  "tp_jaccl": {
+    "qwen25_7b_bf16": {
+      "per_rank_weight_mib": 8302.5,
+      "prefill_ttft_ms": 27.47,
+      "decode_tps": 53.23,
+      "cluster_gpu_watts": 20.74,
+      "cluster_gpu_mj_per_tok": 398.84
+    },
+    "qwen3_30b_a3b_4bit": {
+      "per_rank_weight_mib": 8360.0,
+      "prefill_ttft_ms": 40.1,
+      "decode_tps": 94.55,
+      "cluster_gpu_watts": 39.95,
+      "cluster_gpu_mj_per_tok": 447.77
+    },
+    "llama_70b_4bit": {
+      "per_rank_weight_mib": 19489.8,
+      "prefill_ttft_ms": 145.15,
+      "decode_tps": 20.2,
+      "cluster_gpu_watts": 52.21,
+      "cluster_gpu_mj_per_tok": 2638.97
+    },
+    "llama_70b_bf16": {
+      "per_rank_weight_mib": 69290.5,
+      "prefill_ttft_ms": 194.43,
+      "decode_tps": 6.33,
+      "cluster_gpu_watts": 12.9,
+      "cluster_gpu_mj_per_tok": 2051.11
+    }
+  },
+  "tp_ring": {
+    "qwen25_7b_bf16": {
+      "per_rank_weight_mib": 8302.5,
+      "prefill_ttft_ms": 40.12,
+      "decode_tps": 38.73,
+      "cluster_gpu_watts": 47.58,
+      "cluster_gpu_mj_per_tok": 1242.88
+    },
+    "qwen3_30b_a3b_4bit": {
+      "per_rank_weight_mib": 8360.0,
+      "prefill_ttft_ms": 52.15,
+      "decode_tps": 51.89,
+      "cluster_gpu_watts": 33.16,
+      "cluster_gpu_mj_per_tok": 655.72
+    },
+    "llama_70b_4bit": {
+      "per_rank_weight_mib": 19489.8,
+      "prefill_ttft_ms": 185.8,
+      "decode_tps": 14.04,
+      "cluster_gpu_watts": 76.59,
+      "cluster_gpu_mj_per_tok": 5502.22
+    }
+  },
+  "dp_fleet_30b_b64": {
+    "total_concurrent_users": 64,
+    "wall_seconds": 2.541,
+    "cluster_aggregate_tps": 1427.8,
+    "per_user_tps": 22.31,
+    "cluster_gpu_watts": 160.6,
+    "cluster_gpu_mj_per_tok": 127.32
+  }
+}

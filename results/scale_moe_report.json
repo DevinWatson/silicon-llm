@@ -1,0 +1,1779 @@
+{
+  "qwen25_7b": {
+    "arms": {
+      "bf16_baseline": {
+        "label": "Qwen2.5-7B BF16 Baseline",
+        "weight_mib": 14525.6357421875,
+        "ppl": 26.053296964055974,
+        "kv_32k_mib": 1792.0,
+        "decode_tps": 33.40080649693402,
+        "decode_tps_peak": 33.401843200022384,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 32.72410635809594,
+        "kv_4k_mib": 225.6953125,
+        "gpu_watts": 13.97258064123639,
+        "gpu_mj_per_tok": 421.04311046875017,
+        "gpu_mhz": 1586.3241275974387
+      },
+      "stock_4bit": {
+        "label": "Qwen2.5-7B Stock 4-Bit (L=1)",
+        "weight_mib": 4085.7919921875,
+        "ppl": 29.0048697332739,
+        "kv_32k_mib": 1792.0,
+        "python_mlx_tps": 122.35692270970499,
+        "decode_tps": 124.00648646341669,
+        "decode_tps_peak": 124.20226600497365,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 116.22665217991297,
+        "kv_4k_mib": 226.5703125,
+        "gpu_watts": 27.680986653677852,
+        "gpu_mj_per_tok": 229.92574401388882,
+        "gpu_mhz": 1404.474304334157
+      },
+      "stock_4bit_treespec": {
+        "label": "Qwen2.5-7B Stock 4-Bit + C++20 TreeSpec",
+        "weight_mib": 4085.7919921875,
+        "ppl": 29.0048697332739,
+        "kv_32k_mib": 1792.0,
+        "decode_tps": 262.92777844918675,
+        "decode_tps_peak": 276.6133987235211,
+        "tokens_per_sweep": 2.4648900108186083,
+        "decode_4k_tps": 126.04290727440853,
+        "kv_4k_mib": 227.4453125,
+        "gpu_watts": 52.151933619885895,
+        "gpu_mj_per_tok": 216.67532624218754,
+        "gpu_mhz": 1582.0987093075844
+      },
+      "naive_2bit": {
+        "label": "Qwen2.5-7B Naive 2-Bit (No Hadamard)",
+        "weight_mib": 2530.0419921875,
+        "ppl": 2021.3688001444884,
+        "kv_32k_mib": 1792.0
+      },
+      "ultrafast_2bit": {
+        "label": "SiliconLLM-UltraFast 7B (2-Bit Hadamard-GPTQ + TreeSpec)",
+        "weight_mib": 2533.029296875,
+        "ppl": 39.72362854937884,
+        "kv_32k_mib": 1792.0,
+        "gptq_seconds": 40.09741012501763,
+        "l1_decode_tps": 185.9988849856316,
+        "decode_tps": 285.5079697548953,
+        "decode_tps_peak": 419.70215284831306,
+        "tokens_per_sweep": 3.5425499071646294,
+        "decode_4k_tps": 164.76532709840413,
+        "kv_4k_mib": 227.4453125,
+        "gpu_watts": 73.70339440596568,
+        "gpu_mj_per_tok": 349.38196817708325,
+        "gpu_mhz": 1618.5774503300995
+      },
+      "fast_3bit": {
+        "label": "SiliconLLM-Fast 7B (3-Bit Hadamard-GPTQ + TreeSpec)",
+        "weight_mib": 3310.904296875,
+        "ppl": 30.396083363348396,
+        "kv_32k_mib": 1792.0,
+        "gptq_seconds": 40.0410028329934,
+        "l1_decode_tps": 145.47353357892837,
+        "decode_tps": 349.4090946086504,
+        "decode_tps_peak": 530.4314140695889,
+        "tokens_per_sweep": 3.4613204256061394,
+        "decode_4k_tps": 312.39049752337064,
+        "kv_4k_mib": 227.4453125,
+        "gpu_watts": 67.30152025899726,
+        "gpu_mj_per_tok": 198.20128305729165,
+        "gpu_mhz": 1618.6331591620676
+      },
+      "o1_3bit": {
+        "label": "SiliconLLM-O1 7B (3-Bit GPTQ + 21/28 O(1) DeltaNet + TreeSpec)",
+        "weight_mib": 3315.9301528930664,
+        "ppl": 32.89979141078989,
+        "kv_32k_mib": 453.25,
+        "convert_seconds": 46.035430082993116,
+        "decode_tps": 289.1733881927887,
+        "decode_tps_peak": 603.8030080800253,
+        "tokens_per_sweep": 3.500627972850195,
+        "decode_4k_tps": 126.06047751408738,
+        "kv_4k_mib": 62.111328125,
+        "gpu_watts": 59.95980809121798,
+        "gpu_mj_per_tok": 231.92608619010414,
+        "gpu_mhz": 1617.1328161050735
+      }
+    },
+    "multi_user": {
+      "bf16_baseline": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 33.408459932328775,
+            "per_user_tps": 33.408459932328775,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 6.0703125,
+            "gpu_watts": 14.175092809915144,
+            "gpu_mj_per_tok": 430.06265670833324
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 118.54202761650035,
+            "per_user_tps": 29.635506904125087,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 24.28125,
+            "gpu_watts": 27.571908058744565,
+            "gpu_mj_per_tok": 239.3013289635417
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 235.46565791525546,
+            "per_user_tps": 29.433207239406933,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 48.5625,
+            "gpu_watts": 32.592455276896324,
+            "gpu_mj_per_tok": 147.65996653385417
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 465.03464115703645,
+            "per_user_tps": 29.064665072314778,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 97.125,
+            "gpu_watts": 36.22794020289299,
+            "gpu_mj_per_tok": 88.87738539062498
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 948.7799952513687,
+            "per_user_tps": 29.649374851605273,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 194.25,
+            "gpu_watts": 42.466550222496004,
+            "gpu_mj_per_tok": 57.40280569726562
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 32.710302027847916,
+            "per_user_tps": 32.710302027847916,
+            "active_kv_mib": 224.8203125
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 111.28858033099542,
+            "per_user_tps": 27.822145082748854,
+            "active_kv_mib": 899.28125
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 208.3813134925381,
+            "per_user_tps": 26.047664186567264,
+            "active_kv_mib": 1798.5625
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 358.2370035772144,
+            "per_user_tps": 22.3898127235759,
+            "active_kv_mib": 3597.125
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131584,
+            "aggregate_tps": 588.6954223555387,
+            "per_user_tps": 18.396731948610583,
+            "active_kv_mib": 7194.25
+          }
+        }
+      },
+      "stock_4bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 124.4851811595496,
+            "per_user_tps": 124.4851811595496,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 6.9453125,
+            "gpu_watts": 28.522846246173508,
+            "gpu_mj_per_tok": 244.58258920312505
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 422.84309123468927,
+            "per_user_tps": 105.71077280867232,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 27.78125,
+            "gpu_watts": 62.12381496547222,
+            "gpu_mj_per_tok": 168.453719421875
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 818.4541388666363,
+            "per_user_tps": 102.30676735832954,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 55.5625,
+            "gpu_watts": 66.86021089087802,
+            "gpu_mj_per_tok": 100.1453001953125
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1493.8235287579555,
+            "per_user_tps": 93.36397054737222,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 111.125,
+            "gpu_watts": 73.36493964254211,
+            "gpu_mj_per_tok": 66.93173960449218
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2175.434512856552,
+            "per_user_tps": 67.98232852676725,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 222.25,
+            "gpu_watts": 91.07020611058473,
+            "gpu_mj_per_tok": 62.62419413134768
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 116.03659317894325,
+            "per_user_tps": 116.03659317894325,
+            "active_kv_mib": 225.2578125
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 345.7229932095495,
+            "per_user_tps": 86.43074830238737,
+            "active_kv_mib": 901.03125
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 575.1705290748312,
+            "per_user_tps": 71.8963161343539,
+            "active_kv_mib": 1802.0625
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 825.2703930043909,
+            "per_user_tps": 51.579399562774434,
+            "active_kv_mib": 3604.125
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131840,
+            "aggregate_tps": 1000.1268272244095,
+            "per_user_tps": 31.253963350762795,
+            "active_kv_mib": 7208.25
+          }
+        }
+      },
+      "ultrafast_2bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 194.17009468575222,
+            "per_user_tps": 194.17009468575222,
+            "tokens_per_sweep": 2.1,
+            "active_kv_mib": 6.9453125,
+            "gpu_watts": 69.04092977771614,
+            "gpu_mj_per_tok": 394.8750573437501
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 806.7913590358409,
+            "per_user_tps": 201.6978397589602,
+            "tokens_per_sweep": 2.2884615384615383,
+            "active_kv_mib": 33.46875,
+            "gpu_watts": 67.10897845792944,
+            "gpu_mj_per_tok": 141.26119939453125
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 1110.5891280663666,
+            "per_user_tps": 138.82364100829582,
+            "tokens_per_sweep": 1.9278846153846154,
+            "active_kv_mib": 71.75,
+            "gpu_watts": 84.45103606494538,
+            "gpu_mj_per_tok": 143.29382116992187
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1696.133829773553,
+            "per_user_tps": 106.00836436084707,
+            "tokens_per_sweep": 1.528125,
+            "active_kv_mib": 135.625,
+            "gpu_watts": 87.18888579283846,
+            "gpu_mj_per_tok": 96.0540790253906
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2296.993513499964,
+            "per_user_tps": 71.78104729687388,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 222.25,
+            "gpu_watts": 94.69925440873365,
+            "gpu_mj_per_tok": 62.7180550024414
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 141.7364197806805,
+            "per_user_tps": 141.7364197806805,
+            "active_kv_mib": 225.2578125
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 251.7879180294921,
+            "per_user_tps": 62.94697950737302,
+            "active_kv_mib": 901.90625
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 467.2233216105478,
+            "per_user_tps": 58.40291520131848,
+            "active_kv_mib": 1802.0625
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 827.4846322274908,
+            "per_user_tps": 51.717789514218175,
+            "active_kv_mib": 3604.125
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131840,
+            "aggregate_tps": 1032.7057996919073,
+            "per_user_tps": 32.2720562403721,
+            "active_kv_mib": 7208.25
+          }
+        }
+      },
+      "fast_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 195.18212564971404,
+            "per_user_tps": 195.18212564971404,
+            "tokens_per_sweep": 1.75,
+            "active_kv_mib": 6.9453125,
+            "gpu_watts": 65.60306198587126,
+            "gpu_mj_per_tok": 370.559451203125
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 1001.3987971840337,
+            "per_user_tps": 250.34969929600842,
+            "tokens_per_sweep": 2.392857142857143,
+            "active_kv_mib": 43.3125,
+            "gpu_watts": 72.5001081569458,
+            "gpu_mj_per_tok": 175.69013514453124
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 997.2237633902679,
+            "per_user_tps": 124.65297042378349,
+            "tokens_per_sweep": 1.8453389830508475,
+            "active_kv_mib": 75.25,
+            "gpu_watts": 83.8931051560363,
+            "gpu_mj_per_tok": 165.4128437265625
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1426.3350594361277,
+            "per_user_tps": 89.14594121475798,
+            "tokens_per_sweep": 1.3689516129032258,
+            "active_kv_mib": 129.5,
+            "gpu_watts": 85.00218243162278,
+            "gpu_mj_per_tok": 102.00558652343751
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2162.80885221528,
+            "per_user_tps": 67.5877766317275,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 222.25,
+            "gpu_watts": 93.46998531105277,
+            "gpu_mj_per_tok": 64.90596134570312
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 157.63515250741807,
+            "per_user_tps": 157.63515250741807,
+            "active_kv_mib": 225.2578125
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 334.32088257094466,
+            "per_user_tps": 83.58022064273617,
+            "active_kv_mib": 902.34375
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 632.9715390711573,
+            "per_user_tps": 79.12144238389466,
+            "active_kv_mib": 1802.0625
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 911.4235973696701,
+            "per_user_tps": 56.96397483560438,
+            "active_kv_mib": 3604.125
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131840,
+            "aggregate_tps": 1004.2878944949282,
+            "per_user_tps": 31.383996702966506,
+            "active_kv_mib": 7208.25
+          }
+        }
+      },
+      "o1_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 185.15087512795466,
+            "per_user_tps": 185.15087512795466,
+            "tokens_per_sweep": 1.8529411764705883,
+            "active_kv_mib": 6.986328125,
+            "gpu_watts": 61.095519943462584,
+            "gpu_mj_per_tok": 358.2933641093751
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 572.4521554239055,
+            "per_user_tps": 143.11303885597638,
+            "tokens_per_sweep": 1.5689655172413792,
+            "active_kv_mib": 29.4765625,
+            "gpu_watts": 66.11409564579603,
+            "gpu_mj_per_tok": 188.74514389453122
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 936.1467959697585,
+            "per_user_tps": 117.01834949621981,
+            "tokens_per_sweep": 1.3146551724137931,
+            "active_kv_mib": 57.3125,
+            "gpu_watts": 69.75311327440481,
+            "gpu_mj_per_tok": 109.53178451953126
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1199.1616043239435,
+            "per_user_tps": 74.94760027024647,
+            "tokens_per_sweep": 1.3114406779661016,
+            "active_kv_mib": 114.84375,
+            "gpu_watts": 81.64184085453115,
+            "gpu_mj_per_tok": 103.98084040722658
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 1953.459505564477,
+            "per_user_tps": 61.04560954888991,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 223.5625,
+            "gpu_watts": 88.72382745757865,
+            "gpu_mj_per_tok": 66.74334216796875
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 115.99567790017564,
+            "per_user_tps": 115.99567790017564,
+            "active_kv_mib": 61.564453125
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 330.50841512451143,
+            "per_user_tps": 82.62710378112786,
+            "active_kv_mib": 246.2578125
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 647.0637248028224,
+            "per_user_tps": 80.8829656003528,
+            "active_kv_mib": 492.625
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 844.2930620789114,
+            "per_user_tps": 52.76831637993196,
+            "active_kv_mib": 985.6875
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131840,
+            "aggregate_tps": 1405.2659117094495,
+            "per_user_tps": 43.914559740920296,
+            "active_kv_mib": 1970.0625
+          }
+        }
+      }
+    }
+  },
+  "olmoe_1b_7b": {
+    "arms": {
+      "bf16_baseline": {
+        "label": "OLMoE-1B-7B BF16 Baseline",
+        "weight_mib": 13197.25390625,
+        "ppl": 45.753377408136174,
+        "kv_32k_mib": 4096.0,
+        "python_mlx_tps": 192.22847727647058,
+        "decode_tps": 185.95834883650377,
+        "decode_tps_peak": 186.03742360705408,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 157.35348333685238,
+        "kv_4k_mib": 515.875,
+        "gpu_watts": 15.488679767792663,
+        "gpu_mj_per_tok": 91.38891127083333,
+        "gpu_mhz": 1607.4367043691238
+      },
+      "stock_4bit": {
+        "label": "OLMoE-1B-7B Stock 4-Bit",
+        "weight_mib": 3711.91015625,
+        "ppl": 48.00770380965844,
+        "kv_32k_mib": 4096.0,
+        "python_mlx_tps": 478.63272183656176,
+        "decode_tps": 531.3146166952022,
+        "decode_tps_peak": 532.7766904844975,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 339.4625193148757,
+        "kv_4k_mib": 517.875,
+        "gpu_watts": 31.493580169571118,
+        "gpu_mj_per_tok": 64.67621541927083,
+        "gpu_mhz": 1607.569591203728
+      },
+      "stock_4bit_treespec": {
+        "label": "OLMoE-1B-7B Stock 4-Bit + Expert-Aware C++20 TreeSpec",
+        "weight_mib": 3711.91015625,
+        "ppl": 48.00770380965844,
+        "kv_32k_mib": 4096.0,
+        "decode_tps": 422.34393494538597,
+        "decode_tps_peak": 436.64006146571836,
+        "tokens_per_sweep": 1.1059448636350957,
+        "decode_4k_tps": 287.0355355855908,
+        "kv_4k_mib": 517.875,
+        "gpu_watts": 32.76849950302619,
+        "gpu_mj_per_tok": 86.5425493671875,
+        "gpu_mhz": 1612.560094481338
+      },
+      "naive_2bit": {
+        "label": "OLMoE-1B-7B Naive 2-Bit (No Hadamard)",
+        "weight_mib": 2114.78515625,
+        "ppl": 146.72613605024816,
+        "kv_32k_mib": 4096.0
+      },
+      "naive_3bit": {
+        "label": "OLMoE-1B-7B Naive 3-Bit (No Hadamard)",
+        "weight_mib": 2914.78515625,
+        "ppl": 50.31006427196922,
+        "kv_32k_mib": 4096.0
+      },
+      "ultrafast_2bit": {
+        "label": "OLMoE-1B-7B SiliconLLM-UltraFast (2-Bit Per-Expert GPTQ + C++20)",
+        "weight_mib": 2115.0703125,
+        "ppl": 52.71574789744556,
+        "kv_32k_mib": 4096.0,
+        "gptq_seconds": 36.322355709038675,
+        "l1_decode_tps": 631.0608644439673,
+        "decode_tps": 772.8592521369634,
+        "decode_tps_peak": 907.0729412563636,
+        "tokens_per_sweep": 2.4927245079765696,
+        "decode_4k_tps": 324.72355316657286,
+        "kv_4k_mib": 517.875,
+        "gpu_watts": 54.473819383342956,
+        "gpu_mj_per_tok": 78.07901698958334,
+        "gpu_mhz": 1619.4854517456627
+      },
+      "fast_3bit": {
+        "label": "OLMoE-1B-7B SiliconLLM-Fast (3-Bit Per-Expert GPTQ + C++20)",
+        "weight_mib": 2915.0703125,
+        "ppl": 46.754049686053875,
+        "kv_32k_mib": 4096.0,
+        "gptq_seconds": 36.047407959005795,
+        "l1_decode_tps": 542.1223541211601,
+        "decode_tps": 544.3980928285938,
+        "decode_tps_peak": 545.3848579966415,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 348.9726516147139,
+        "kv_4k_mib": 517.875,
+        "gpu_watts": 36.58375278173012,
+        "gpu_mj_per_tok": 73.7788424609375,
+        "gpu_mhz": 1618.4399204732808
+      },
+      "o1_3bit": {
+        "label": "OLMoE-1B-7B SiliconLLM-O1 (3-Bit GPTQ + 12/16 O(1) DeltaNet + C++20)",
+        "weight_mib": 2917.2745361328125,
+        "ppl": 50.82062106263693,
+        "kv_32k_mib": 1036.0,
+        "convert_seconds": 38.01779029099271,
+        "decode_tps": 476.676625579894,
+        "decode_tps_peak": 476.68236699489427,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 408.34249627830565,
+        "kv_4k_mib": 141.46875,
+        "gpu_watts": 33.6668843712803,
+        "gpu_mj_per_tok": 76.64931454947916,
+        "gpu_mhz": 1618.8585660181784
+      }
+    },
+    "multi_user": {
+      "bf16_baseline": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 185.96569080985768,
+            "per_user_tps": 185.96569080985768,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 13.875,
+            "gpu_watts": 15.212294393242058,
+            "gpu_mj_per_tok": 94.22577008333336
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 285.29335488010383,
+            "per_user_tps": 71.32333872002596,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 55.5,
+            "gpu_watts": 20.125308980072337,
+            "gpu_mj_per_tok": 76.44891229687502
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 449.0768322781445,
+            "per_user_tps": 56.13460403476806,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 111.0,
+            "gpu_watts": 25.40427782863035,
+            "gpu_mj_per_tok": 60.2221362109375
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 638.1850874268846,
+            "per_user_tps": 39.88656796418029,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 222.0,
+            "gpu_watts": 29.39014343498115,
+            "gpu_mj_per_tok": 48.289750091145834
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 1287.647347459392,
+            "per_user_tps": 40.238979608106,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 444.0,
+            "gpu_watts": 19.521592824315036,
+            "gpu_mj_per_tok": 16.414321233072915
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 157.3345430611533,
+            "per_user_tps": 157.3345430611533,
+            "active_kv_mib": 513.875
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 228.05544379043928,
+            "per_user_tps": 57.01386094760982,
+            "active_kv_mib": 2055.5
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 326.9927397393255,
+            "per_user_tps": 40.874092467415686,
+            "active_kv_mib": 4111.0
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 406.8940278937758,
+            "per_user_tps": 25.430876743360987,
+            "active_kv_mib": 8222.0
+          }
+        }
+      },
+      "stock_4bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 534.7438529411625,
+            "per_user_tps": 534.7438529411625,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 15.875,
+            "gpu_watts": 29.756758664733805,
+            "gpu_mj_per_tok": 70.79438962500001
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 957.6205409606036,
+            "per_user_tps": 239.4051352401509,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 63.5,
+            "gpu_watts": 47.90564320420607,
+            "gpu_mj_per_tok": 55.443242296875006
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 1351.038159434823,
+            "per_user_tps": 168.87976992935288,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 127.0,
+            "gpu_watts": 54.502940221479946,
+            "gpu_mj_per_tok": 46.331087546875
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1740.5132960193528,
+            "per_user_tps": 108.78208100120955,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 254.0,
+            "gpu_watts": 67.29969723211998,
+            "gpu_mj_per_tok": 43.196870425781256
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2880.106119567194,
+            "per_user_tps": 90.00331623647482,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 508.0,
+            "gpu_watts": 69.40985974003104,
+            "gpu_mj_per_tok": 28.48075829345704
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 338.925815593293,
+            "per_user_tps": 338.925815593293,
+            "active_kv_mib": 514.875
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 492.1602088471147,
+            "per_user_tps": 123.04005221177867,
+            "active_kv_mib": 2059.5
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 588.5178240651169,
+            "per_user_tps": 73.56472800813961,
+            "active_kv_mib": 4119.0
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 624.3134015817136,
+            "per_user_tps": 39.0195875988571,
+            "active_kv_mib": 8238.0
+          }
+        }
+      },
+      "ultrafast_2bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 542.6613663868659,
+            "per_user_tps": 542.6613663868659,
+            "tokens_per_sweep": 1.6153846153846154,
+            "active_kv_mib": 15.875,
+            "gpu_watts": 46.00834790659964,
+            "gpu_mj_per_tok": 108.33489207812501
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 1210.732276825287,
+            "per_user_tps": 302.68306920632176,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 63.5,
+            "gpu_watts": 56.60970132786988,
+            "gpu_mj_per_tok": 57.47404964843751
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 1637.6463707368189,
+            "per_user_tps": 204.70579634210236,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 127.0,
+            "gpu_watts": 64.38389004777135,
+            "gpu_mj_per_tok": 46.410247898437504
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 2008.6308356218124,
+            "per_user_tps": 125.53942722636327,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 254.0,
+            "gpu_watts": 76.21252698407952,
+            "gpu_mj_per_tok": 43.549384125
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 3380.345454202481,
+            "per_user_tps": 105.63579544382753,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 508.0,
+            "gpu_watts": 73.00829973645551,
+            "gpu_mj_per_tok": 25.979507054687502
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 336.7498410467544,
+            "per_user_tps": 336.7498410467544,
+            "active_kv_mib": 514.875
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 554.3621370660384,
+            "per_user_tps": 138.5905342665096,
+            "active_kv_mib": 2059.5
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 629.7860552764795,
+            "per_user_tps": 78.72325690955994,
+            "active_kv_mib": 4119.0
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 632.9127073447827,
+            "per_user_tps": 39.55704420904892,
+            "active_kv_mib": 8238.0
+          }
+        }
+      },
+      "fast_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 545.3168376086361,
+            "per_user_tps": 545.3168376086361,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 15.875,
+            "gpu_watts": 33.75060802284133,
+            "gpu_mj_per_tok": 80.1496956875
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 1022.9353678381204,
+            "per_user_tps": 255.7338419595301,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 63.5,
+            "gpu_watts": 56.50517344281739,
+            "gpu_mj_per_tok": 65.44287726562501
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 1385.4848029731888,
+            "per_user_tps": 173.1856003716486,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 127.0,
+            "gpu_watts": 66.6100583459309,
+            "gpu_mj_per_tok": 53.38367400195313
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1715.269027261082,
+            "per_user_tps": 107.20431420381763,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 254.0,
+            "gpu_watts": 78.60123035345352,
+            "gpu_mj_per_tok": 50.446554954101565
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2952.698603216845,
+            "per_user_tps": 92.27183135052641,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 508.0,
+            "gpu_watts": 73.63849353506613,
+            "gpu_mj_per_tok": 28.802847566406243
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 348.13099969721685,
+            "per_user_tps": 348.13099969721685,
+            "active_kv_mib": 514.875
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 517.3463329420678,
+            "per_user_tps": 129.33658323551694,
+            "active_kv_mib": 2059.5
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 595.5440205295935,
+            "per_user_tps": 74.44300256619918,
+            "active_kv_mib": 4119.0
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 628.4746858235405,
+            "per_user_tps": 39.279667863971284,
+            "active_kv_mib": 8238.0
+          }
+        }
+      },
+      "o1_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 475.9209818875352,
+            "per_user_tps": 475.9209818875352,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 15.96875,
+            "gpu_watts": 33.858724757356924,
+            "gpu_mj_per_tok": 83.479479453125
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 891.2684877245962,
+            "per_user_tps": 222.81712193114905,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 63.875,
+            "gpu_watts": 52.25726871280407,
+            "gpu_mj_per_tok": 67.91685169140625
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 1216.613779411599,
+            "per_user_tps": 152.07672242644986,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 127.75,
+            "gpu_watts": 59.656705147613266,
+            "gpu_mj_per_tok": 55.610176505859386
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 1502.4658214178517,
+            "per_user_tps": 93.90411383861573,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 255.5,
+            "gpu_watts": 72.56956131644961,
+            "gpu_mj_per_tok": 52.53879442285158
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 2419.6263381607837,
+            "per_user_tps": 75.61332306752449,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 511.0,
+            "gpu_watts": 64.97259233990212,
+            "gpu_mj_per_tok": 30.43117839892578
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4120,
+            "aggregate_tps": 391.17031986014064,
+            "per_user_tps": 391.17031986014064,
+            "active_kv_mib": 140.71875
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16480,
+            "aggregate_tps": 659.1430408247335,
+            "per_user_tps": 164.78576020618337,
+            "active_kv_mib": 562.875
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32960,
+            "aggregate_tps": 826.5177437413179,
+            "per_user_tps": 103.31471796766473,
+            "active_kv_mib": 1125.75
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65920,
+            "aggregate_tps": 939.2053811527303,
+            "per_user_tps": 58.700336322045644,
+            "active_kv_mib": 2251.5
+          }
+        }
+      }
+    },
+    "tree_fanout_ablation": [
+      {
+        "tree_nodes": 1,
+        "label": "L = 1 (No Speculation)",
+        "decode_tps": 531.3146166952022,
+        "tokens_per_sweep": 1.0,
+        "gpu_mj_per_tok": 64.67621541927083
+      },
+      {
+        "tree_nodes": 3,
+        "label": "Tree-3 (depth=2, p>=0.16)",
+        "decode_tps": 422.34393494538597,
+        "tokens_per_sweep": 1.1059448636350957,
+        "gpu_mj_per_tok": 86.5425493671875,
+        "decode_4k_tps": 287.0355355855908
+      },
+      {
+        "tree_nodes": 5,
+        "label": "Tree-5 (depth=4, p>=0.11)",
+        "decode_tps": 382.643837159148,
+        "tokens_per_sweep": 1.122404519842483,
+        "gpu_mj_per_tok": 108.91569515364584,
+        "decode_4k_tps": 304.9738298712185
+      },
+      {
+        "tree_nodes": 8,
+        "label": "Tree-8 (depth=7, p>=0.075)",
+        "decode_tps": 350.0667056242213,
+        "tokens_per_sweep": 1.1394064872325742,
+        "gpu_mj_per_tok": 127.32624334375,
+        "decode_4k_tps": 300.3485161105826
+      },
+      {
+        "tree_nodes": 12,
+        "label": "Tree-12 (depth=9, p>=0.04)",
+        "decode_tps": 272.53645292548987,
+        "tokens_per_sweep": 1.1596587409640506,
+        "gpu_mj_per_tok": 191.6031829036458,
+        "decode_4k_tps": 278.1860700917859
+      }
+    ]
+  },
+  "qwen3_30b_a3b": {
+    "weight_mib": 16378.99609375,
+    "ppl": 21.60018954634734,
+    "kv_32k_mib": 3072.0,
+    "python_mlx_tps": 157.42161742511624,
+    "cpp_l1": {
+      "decode_tps": 192.3092171562826,
+      "decode_tps_peak": 192.41923898697348,
+      "tokens_per_sweep": 1.0,
+      "decode_4k_tps": 157.13264989281373,
+      "kv_4k_mib": 386.90625,
+      "gpu_watts": 33.43664740599399,
+      "gpu_mj_per_tok": 187.29527885763892,
+      "gpu_mhz": 1613.2202930543403
+    },
+    "cpp_treespec_best": {
+      "decode_tps": 162.88157490722858,
+      "decode_tps_peak": 226.3720227798786,
+      "tokens_per_sweep": 1.2751510375623851,
+      "decode_4k_tps": 155.75401139934468,
+      "kv_4k_mib": 386.90625,
+      "gpu_watts": 36.58533832251405,
+      "gpu_mj_per_tok": 227.15973124305557,
+      "gpu_mhz": 1616.2335915471278
+    },
+    "tree_fanout_ablation": [
+      {
+        "tree_nodes": 1,
+        "label": "C++20 Fused L = 1 (No Speculation)",
+        "decode_tps": 192.3092171562826,
+        "tokens_per_sweep": 1.0,
+        "gpu_mj_per_tok": 187.29527885763892,
+        "decode_4k_tps": 157.13264989281373
+      },
+      {
+        "tree_nodes": 3,
+        "label": "C++20 Tree-3 (depth=2, p>=0.16)",
+        "decode_tps": 162.88157490722858,
+        "tokens_per_sweep": 1.2751510375623851,
+        "gpu_mj_per_tok": 227.15973124305557,
+        "decode_4k_tps": 155.75401139934468
+      },
+      {
+        "tree_nodes": 5,
+        "label": "C++20 Tree-5 (depth=4, p>=0.11)",
+        "decode_tps": 141.5977832452673,
+        "tokens_per_sweep": 1.3664435413180334,
+        "gpu_mj_per_tok": 268.7095456666667,
+        "decode_4k_tps": 147.76687289504005
+      },
+      {
+        "tree_nodes": 8,
+        "label": "C++20 Tree-8 (depth=7, p>=0.075)",
+        "decode_tps": 133.7708501900446,
+        "tokens_per_sweep": 1.4466529300380602,
+        "gpu_mj_per_tok": 299.3514109270834,
+        "decode_4k_tps": 143.51511335668542
+      }
+    ],
+    "arms": {
+      "stock_4bit": {
+        "label": "Qwen3-30B-A3B Stock 4-Bit (C++20 Fused L=1)",
+        "weight_mib": 16378.99609375,
+        "ppl": 21.60018954634734,
+        "kv_32k_mib": 3072.0,
+        "python_mlx_tps": 157.42161742511624,
+        "decode_tps": 192.3092171562826,
+        "decode_tps_peak": 192.41923898697348,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 157.13264989281373,
+        "kv_4k_mib": 386.90625,
+        "gpu_watts": 33.43664740599399,
+        "gpu_mj_per_tok": 187.29527885763892,
+        "gpu_mhz": 1613.2202930543403
+      },
+      "naive_2bit": {
+        "label": "Qwen3-30B-A3B Naive 2-Bit (No Hadamard)",
+        "weight_mib": 9256.99609375,
+        "ppl": 78.43138932171563,
+        "kv_32k_mib": 3072.0
+      },
+      "ultrafast_2bit": {
+        "label": "SiliconLLM-UltraFast 30B-A3B (2-Bit Per-Expert GPTQ + C++20)",
+        "weight_mib": 9269.265625,
+        "ppl": 36.897658656571025,
+        "kv_32k_mib": 3072.0,
+        "gptq_seconds": 168.2299469159916,
+        "decode_tps": 202.0537702303014,
+        "decode_tps_peak": 202.06687828740877,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 164.34340143244995,
+        "kv_4k_mib": 386.90625,
+        "gpu_watts": 37.996058461117165,
+        "gpu_mj_per_tok": 199.3332760625,
+        "gpu_mhz": 1616.6746762398186
+      },
+      "fast_3bit": {
+        "label": "SiliconLLM-Fast 30B-A3B (3-Bit Per-Expert GPTQ + C++20)",
+        "weight_mib": 12833.265625,
+        "ppl": 23.03429950813913,
+        "kv_32k_mib": 3072.0,
+        "gptq_seconds": 168.85510595800588,
+        "decode_tps": 195.17752294555754,
+        "decode_tps_peak": 195.1918931604393,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 157.67475512729055,
+        "kv_4k_mib": 386.90625,
+        "gpu_watts": 38.564407652541945,
+        "gpu_mj_per_tok": 211.82197767361112,
+        "gpu_mhz": 1615.951974271384
+      },
+      "o1_3bit": {
+        "label": "SiliconLLM-O1 30B-A3B (3-Bit GPTQ + 36/48 O(1) DeltaNet + C++20)",
+        "weight_mib": 12838.752746582031,
+        "ppl": 27.571341220639333,
+        "kv_32k_mib": 777.0,
+        "convert_seconds": 176.92867412499618,
+        "decode_tps": 171.8207620069931,
+        "decode_tps_peak": 171.8307069612689,
+        "tokens_per_sweep": 1.0,
+        "decode_4k_tps": 158.86848087160456,
+        "kv_4k_mib": 105.7265625,
+        "gpu_watts": 35.55128994734231,
+        "gpu_mj_per_tok": 218.20527452430562,
+        "gpu_mhz": 1616.77513360719
+      }
+    },
+    "multi_user": {
+      "stock_4bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 192.62176666946718,
+            "per_user_tps": 192.62176666946718,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 10.40625,
+            "gpu_watts": 33.515236450800934,
+            "gpu_mj_per_tok": 209.24106110416665
+          },
+          "2": {
+            "batch_size": 2,
+            "aggregate_tps": 279.81523787935794,
+            "per_user_tps": 139.90761893967897,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 20.8125,
+            "gpu_watts": 44.040973443306235,
+            "gpu_mj_per_tok": 187.3110385
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 374.8849668968698,
+            "per_user_tps": 93.72124172421745,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 41.625,
+            "gpu_watts": 53.191975626897275,
+            "gpu_mj_per_tok": 162.83849493750006
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 529.1688800808729,
+            "per_user_tps": 66.14611001010911,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 83.25,
+            "gpu_watts": 60.93115126327451,
+            "gpu_mj_per_tok": 133.72828071093753
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 671.3959757534093,
+            "per_user_tps": 41.96224848458808,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 166.5,
+            "gpu_watts": 71.63182792049383,
+            "gpu_mj_per_tok": 121.15679211328127
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 765.997812231815,
+            "per_user_tps": 23.93743163224422,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 333.0,
+            "gpu_watts": 80.18502249498322,
+            "gpu_mj_per_tok": 118.26558879101565
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 156.64262637470222,
+            "per_user_tps": 156.64262637470222,
+            "active_kv_mib": 385.40625
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 283.2886816860912,
+            "per_user_tps": 70.8221704215228,
+            "active_kv_mib": 1541.625
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 366.83187724871186,
+            "per_user_tps": 45.85398465608898,
+            "active_kv_mib": 3083.25
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 419.2333793616648,
+            "per_user_tps": 26.20208621010405,
+            "active_kv_mib": 6166.5
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131584,
+            "aggregate_tps": 425.92163507766355,
+            "per_user_tps": 13.310051096176986,
+            "active_kv_mib": 12333.0
+          }
+        }
+      },
+      "ultrafast_2bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 202.2404950764702,
+            "per_user_tps": 202.2404950764702,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 10.40625,
+            "gpu_watts": 35.254211852576766,
+            "gpu_mj_per_tok": 220.32199239583338
+          },
+          "2": {
+            "batch_size": 2,
+            "aggregate_tps": 260.9037469872036,
+            "per_user_tps": 130.4518734936018,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 20.8125,
+            "gpu_watts": 46.34433102571388,
+            "gpu_mj_per_tok": 199.69142680208333
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 350.80729996403295,
+            "per_user_tps": 87.70182499100824,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 41.625,
+            "gpu_watts": 56.31956371637289,
+            "gpu_mj_per_tok": 181.11099367708334
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 474.1816150266388,
+            "per_user_tps": 59.27270187832985,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 83.25,
+            "gpu_watts": 63.850219050591306,
+            "gpu_mj_per_tok": 149.79850291145834
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 577.7116611706481,
+            "per_user_tps": 36.106978823165505,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 166.5,
+            "gpu_watts": 72.12668771288195,
+            "gpu_mj_per_tok": 137.26618472916667
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 645.6561309636841,
+            "per_user_tps": 20.176754092615127,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 333.0,
+            "gpu_watts": 78.77272252243102,
+            "gpu_mj_per_tok": 133.85846127864582
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 163.79994021302184,
+            "per_user_tps": 163.79994021302184,
+            "active_kv_mib": 385.40625
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 263.02402704321867,
+            "per_user_tps": 65.75600676080467,
+            "active_kv_mib": 1541.625
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 334.966098597567,
+            "per_user_tps": 41.870762324695875,
+            "active_kv_mib": 3083.25
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 378.9929973827075,
+            "per_user_tps": 23.687062336419217,
+            "active_kv_mib": 6166.5
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131584,
+            "aggregate_tps": 394.40996446800074,
+            "per_user_tps": 12.325311389625023,
+            "active_kv_mib": 12333.0
+          }
+        }
+      },
+      "fast_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 194.86311071700302,
+            "per_user_tps": 194.86311071700302,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 10.40625,
+            "gpu_watts": 37.64470786107699,
+            "gpu_mj_per_tok": 233.85320575
+          },
+          "2": {
+            "batch_size": 2,
+            "aggregate_tps": 257.7059034185442,
+            "per_user_tps": 128.8529517092721,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 20.8125,
+            "gpu_watts": 45.60384778108511,
+            "gpu_mj_per_tok": 208.64920217708334
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 358.56267815987707,
+            "per_user_tps": 89.64066953996927,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 41.625,
+            "gpu_watts": 57.10329951809523,
+            "gpu_mj_per_tok": 185.69681968750004
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 519.450257448182,
+            "per_user_tps": 64.93128218102275,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 83.25,
+            "gpu_watts": 68.32755336031565,
+            "gpu_mj_per_tok": 150.17622952864585
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 649.4231060554428,
+            "per_user_tps": 40.58894412846517,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 166.5,
+            "gpu_watts": 78.25440933443842,
+            "gpu_mj_per_tok": 137.32323373567712
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 735.7239617387752,
+            "per_user_tps": 22.991373804336725,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 333.0,
+            "gpu_watts": 87.53621813498131,
+            "gpu_mj_per_tok": 134.26870002604167
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 158.0766631137707,
+            "per_user_tps": 158.0766631137707,
+            "active_kv_mib": 385.40625
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 271.2743617714527,
+            "per_user_tps": 67.81859044286317,
+            "active_kv_mib": 1541.625
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 356.5354999797592,
+            "per_user_tps": 44.5669374974699,
+            "active_kv_mib": 3083.25
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 406.30996531971766,
+            "per_user_tps": 25.394372832482354,
+            "active_kv_mib": 6166.5
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131584,
+            "aggregate_tps": 430.6812216689537,
+            "per_user_tps": 13.458788177154803,
+            "active_kv_mib": 12333.0
+          }
+        }
+      },
+      "o1_3bit": {
+        "short": {
+          "1": {
+            "batch_size": 1,
+            "aggregate_tps": 171.29689649348947,
+            "per_user_tps": 171.29689649348947,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 11.6015625,
+            "gpu_watts": 35.54302429322663,
+            "gpu_mj_per_tok": 240.48255920833333
+          },
+          "2": {
+            "batch_size": 2,
+            "aggregate_tps": 228.5693443524831,
+            "per_user_tps": 114.28467217624156,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 23.203125,
+            "gpu_watts": 43.04147532018068,
+            "gpu_mj_per_tok": 214.09326773958335
+          },
+          "4": {
+            "batch_size": 4,
+            "aggregate_tps": 325.8602146344169,
+            "per_user_tps": 81.46505365860422,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 46.40625,
+            "gpu_watts": 55.245699641225904,
+            "gpu_mj_per_tok": 190.52590909375002
+          },
+          "8": {
+            "batch_size": 8,
+            "aggregate_tps": 471.50821273067635,
+            "per_user_tps": 58.93852659133454,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 92.8125,
+            "gpu_watts": 64.82809789417153,
+            "gpu_mj_per_tok": 154.5000308854167
+          },
+          "16": {
+            "batch_size": 16,
+            "aggregate_tps": 602.4232315873847,
+            "per_user_tps": 37.65145197421155,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 185.625,
+            "gpu_watts": 76.11956976534401,
+            "gpu_mj_per_tok": 140.92110277473952
+          },
+          "32": {
+            "batch_size": 32,
+            "aggregate_tps": 691.011987505963,
+            "per_user_tps": 21.594124609561344,
+            "tokens_per_sweep": 1.0,
+            "active_kv_mib": 371.25,
+            "gpu_watts": 85.57006697473112,
+            "gpu_mj_per_tok": 137.66142785742187
+          }
+        },
+        "long_4k": {
+          "1": {
+            "batch_size": 1,
+            "active_context_tokens": 4112,
+            "aggregate_tps": 154.52580270308277,
+            "per_user_tps": 154.52580270308277,
+            "active_kv_mib": 105.3515625
+          },
+          "4": {
+            "batch_size": 4,
+            "active_context_tokens": 16448,
+            "aggregate_tps": 286.99540038211717,
+            "per_user_tps": 71.74885009552929,
+            "active_kv_mib": 421.40625
+          },
+          "8": {
+            "batch_size": 8,
+            "active_context_tokens": 32896,
+            "aggregate_tps": 397.64099479835875,
+            "per_user_tps": 49.70512434979484,
+            "active_kv_mib": 842.8125
+          },
+          "16": {
+            "batch_size": 16,
+            "active_context_tokens": 65792,
+            "aggregate_tps": 483.0742847481372,
+            "per_user_tps": 30.192142796758574,
+            "active_kv_mib": 1685.625
+          },
+          "32": {
+            "batch_size": 32,
+            "active_context_tokens": 131584,
+            "aggregate_tps": 539.7803098187389,
+            "per_user_tps": 16.868134681835592,
+            "active_kv_mib": 3371.25
+          }
+        }
+      }
+    },
+    "multi_user_l1": {
+      "short": {
+        "1": {
+          "batch_size": 1,
+          "aggregate_tps": 192.62176666946718,
+          "per_user_tps": 192.62176666946718,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 10.40625,
+          "gpu_watts": 33.515236450800934,
+          "gpu_mj_per_tok": 209.24106110416665
+        },
+        "2": {
+          "batch_size": 2,
+          "aggregate_tps": 279.81523787935794,
+          "per_user_tps": 139.90761893967897,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 20.8125,
+          "gpu_watts": 44.040973443306235,
+          "gpu_mj_per_tok": 187.3110385
+        },
+        "4": {
+          "batch_size": 4,
+          "aggregate_tps": 374.8849668968698,
+          "per_user_tps": 93.72124172421745,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 41.625,
+          "gpu_watts": 53.191975626897275,
+          "gpu_mj_per_tok": 162.83849493750006
+        },
+        "8": {
+          "batch_size": 8,
+          "aggregate_tps": 529.1688800808729,
+          "per_user_tps": 66.14611001010911,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 83.25,
+          "gpu_watts": 60.93115126327451,
+          "gpu_mj_per_tok": 133.72828071093753
+        },
+        "16": {
+          "batch_size": 16,
+          "aggregate_tps": 671.3959757534093,
+          "per_user_tps": 41.96224848458808,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 166.5,
+          "gpu_watts": 71.63182792049383,
+          "gpu_mj_per_tok": 121.15679211328127
+        },
+        "32": {
+          "batch_size": 32,
+          "aggregate_tps": 765.997812231815,
+          "per_user_tps": 23.93743163224422,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 333.0,
+          "gpu_watts": 80.18502249498322,
+          "gpu_mj_per_tok": 118.26558879101565
+        }
+      },
+      "long_4k": {
+        "1": {
+          "batch_size": 1,
+          "active_context_tokens": 4112,
+          "aggregate_tps": 156.64262637470222,
+          "per_user_tps": 156.64262637470222,
+          "active_kv_mib": 385.40625
+        },
+        "4": {
+          "batch_size": 4,
+          "active_context_tokens": 16448,
+          "aggregate_tps": 283.2886816860912,
+          "per_user_tps": 70.8221704215228,
+          "active_kv_mib": 1541.625
+        },
+        "8": {
+          "batch_size": 8,
+          "active_context_tokens": 32896,
+          "aggregate_tps": 366.83187724871186,
+          "per_user_tps": 45.85398465608898,
+          "active_kv_mib": 3083.25
+        },
+        "16": {
+          "batch_size": 16,
+          "active_context_tokens": 65792,
+          "aggregate_tps": 419.2333793616648,
+          "per_user_tps": 26.20208621010405,
+          "active_kv_mib": 6166.5
+        },
+        "32": {
+          "batch_size": 32,
+          "active_context_tokens": 131584,
+          "aggregate_tps": 425.92163507766355,
+          "per_user_tps": 13.310051096176986,
+          "active_kv_mib": 12333.0
+        }
+      }
+    },
+    "multi_user_spec": {
+      "short": {
+        "1": {
+          "batch_size": 1,
+          "aggregate_tps": 192.62176666946718,
+          "per_user_tps": 192.62176666946718,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 10.40625,
+          "gpu_watts": 33.515236450800934,
+          "gpu_mj_per_tok": 209.24106110416665
+        },
+        "2": {
+          "batch_size": 2,
+          "aggregate_tps": 279.81523787935794,
+          "per_user_tps": 139.90761893967897,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 20.8125,
+          "gpu_watts": 44.040973443306235,
+          "gpu_mj_per_tok": 187.3110385
+        },
+        "4": {
+          "batch_size": 4,
+          "aggregate_tps": 374.8849668968698,
+          "per_user_tps": 93.72124172421745,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 41.625,
+          "gpu_watts": 53.191975626897275,
+          "gpu_mj_per_tok": 162.83849493750006
+        },
+        "8": {
+          "batch_size": 8,
+          "aggregate_tps": 529.1688800808729,
+          "per_user_tps": 66.14611001010911,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 83.25,
+          "gpu_watts": 60.93115126327451,
+          "gpu_mj_per_tok": 133.72828071093753
+        },
+        "16": {
+          "batch_size": 16,
+          "aggregate_tps": 671.3959757534093,
+          "per_user_tps": 41.96224848458808,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 166.5,
+          "gpu_watts": 71.63182792049383,
+          "gpu_mj_per_tok": 121.15679211328127
+        },
+        "32": {
+          "batch_size": 32,
+          "aggregate_tps": 765.997812231815,
+          "per_user_tps": 23.93743163224422,
+          "tokens_per_sweep": 1.0,
+          "active_kv_mib": 333.0,
+          "gpu_watts": 80.18502249498322,
+          "gpu_mj_per_tok": 118.26558879101565
+        }
+      },
+      "long_4k": {
+        "1": {
+          "batch_size": 1,
+          "active_context_tokens": 4112,
+          "aggregate_tps": 156.64262637470222,
+          "per_user_tps": 156.64262637470222,
+          "active_kv_mib": 385.40625
+        },
+        "4": {
+          "batch_size": 4,
+          "active_context_tokens": 16448,
+          "aggregate_tps": 283.2886816860912,
+          "per_user_tps": 70.8221704215228,
+          "active_kv_mib": 1541.625
+        },
+        "8": {
+          "batch_size": 8,
+          "active_context_tokens": 32896,
+          "aggregate_tps": 366.83187724871186,
+          "per_user_tps": 45.85398465608898,
+          "active_kv_mib": 3083.25
+        },
+        "16": {
+          "batch_size": 16,
+          "active_context_tokens": 65792,
+          "aggregate_tps": 419.2333793616648,
+          "per_user_tps": 26.20208621010405,
+          "active_kv_mib": 6166.5
+        },
+        "32": {
+          "batch_size": 32,
+          "active_context_tokens": 131584,
+          "aggregate_tps": 425.92163507766355,
+          "per_user_tps": 13.310051096176986,
+          "active_kv_mib": 12333.0
+        }
+      }
+    }
+  }
+}

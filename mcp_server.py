@@ -1,0 +1,319 @@
+"""Model Context Protocol (MCP) JSON-RPC 2.0 `stdio` Server for SiliconLLM.
+
+Integrates Apple Silicon sovereign LLM inference, live `libIOReport` hardware energy telemetry,
+regulated-data PII/PHI 3-tier hybrid routing (`Apple FoundationModels` / `SiliconLLM` / `Private Cloud Compute`),
+and enterprise hardware/TCO sizing directly into Xcode Agentic Coding, Claude Desktop, and MCP clients.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any
+import mlx.core as mx
+
+try:
+    from cli import recommend_apple_silicon_sizing
+    from server import SiliconInferenceRuntime
+except ImportError:
+    from silicon_llm.cli import recommend_apple_silicon_sizing
+    from silicon_llm.server import SiliconInferenceRuntime
+
+ROOT = Path(__file__).resolve().parent
+
+_PII_PATTERNS = [
+    ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("MRN", re.compile(r"\bMRN[:\s#-]*\d{5,10}\b", re.IGNORECASE)),
+    ("CREDIT_CARD", re.compile(r"\b(?:\d[ -]*?){13,16}\b")),
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("API_SECRET", re.compile(r"\b(?:sk|rk|pk|ghp)_[A-Za-z0-9]{16,}\b")),
+]
+
+
+def evaluate_hybrid_routing_policy(
+    prompt: str,
+    *,
+    estimated_context_tokens: int = 512,
+    requires_open_weight_customization: bool = False,
+    allow_external_cloud: bool = False,
+) -> dict[str, Any]:
+    """3-Tier Apple AI Architecture Router: On-Device AFM/CoreML vs. Sovereign Mac Studio SiliconLLM vs. PCC/Cloud."""
+    redacted = prompt
+    findings: list[str] = []
+    for label, pat in _PII_PATTERNS:
+        matches = pat.findall(redacted)
+        if matches:
+            findings.append(f"{label}({len(matches)})")
+            redacted = pat.sub(f"[REDACTED_{label}]", redacted)
+
+    has_regulated_data = len(findings) > 0
+    if not requires_open_weight_customization and estimated_context_tokens <= 2048 and len(prompt) < 600:
+        tier = "tier1_on_device_afm_coreml"
+        target = "On-Device Apple FoundationModels Framework / Core ML (Neural Engine)"
+        rationale = (
+            "Short, low-latency interactive intent (<2K context) fits natively inside Apple FoundationModels / ANE "
+            "with zero background GPU memory pressure and 100% on-device privacy."
+        )
+    elif has_regulated_data or requires_open_weight_customization or not allow_external_cloud or estimated_context_tokens <= 131072:
+        tier = "tier2_sovereign_silicon_llm"
+        target = "Sovereign Apple Silicon Mac Studio / Thunderbolt 5 RDMA Cluster (`SiliconLLM` C++20 + Metal 4 NAX)"
+        rationale = (
+            "Regulated PII/PHI/IP detected or long-context / open-weight domain control required: execute locally "
+            "on Unified Memory (`SiliconLLM-O1` O(1) GatedDeltaNet) with zero external network egress."
+        )
+    else:
+        tier = "tier3_pcc_or_redacted_cloud"
+        target = "Apple Private Cloud Compute (PCC) or PII-Redacted Frontier Cloud Escalation"
+        rationale = "Non-regulated burst workload permitted to escalate with deterministic PII/PHI redaction applied."
+
+    return {
+        "selected_tier": tier,
+        "recommended_runtime": target,
+        "regulated_entities_detected": findings,
+        "zero_egress_required": has_regulated_data or not allow_external_cloud,
+        "redacted_prompt": redacted,
+        "rationale": rationale,
+    }
+
+
+MCP_TOOLS = [
+    {
+        "name": "sovereign_generate",
+        "description": "Run zero-egress local LLM inference on Apple Silicon via SiliconLLM's native C++20 + Metal 4 NAX engine and return completion text with live GPU Watts and mJ/token telemetry.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "User prompt or document text to process locally."},
+                "system_prompt": {"type": "string", "description": "Optional system instruction."},
+                "max_tokens": {"type": "integer", "default": 192},
+                "speculative": {"type": "boolean", "default": True},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "recommend_apple_silicon_sizing",
+        "description": "Recommend Single MacBook Pro vs. Single Mac Studio (128 GB) vs. Multi-Node Thunderbolt 5 RDMA (jaccl) Mac Studio Cluster sizing, O(1) KV cache savings, and 3-year $/1M token TCO.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "model_params_b": {"type": "number", "default": 30.5},
+                "concurrent_users": {"type": "integer", "default": 16},
+                "context_length": {"type": "integer", "default": 32768},
+                "preset": {"type": "string", "enum": ["ultrafast", "fast", "o1"], "default": "o1"},
+                "min_tok_per_sec_per_user": {"type": "number", "default": 25.0},
+            },
+        },
+    },
+    {
+        "name": "evaluate_hybrid_ai_routing",
+        "description": "Classify an enterprise request across Tier 1 (On-Device Apple FoundationModels / Core ML ANE), Tier 2 (Sovereign Mac Studio SiliconLLM), or Tier 3 (Private Cloud Compute / Redacted Cloud) with automatic PII/PHI detection.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "estimated_context_tokens": {"type": "integer", "default": 512},
+                "requires_open_weight_customization": {"type": "boolean", "default": False},
+                "allow_external_cloud": {"type": "boolean", "default": False},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "get_silicon_hardware_status",
+        "description": "Inspect live Apple Silicon GPU/UMA hardware capabilities, Metal 4 NAX status, Thunderbolt 5 RDMA status, and cumulative energy telemetry.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+MCP_RESOURCES = [
+    {
+        "uri": "silicon://benchmarks/master-summary",
+        "name": "SiliconLLM Cross-Scale & Thunderbolt 5 RDMA Benchmark Summary",
+        "mimeType": "application/json",
+        "description": "Measured M5 Max throughput (tok/s), perplexity, KV footprint, and libIOReport mJ/token across 0.5B-70.6B models.",
+    },
+    {
+        "uri": "silicon://architecture/compute-placement",
+        "name": "Apple Silicon Compute Placement Guide (ANE/CoreML vs. Metal 4 NAX vs. TB5 RDMA)",
+        "mimeType": "text/markdown",
+        "description": "Reference rules for placing workloads across Neural Engine, Metal 4 GPU NAX, and Thunderbolt 5 jaccl clusters.",
+    },
+]
+
+
+class SiliconMCPServer:
+    """Lazy-initializing JSON-RPC 2.0 MCP server handler."""
+
+    def __init__(self, default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"):
+        self.default_model = default_model
+        self._runtime: SiliconInferenceRuntime | None = None
+
+    def _get_runtime(self) -> SiliconInferenceRuntime:
+        if self._runtime is None:
+            self._runtime = SiliconInferenceRuntime(self.default_model)
+        return self._runtime
+
+    def close(self) -> None:
+        if self._runtime is not None:
+            self._runtime.close()
+            self._runtime = None
+
+    def handle_rpc(self, msg: dict[str, Any]) -> dict[str, Any] | None:
+        method = msg.get("method", "")
+        req_id = msg.get("id")
+        params = msg.get("params") or {}
+
+        if req_id is None:
+            # JSON-RPC notification (`notifications/initialized`, etc.)
+            return None
+
+        try:
+            if method == "initialize":
+                proto = params.get("protocolVersion", "2024-11-05")
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": proto,
+                        "capabilities": {"tools": {}, "resources": {}},
+                        "serverInfo": {"name": "silicon-llm-mcp", "version": "3.1.0"},
+                    },
+                }
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+            if method == "tools/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+            if method == "resources/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": MCP_RESOURCES}}
+            if method == "resources/read":
+                uri = params.get("uri", "")
+                content = self._read_resource(uri)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"contents": [content]},
+                }
+            if method == "tools/call":
+                tname = params.get("name", "")
+                targs = params.get("arguments") or {}
+                out_obj = self._call_tool(tname, targs)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(out_obj, indent=2)}],
+                        "isError": False,
+                    },
+                }
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": str(exc)},
+            }
+
+    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "recommend_apple_silicon_sizing":
+            return recommend_apple_silicon_sizing(
+                model_params_b=float(args.get("model_params_b", 30.5)),
+                concurrent_users=int(args.get("concurrent_users", 16)),
+                context_length=int(args.get("context_length", 32768)),
+                preset=str(args.get("preset", "o1")),
+                min_tok_per_sec_per_user=float(args.get("min_tok_per_sec_per_user", 25.0)),
+            )
+        if name == "evaluate_hybrid_ai_routing":
+            return evaluate_hybrid_routing_policy(
+                str(args["prompt"]),
+                estimated_context_tokens=int(args.get("estimated_context_tokens", 512)),
+                requires_open_weight_customization=bool(args.get("requires_open_weight_customization", False)),
+                allow_external_cloud=bool(args.get("allow_external_cloud", False)),
+            )
+        if name == "get_silicon_hardware_status":
+            rdma = "unknown"
+            try:
+                rdma = subprocess.check_output(
+                    ["rdma_ctl", "status"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=3
+                ).strip()
+            except Exception:
+                pass
+            return {
+                "device_info": mx.device_info(),
+                "metal_nax_available": bool(mx.metal.is_nax_available()),
+                "thunderbolt_rdma_status": rdma,
+                "default_model": self.default_model,
+                "runtime_loaded": self._runtime is not None,
+                "telemetry": self._runtime.stats if self._runtime is not None else {},
+            }
+        if name == "sovereign_generate":
+            rt = self._get_runtime()
+            msgs = []
+            if args.get("system_prompt"):
+                msgs.append({"role": "system", "content": str(args["system_prompt"])})
+            msgs.append({"role": "user", "content": str(args["prompt"])})
+            res = rt.complete_chat(
+                msgs,
+                max_tokens=int(args.get("max_tokens", 192)),
+                speculative=bool(args.get("speculative", True)),
+            )
+            return {
+                "text": res["choices"][0]["message"]["content"],
+                "usage": res["usage"],
+                "apple_silicon_telemetry": res["apple_silicon_telemetry"],
+            }
+        raise ValueError(f"Unknown MCP tool: {name}")
+
+    def _read_resource(self, uri: str) -> dict[str, Any]:
+        if uri == "silicon://benchmarks/master-summary":
+            summary: dict[str, Any] = {}
+            for jf in ("report.json", "scale_moe_report.json", "cluster_report.json"):
+                p = ROOT / "results" / jf
+                if p.exists():
+                    summary[jf] = {"available": True, "bytes": p.stat().st_size}
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(summary, indent=2)}
+        if uri == "silicon://architecture/compute-placement":
+            guide = (
+                "# Apple Silicon AI Compute Placement\n"
+                "- **Apple Neural Engine (Core ML / FoundationModels):** Always-on `<3 W` background intents, embeddings, vision encoders, iOS/iPadOS/MacBook battery workloads.\n"
+                "- **Metal 4 GPU + NAX (`SiliconLLM` C++20):** High-bandwidth `0.5B-30.5B` LLM/MoE serving (`B=1..32`, `200-1,738 tok/s`) & O(1) `GatedDeltaNet` long context.\n"
+                "- **Thunderbolt 5 Hardware RDMA (`mlx.distributed` `jaccl`):** `70B-235B` Tensor-Parallel models (`>108 GiB` UMA) or `B=64+` Data-Parallel sovereign clusters.\n"
+            )
+            return {"uri": uri, "mimeType": "text/markdown", "text": guide}
+        raise ValueError(f"Unknown MCP resource URI: {uri}")
+
+
+def run_mcp_stdio_server(default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit") -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    srv = SiliconMCPServer(default_model=default_model)
+    try:
+        while True:
+            raw_line = sys.stdin.readline()
+            if not raw_line:
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            resp = srv.handle_rpc(msg)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+    finally:
+        srv.close()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="SiliconLLM JSON-RPC 2.0 stdio MCP server")
+    parser.add_argument("--model", default="mlx-community/Qwen2.5-1.5B-Instruct-4bit")
+    parsed = parser.parse_args()
+    run_mcp_stdio_server(default_model=parsed.model)

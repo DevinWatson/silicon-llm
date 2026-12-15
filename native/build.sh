@@ -1,0 +1,58 @@
+#!/bin/sh
+set -e
+cd "$(dirname "$0")"
+
+# Auto-resolve Python interpreter with `mlx` installed
+if [ -n "${PYTHON:-}" ] && [ -x "${PYTHON}" ]; then
+  PY_BIN="${PYTHON}"
+elif [ -n "${VIRTUAL_ENV:-}" ] && [ -x "${VIRTUAL_ENV}/bin/python" ]; then
+  PY_BIN="${VIRTUAL_ENV}/bin/python"
+elif [ -x "../.venv/bin/python" ]; then
+  PY_BIN="../.venv/bin/python"
+else
+  PY_BIN="$(command -v python3)"
+fi
+
+MLX_DIR=$("${PY_BIN}" -c "import mlx; print(list(mlx.__path__)[0])")
+
+# Portable Apple Silicon CPU tuning across M1, M2, M3, M4, and M5 families
+BRAND=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple")
+CAND_CPU="native"
+case "${BRAND}" in
+  *"M5"*) CAND_CPU="apple-m5" ;;
+  *"M4"*) CAND_CPU="apple-m4" ;;
+  *"M3"*) CAND_CPU="apple-m3" ;;
+  *"M2"*) CAND_CPU="apple-m2" ;;
+  *"M1"*) CAND_CPU="apple-m1" ;;
+esac
+
+if echo "int main(){return 0;}" | clang++ -x c++ - -mcpu="${CAND_CPU}" -o /dev/null >/dev/null 2>&1; then
+  MCPU_FLAG="-mcpu=${CAND_CPU}"
+else
+  MCPU_FLAG="-mcpu=apple-m1"
+fi
+
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -DACCELERATE_NEW_LAPACK -framework Accelerate -dynamiclib \
+  -Wl,-install_name,@rpath/libfast_gptq.dylib \
+  fast_gptq.cpp -o libfast_gptq.dylib
+
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -dynamiclib \
+  -Wl,-install_name,@rpath/libuma_engram.dylib \
+  uma_engram.cpp -o libuma_engram.dylib
+
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
+  -Wl,-install_name,@rpath/libsilicon_engine.dylib \
+  -I"${MLX_DIR}/include" \
+  -L"${MLX_DIR}/lib" \
+  -Wl,-rpath,"${MLX_DIR}/lib" \
+  -Wl,-rpath,@loader_path \
+  -lmlx -L. -luma_engram \
+  silicon_engine.cpp -o libsilicon_engine.dylib
+
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libioreport_telemetry.dylib \
+  -framework Foundation -framework IOKit -L/usr/lib -lIOReport \
+  ioreport_telemetry.mm -o libioreport_telemetry.dylib
+
+echo "Built all 4 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib

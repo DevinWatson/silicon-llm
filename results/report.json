@@ -1,0 +1,723 @@
+{
+  "hardware": "Apple M5 Max (128 GiB Unified Memory, 40-core Metal 4 GPU + NAX + 18-core ARMv9 CPU)",
+  "donor_model": "mlx-community/Qwen2.5-1.5B-Instruct-bf16",
+  "heldout_eval_corpus": "H.G. Wells - The Time Machine (`data/transfer.test`, 12 x 256 tokens)",
+  "calibration_corpus": "Six Project Gutenberg Books (`data/books.train`)",
+  "results": {
+    "01_bf16": {
+      "label": "BF16 Baseline (`Qwen2.5-1.5B-bf16`)",
+      "weight_mb": 2944.4013671875,
+      "ppl": 42.273331246175886,
+      "decode_tps": 158.65596322502773,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 149.66449722479337
+    },
+    "02_mlx_4bit": {
+      "label": "Stock `mlx-lm` 4-Bit (`group_size=64`)",
+      "weight_mb": 828.3115234375,
+      "ppl": 50.564859270829125,
+      "decode_tps": 380.6486133663728,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 331.7855039220485
+    },
+    "03_naive_2bit": {
+      "label": "Naive 2-Bit (No Hadamard Rotation)",
+      "weight_mb": 515.9365234375,
+      "ppl": 13172.079844671325,
+      "decode_tps": 469.6801302061069,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 394.99142723229016
+    },
+    "04_pillar1_fwht_2bit": {
+      "label": "Pillar 1 v3: Metal FWHT + Hadamard-GPTQ 2-Bit",
+      "weight_mb": 517.310546875,
+      "ppl": 78.5851906025933,
+      "decode_tps": 463.5494682874428,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 349.1485972810666
+    },
+    "10_silicon_llm_ultrafast_2bit": {
+      "label": "**`SiliconLLM-UltraFast` v3 (C++20 + 2-Bit Hadamard-GPTQ + UMA Tree Spec)**",
+      "weight_mb": 517.310546875,
+      "ppl": 78.5851906025933,
+      "decode_tps": 1314.0275848741023,
+      "mean_decode_tps": 1244.5118021560652,
+      "peak_decode_tps": 1352.0083226651539,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 1204.4056470336693,
+      "draft_accept_pct": 86.7,
+      "tokens_per_deep_sweep": 5.5321670901562205
+    },
+    "05_naive_3bit": {
+      "label": "Naive 3-Bit (No Hadamard Rotation)",
+      "weight_mb": 672.1240234375,
+      "ppl": 83.67080695953217,
+      "decode_tps": 403.7509634221405,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 346.3406489283824
+    },
+    "06_pillar1_fwht_3bit": {
+      "label": "Pillar 1 v3: Metal FWHT + Hadamard-GPTQ 3-Bit",
+      "weight_mb": 673.498046875,
+      "ppl": 48.379326628307936,
+      "decode_tps": 398.0844402145478,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 304.07165059197524
+    },
+    "11_silicon_llm_fast_3bit": {
+      "label": "**`SiliconLLM-Fast` v3 (C++20 + 3-Bit Hadamard-GPTQ + UMA Tree Spec)**",
+      "weight_mb": 673.498046875,
+      "ppl": 48.379326628307936,
+      "decode_tps": 1202.8655705473648,
+      "mean_decode_tps": 1119.8235458760205,
+      "peak_decode_tps": 1735.4033753158383,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 379.64452593450585,
+      "draft_accept_pct": 83.3,
+      "tokens_per_deep_sweep": 3.8647084752554597
+    },
+    "07_pillar2_speculative": {
+      "label": "Pillar 2 v3: Lossless Two-Tier UMA Tree Speculative + *Plato's Key*",
+      "weight_mb": 828.3115234375,
+      "ppl": 50.564859270829125,
+      "decode_tps": 956.2998025084695,
+      "mean_decode_tps": 946.9905935198782,
+      "peak_decode_tps": 1283.3565335311557,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 642.1737389235867,
+      "draft_accept_pct": 75.72318201533653,
+      "tokens_per_deep_sweep": 3.7907271834713567,
+      "procrustes_top1_pct": 47.265625,
+      "logit_lens_top1_pct": 20.1171875
+    },
+    "08_pillar3_deltanet": {
+      "label": "Pillar 3 v3: 3:1 Fused O(1)-State Gated DeltaNet (`21/28` Layers)",
+      "weight_mb": 829.3016662597656,
+      "ppl": 56.65822878561436,
+      "decode_tps": 352.4327285475369,
+      "kv4k_mb": 30.625,
+      "kv32k_mb": 226.625,
+      "long4k_tps": 333.25175609868825
+    },
+    "09_pillar4_uma_sparse_engram": {
+      "label": "Pillar 4 Ablation: UMA Async C++20 Engram + Block-Sparse FFN",
+      "weight_mb": 829.0908203125,
+      "ppl": 97.75433467850625,
+      "decode_tps": 280.6436279762251,
+      "kv4k_mb": 112.0,
+      "kv32k_mb": 896.0,
+      "long4k_tps": 309.66992684966476,
+      "engram_mb": 16.0
+    },
+    "12_all_silicon_llm_o1": {
+      "label": "**`SiliconLLM-O1` v3 (C++20 + 3-Bit Hadamard-GPTQ + 21/28 O(1) DeltaNet + UMA Tree Spec)**",
+      "weight_mb": 674.4215393066406,
+      "ppl": 57.6265346161154,
+      "decode_tps": 1012.9224014026121,
+      "mean_decode_tps": 1015.0676931033158,
+      "peak_decode_tps": 1380.2059984622113,
+      "kv4k_mb": 30.625,
+      "kv32k_mb": 226.625,
+      "long4k_tps": 669.8193682161651,
+      "draft_accept_pct": 78.5,
+      "tokens_per_deep_sweep": 4.206110901075496,
+      "engram_mb": 32.0
+    }
+  },
+  "multi_user_short": {
+    "bf16": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 96.10702235850417,
+        "aggregate_tps": 96.10702235850417,
+        "per_user_tps": 96.10702235850417,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 5.22265625,
+        "kv32k_mib": 896.0
+      },
+      "2": {
+        "batch_size": 2,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 195.68421288190606,
+        "aggregate_tps": 195.68421288190606,
+        "per_user_tps": 97.84210644095303,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 10.4453125,
+        "kv32k_mib": 1792.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 383.9302032061623,
+        "aggregate_tps": 383.9302032061623,
+        "per_user_tps": 95.98255080154057,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 20.890625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 758.6336343693891,
+        "aggregate_tps": 758.6336343693891,
+        "per_user_tps": 94.82920429617364,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 41.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1473.6992812848382,
+        "aggregate_tps": 1473.6992812848382,
+        "per_user_tps": 92.10620508030239,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 83.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 3175.9844311117527,
+        "aggregate_tps": 3175.9844311117527,
+        "per_user_tps": 99.24951347224227,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 167.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "stock_4bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 397.3779314444844,
+        "aggregate_tps": 397.3779314444844,
+        "per_user_tps": 397.3779314444844,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 5.22265625,
+        "kv32k_mib": 896.0
+      },
+      "2": {
+        "batch_size": 2,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 745.5402413828008,
+        "aggregate_tps": 745.5402413828008,
+        "per_user_tps": 372.7701206914004,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 10.4453125,
+        "kv32k_mib": 1792.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1283.5681172291859,
+        "aggregate_tps": 1283.5681172291859,
+        "per_user_tps": 320.89202930729647,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 20.890625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2410.757288766872,
+        "aggregate_tps": 2410.757288766872,
+        "per_user_tps": 301.344661095859,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 41.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 4176.856936861513,
+        "aggregate_tps": 4176.856936861513,
+        "per_user_tps": 261.05355855384454,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 83.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 5933.647974361501,
+        "aggregate_tps": 5933.647974361501,
+        "per_user_tps": 185.4264991987969,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 167.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "ultrafast_2bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 471.0233343179575,
+        "aggregate_tps": 1358.0648418645237,
+        "per_user_tps": 1358.0648418645237,
+        "tokens_per_sweep": 6.35,
+        "active_kv_mib": 5.22265625,
+        "kv32k_mib": 896.0
+      },
+      "2": {
+        "batch_size": 2,
+        "mode": "C++20 Spec(K=5)",
+        "nax_k1_agg_tps": 805.3417851353761,
+        "aggregate_tps": 1572.951398219051,
+        "per_user_tps": 786.4756991095255,
+        "tokens_per_sweep": 4.25,
+        "active_kv_mib": 10.4453125,
+        "kv32k_mib": 1792.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 Spec(K=4)",
+        "nax_k1_agg_tps": 1227.012141886573,
+        "aggregate_tps": 3082.8655325267105,
+        "per_user_tps": 770.7163831316776,
+        "tokens_per_sweep": 3.2884615384615383,
+        "active_kv_mib": 20.890625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 Spec(K=3)",
+        "nax_k1_agg_tps": 1784.874463630291,
+        "aggregate_tps": 4120.895932148031,
+        "per_user_tps": 515.1119915185038,
+        "tokens_per_sweep": 2.629166666666667,
+        "active_kv_mib": 41.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 Spec(K=2)",
+        "nax_k1_agg_tps": 3977.2190685341193,
+        "aggregate_tps": 5606.702035592483,
+        "per_user_tps": 350.4188772245302,
+        "tokens_per_sweep": 1.86953125,
+        "active_kv_mib": 83.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 6013.449250893352,
+        "aggregate_tps": 6013.449250893352,
+        "per_user_tps": 187.92028909041724,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 167.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "fast_3bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 405.04466740101583,
+        "aggregate_tps": 1221.409285114916,
+        "per_user_tps": 1221.409285114916,
+        "tokens_per_sweep": 4.233333333333333,
+        "active_kv_mib": 5.22265625,
+        "kv32k_mib": 896.0
+      },
+      "2": {
+        "batch_size": 2,
+        "mode": "C++20 Spec(K=5)",
+        "nax_k1_agg_tps": 736.8872523570717,
+        "aggregate_tps": 1278.4449352582849,
+        "per_user_tps": 639.2224676291424,
+        "tokens_per_sweep": 2.2395833333333335,
+        "active_kv_mib": 10.4453125,
+        "kv32k_mib": 1792.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 Spec(K=4)",
+        "nax_k1_agg_tps": 1164.2803144937484,
+        "aggregate_tps": 2660.3054342571386,
+        "per_user_tps": 665.0763585642846,
+        "tokens_per_sweep": 2.5216346153846154,
+        "active_kv_mib": 20.890625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 Spec(K=3)",
+        "nax_k1_agg_tps": 2557.6244300962667,
+        "aggregate_tps": 3105.1132181945745,
+        "per_user_tps": 388.1391522743218,
+        "tokens_per_sweep": 2.0723684210526314,
+        "active_kv_mib": 41.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 Spec(K=2)",
+        "nax_k1_agg_tps": 4557.842632040353,
+        "aggregate_tps": 4798.330374431789,
+        "per_user_tps": 299.8956484019868,
+        "tokens_per_sweep": 1.6752136752136753,
+        "active_kv_mib": 83.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 5839.15701481,
+        "aggregate_tps": 5839.15701481,
+        "per_user_tps": 182.4736567128125,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 167.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "o1_3bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 366.3657935186101,
+        "aggregate_tps": 739.1794962084311,
+        "per_user_tps": 739.1794962084311,
+        "tokens_per_sweep": 3.097560975609756,
+        "active_kv_mib": 3.9306640625,
+        "kv32k_mib": 226.625
+      },
+      "2": {
+        "batch_size": 2,
+        "mode": "C++20 Spec(K=5)",
+        "nax_k1_agg_tps": 655.4983917372766,
+        "aggregate_tps": 1140.8578174246034,
+        "per_user_tps": 570.4289087123017,
+        "tokens_per_sweep": 2.442622950819672,
+        "active_kv_mib": 7.861328125,
+        "kv32k_mib": 453.25
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 Spec(K=4)",
+        "nax_k1_agg_tps": 1066.44050290647,
+        "aggregate_tps": 1717.4292231316247,
+        "per_user_tps": 429.35730578290617,
+        "tokens_per_sweep": 2.1333333333333333,
+        "active_kv_mib": 15.72265625,
+        "kv32k_mib": 906.5
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 Spec(K=2)",
+        "nax_k1_agg_tps": 2294.230334520325,
+        "aggregate_tps": 2487.3958833450993,
+        "per_user_tps": 310.9244854181374,
+        "tokens_per_sweep": 1.5434782608695652,
+        "active_kv_mib": 31.4453125,
+        "kv32k_mib": 1813.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 4137.569435292408,
+        "aggregate_tps": 4137.569435292408,
+        "per_user_tps": 258.5980897057755,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 62.890625,
+        "kv32k_mib": 3626.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 5516.780459268227,
+        "aggregate_tps": 5516.780459268227,
+        "per_user_tps": 172.3993893521321,
+        "tokens_per_sweep": 1.0,
+        "active_kv_mib": 125.78125,
+        "kv32k_mib": 7252.0
+      }
+    }
+  },
+  "multi_user_4k": {
+    "bf16": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 92.68473475930583,
+        "aggregate_tps": 92.68473475930583,
+        "per_user_tps": 92.68473475930583,
+        "active_4k_kv_mib": 113.72265625,
+        "kv32k_mib": 896.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 352.1936417902432,
+        "aggregate_tps": 352.1936417902432,
+        "per_user_tps": 88.0484104475608,
+        "active_4k_kv_mib": 451.390625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 645.0470428256589,
+        "aggregate_tps": 645.0470428256589,
+        "per_user_tps": 80.63088035320736,
+        "active_4k_kv_mib": 902.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1086.7218448807016,
+        "aggregate_tps": 1086.7218448807016,
+        "per_user_tps": 67.92011530504385,
+        "active_4k_kv_mib": 1805.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1803.423776041644,
+        "aggregate_tps": 1803.423776041644,
+        "per_user_tps": 56.356993001301376,
+        "active_4k_kv_mib": 3611.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "stock_4bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 303.9117171773247,
+        "aggregate_tps": 303.9117171773247,
+        "per_user_tps": 303.9117171773247,
+        "active_4k_kv_mib": 113.72265625,
+        "kv32k_mib": 896.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 903.1784210688743,
+        "aggregate_tps": 903.1784210688743,
+        "per_user_tps": 225.79460526721857,
+        "active_4k_kv_mib": 451.390625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1541.0510682886022,
+        "aggregate_tps": 1541.0510682886022,
+        "per_user_tps": 192.63138353607528,
+        "active_4k_kv_mib": 902.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2100.030543165999,
+        "aggregate_tps": 2100.030543165999,
+        "per_user_tps": 131.25190894787494,
+        "active_4k_kv_mib": 1805.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2512.1696385498426,
+        "aggregate_tps": 2512.1696385498426,
+        "per_user_tps": 78.50530120468258,
+        "active_4k_kv_mib": 3611.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "ultrafast_2bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 353.40330722556115,
+        "aggregate_tps": 1211.7685810526518,
+        "per_user_tps": 1211.7685810526518,
+        "active_4k_kv_mib": 113.72265625,
+        "kv32k_mib": 896.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 812.1486061398028,
+        "aggregate_tps": 812.1486061398028,
+        "per_user_tps": 203.0371515349507,
+        "active_4k_kv_mib": 451.390625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1238.6970455452172,
+        "aggregate_tps": 1238.6970455452172,
+        "per_user_tps": 154.83713069315215,
+        "active_4k_kv_mib": 902.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2021.1384184388132,
+        "aggregate_tps": 2021.1384184388132,
+        "per_user_tps": 126.32115115242583,
+        "active_4k_kv_mib": 1805.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2484.6870017491847,
+        "aggregate_tps": 2484.6870017491847,
+        "per_user_tps": 77.64646880466202,
+        "active_4k_kv_mib": 3611.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "fast_3bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 310.2119437920775,
+        "aggregate_tps": 380.4536421736027,
+        "per_user_tps": 380.4536421736027,
+        "active_4k_kv_mib": 113.72265625,
+        "kv32k_mib": 896.0
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 824.87576788866,
+        "aggregate_tps": 824.87576788866,
+        "per_user_tps": 206.218941972165,
+        "active_4k_kv_mib": 451.390625,
+        "kv32k_mib": 3584.0
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1582.3592465928232,
+        "aggregate_tps": 1582.3592465928232,
+        "per_user_tps": 197.7949058241029,
+        "active_4k_kv_mib": 902.78125,
+        "kv32k_mib": 7168.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2166.85552021188,
+        "aggregate_tps": 2166.85552021188,
+        "per_user_tps": 135.4284700132425,
+        "active_4k_kv_mib": 1805.5625,
+        "kv32k_mib": 14336.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2443.8142409200223,
+        "aggregate_tps": 2443.8142409200223,
+        "per_user_tps": 76.3691950287507,
+        "active_4k_kv_mib": 3611.125,
+        "kv32k_mib": 28672.0
+      }
+    },
+    "o1_3bit": {
+      "1": {
+        "batch_size": 1,
+        "mode": "C++20 TreeSpec",
+        "nax_k1_agg_tps": 347.7918425412291,
+        "aggregate_tps": 791.8336461578987,
+        "per_user_tps": 791.8336461578987,
+        "active_4k_kv_mib": 31.0556640625,
+        "kv32k_mib": 226.625
+      },
+      "4": {
+        "batch_size": 4,
+        "mode": "C++20 Spec(K=3)",
+        "nax_k1_agg_tps": 956.1230800585912,
+        "aggregate_tps": 1145.5289304500293,
+        "per_user_tps": 286.3822326125073,
+        "active_4k_kv_mib": 123.34765625,
+        "kv32k_mib": 906.5
+      },
+      "8": {
+        "batch_size": 8,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 1881.063809241744,
+        "aggregate_tps": 1881.063809241744,
+        "per_user_tps": 235.132976155218,
+        "active_4k_kv_mib": 246.6953125,
+        "kv32k_mib": 1813.0
+      },
+      "16": {
+        "batch_size": 16,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 2974.47260831563,
+        "aggregate_tps": 2974.47260831563,
+        "per_user_tps": 185.90453801972689,
+        "active_4k_kv_mib": 493.390625,
+        "kv32k_mib": 3626.0
+      },
+      "32": {
+        "batch_size": 32,
+        "mode": "C++20 NAX(K=1)",
+        "nax_k1_agg_tps": 3645.685539357805,
+        "aggregate_tps": 3645.685539357805,
+        "per_user_tps": 113.9276731049314,
+        "active_4k_kv_mib": 986.78125,
+        "kv32k_mib": 7252.0
+      }
+    }
+  },
+  "cross_architecture": [
+    {
+      "model": "Qwen2.5-0.5B (4-Bit C++20 + TreeSpec)",
+      "arch_traits": "24L, H=896 (FWHT-128), I=4864, 14Q/2KV, D_head=64, QKV-bias",
+      "weight_mb": 265.117919921875,
+      "ppl": 77.40462461351648,
+      "b1_tps": 1472.448130290002,
+      "b32_agg_tps": 11744.521957165514,
+      "kv32k_b1_mb": 384.0
+    },
+    {
+      "model": "Meta Llama-3.2-1B (BF16 Baseline)",
+      "arch_traits": "16L, H=2048, I=8192, 32Q/8KV, D_head=64, No-Bias, Llama3-RoPE",
+      "weight_mb": 2357.12890625,
+      "ppl": 56.173314132817225,
+      "b1_tps": 146.02864604855253,
+      "b32_agg_tps": 4380.392660553797,
+      "kv32k_b1_mb": 1024.0
+    },
+    {
+      "model": "**Meta Llama-3.2-1B (`SiliconLLM-Fast` 3-Bit GPTQ + C++20)**",
+      "arch_traits": "16L, H=2048 (FWHT-256), I=8192, 32Q/8KV, D_head=64, Llama3-RoPE",
+      "weight_mb": 547.849609375,
+      "ppl": 66.83454198954531,
+      "b1_tps": 1738.1495971434567,
+      "b32_agg_tps": 7050.26581210899,
+      "kv32k_b1_mb": 1024.0
+    },
+    {
+      "model": "**Meta Llama-3.2-1B (`SiliconLLM-O1` 3-Bit + 12/16 O(1) DeltaNet)**",
+      "arch_traits": "16L (12 O(1) DeltaNet D_head=64), 32Q/8KV, No-Bias, Llama3-RoPE",
+      "weight_mb": 550.0538330078125,
+      "ppl": 77.21899794837158,
+      "b1_tps": 1694.8530515695738,
+      "b32_agg_tps": 7159.971811134602,
+      "kv32k_b1_mb": 258.25
+    }
+  ]
+}
