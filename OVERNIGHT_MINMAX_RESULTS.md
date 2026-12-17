@@ -2,7 +2,7 @@
 
 - **Cluster Hardware:** `2x` Apple Mac Studio (`M5 Max`, `40-core` Metal 4 GPU + `NAX`, `18-core` ARMv9 CPU, `128 GiB` `614 GB/s` UMA each = **`256 GiB` Combined Unified Memory, `1,228 GB/s` Aggregate DRAM**)
 - **Interconnect:** **`3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Hardware RDMA** (`rdma_en9`, `rdma_en3`, `rdma_en4`) driven by `Silicon3RailRDMA` ([native/silicon_rdma.cpp](native/silicon_rdma.cpp))
-- **Raw Telemetry Ledger:** [results/overnight_pareto.json](results/overnight_pareto.json), [results/real_frontier_report.json](results/real_frontier_report.json), [results/enterprise_report.json](results/enterprise_report.json)
+- **Raw Telemetry Ledger:** [results/overnight_pareto.json](results/overnight_pareto.json), [results/real_frontier_report.json](results/real_frontier_report.json), [results/m5_minmax_report.json](results/m5_minmax_report.json), [results/enterprise_report.json](results/enterprise_report.json)
 
 ---
 
@@ -23,6 +23,21 @@ Downloaded directly from Hugging Face (`161.56 GiB` total across 3 frontier chec
 - **Physics-Aware Adaptive Speculative Gate ([native/uma_engram.cpp](native/uma_engram.cpp), [native/silicon_engine.cpp](native/silicon_engine.cpp)):** Zero-communication deterministic `(root_match_len, root_top_prob, ema_acc)` gating dropped `Llama-3.3-70B-Instruct-4bit` cold-prose speculative cluster power by **`-22.6%`** (`93.6 W` $\to$ `72.4 W`, `4,458` $\to$ `3,609 mJ/tok`) while preserving full `L = 8` tree speedup on structured enterprise tasks (`41.9 tok/s` HIPAA JSON, `39.7 tok/s` SQL, `42.6 tok/s` Policy RAG) and **`36.45 tok/s` (`2.10x` over 1-node)** on `Llama-3.3-70B-Instruct-3bit`.
 - **Empirical Proof of Pillar 1 (`Hadamard-GPTQ` vs. Naive Stock 3-Bit RTN at `70B` Scale):** Stock un-rotated `mlx-community/Llama-3.3-70B-Instruct-3bit` RTN glitches on SQL column punctuation (`3/4`, `75.0%`), whereas converting `Llama-3.3-70B` via FP64-damped C++20 Block-Cholesky **`SiliconLLM-Fast` `3-Bit` Hadamard-GPTQ** (`80` layers in `668.9s`, [llama70b_fast3bit_report.json](results/llama70b_fast3bit_report.json)) rescues SQL to `100.0%` and passes **`4/4` (`100.0%`)** enterprise verification on a single Mac Studio at **`27.82 tok/s` mean (`40.21 tok/s` HIPAA JSON, `28.12 tok/s` SQL)** — matching our `4/4` (`100.0%`) `3-Bit` Hadamard-GPTQ results on `Qwen2.5-7B` and `Qwen3-30B-A3B`.
 - **Live `2-Node 3x TB5` OpenAI HTTP Serving (`silicon-llm serve --model Llama-3.3-70B-Instruct-4bit --tp2`):** Verified end-to-end across both Mac Studios + native macOS 27 SwiftUI Briefing Cockpit (`swift run silicon-cockpit` → **"Run Live on Cluster"**), returning **`49.9 tok/s`** and `100.0%` HIPAA Clinical JSON at `104.5 W` combined 2-node GPU power via `X-Apple-Silicon-*` headers.
+
+### 1B. Pure-M5 Roofline Min/Max: Lazy Send-CQE RDMA + Zero-Sync Replicated Neural Draft Speculation ([results/m5_minmax_report.json](results/m5_minmax_report.json))
+
+Two hardware-co-designed C++20 upgrades pushed real open-weight frontier models well past single-token DRAM bandwidth limits on pure `2x` M5 Max + `3x TB5`:
+1. **Deferred Send-CQE Draining in `Silicon3RailRDMA` (`native/silicon_rdma.cpp`):** Returns reduced activations to Metal 4 immediately upon `recv_done` + NEON reduction instead of stalling on local send-CQE tail latency, lifting pure `L=1` decode on `Llama-3.3-70B-Instruct-4bit` (`+11.3%`: `22.18` $\to$ **`24.68 tok/s`**, `81%` of the `30.5 tok/s` DRAM roofline) and `Qwen3-235B-A22B-4bit` (`52.64` $\to$ **`54.08 tok/s`**, cutting `L=1` energy `-12.7%` to **`1,371 mJ/tok`** at `72.6 W`).
+2. **Zero-Sync C++20 Replicated Neural Draft Speculation (`silicon_engine_generate_neural_spec_b1`, `native/silicon_engine.cpp`):** Both Mac Studios hold an identical tiny local draft engine (`Llama-3.2-1B-Instruct-4bit` @ `554 tok/s`, `680 MiB`; or `Qwen3-0.6B-4bit` @ `641 tok/s`, `335 MiB`), drafting `K` tokens locally with **0 RDMA syncs** and verifying all `K + 1` tokens in ONE parallel `NAX` + `3x TB5` `TP=2` causal sweep with zero-copy KV rewind (`0` bytes copied):
+
+| Target (`TP=2`) + Replicated Draft (`0` RDMA) | Pure `L=1` (`tok/s` / `mJ`) | **4-Domain Enterprise Verified (`Passed` / Mean `tok/s`)** | **Peak Task (`tok/s` / `tok/sweep`)** | **2-Node Cluster Energy (`mJ/tok`)** | **Speedup vs. 1-Node `L=1`** |
+|---|---:|---:|---:|---:|---:|
+| **`Llama-3.3-70B-Instruct-4bit`** + `Llama-3.2-1B-4bit` (`K=12`) | `24.68 tok/s` (`2,096 mJ`) | **`4/4` (`100%`) @ `115.77 tok/s`** | **`138.96 tok/s`** HIPAA JSON (`10.95/sw`) / **`137.70 tok/s`** SQL (`10.69/sw`) | **`810 mJ/tok`** (`1,138 mJ` mean, **`-48%`** vs `L=1`) | **`8.34x`** mean (**`10.01x`** peak!) |
+| **`Llama-3.3-70B-Instruct-4bit`** + `Llama-3.2-1B-4bit` (`K=8`) | `24.68 tok/s` (`2,096 mJ`) | **`4/4` (`100%`) @ `101.62 tok/s`** | **`117.75 tok/s`** HIPAA JSON (`8.11/sw`) / **`113.63 tok/s`** SQL (`7.72/sw`) | **`972 mJ/tok`** (`1,267 mJ` mean) | **`7.32x`** mean |
+| **`Qwen3-235B-A22B-4bit`** (`123.17 GiB`) + `Qwen3-0.6B-4bit` (`K=3`) | **`54.08 tok/s`** (`1,371 mJ`) | **`4/4` (`100%`) @ `64.57 tok/s`** | **`70.94 tok/s`** Policy RAG (`3.46/sw`) / **`69.52 tok/s`** SQL (`3.16/sw`) | **`1,340–1,520 mJ/tok`** (`91.5–113.7 W`) | **`OOM` $\to$ `70.9 tok/s`** |
+| **`Qwen3-30B-A3B-4bit`** + `Qwen3-0.6B-4bit` (`K=3`) | **`210.83 tok/s`** (`232 mJ`) | **`4/4` (`100%`) @ `212.13 tok/s`** (`232.57 tok/s` prose) | **`232.57 tok/s`** (`3.43–4.10/sw`) | **`232–294 mJ/tok`** (`48.9–68.3 W`) | **`1.25x`** |
+
+- Available directly in live OpenAI HTTP serving via `python server.py --model Llama-3.3-70B-Instruct-4bit --draft-model Llama-3.2-1B-Instruct-4bit --draft-k 10 --tp2`.
 
 ---
 

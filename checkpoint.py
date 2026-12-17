@@ -177,11 +177,11 @@ def save_silicon_checkpoint(
     return meta
 
 
-def load_silicon_checkpoint(ckpt_dir: str | Path) -> tuple[nn.Module, Any, dict[str, Any]]:
+def load_silicon_checkpoint(ckpt_dir: str | Path, *, lazy: bool = False) -> tuple[nn.Module, Any, dict[str, Any]]:
     """Instant-load (`<0.5s`) a serialized SiliconLLM `.safetensors` directory (or transparently load a stock MLX model)."""
     p = Path(ckpt_dir).expanduser()
     if not is_silicon_checkpoint(p):
-        m, tok = load(str(ckpt_dir))
+        m, tok = load(str(ckpt_dir), lazy=lazy)
         return m, tok, {"format": "stock_mlx"}
 
     t0 = time.perf_counter()

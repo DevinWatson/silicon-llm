@@ -605,6 +605,7 @@ struct Rail {
   uint32_t recv_post_idx{0};
   uint32_t recv_unreplenished{0};
   uint32_t send_cursor{0};
+  int pending_sends{0};
 
   // Pre-initialized recv WRs/SGEs for zero-overhead batched replenishment
   ibv_recv_wr recv_wrs[RECV_RING_SLOTS];
@@ -749,6 +750,19 @@ struct Rail {
     }
     return n;
   }
+
+  // Drain deferred send CQEs when NO recv is posted on this rail.
+  inline void drain_sends(int max_allowed) {
+    ibv_wc wcs[16];
+    while (pending_sends > max_allowed) {
+      int n = poll_cq(wcs, 16);
+      for (int i = 0; i < n; ++i) {
+        if (!is_recv_wr(wcs[i].wr_id)) {
+          pending_sends--;
+        }
+      }
+    }
+  }
 };
 
 // ============================================================================
@@ -806,6 +820,9 @@ class Silicon3RailGroupImpl : public GroupImpl {
     if (const char* v = std::getenv("SILICON_RDMA_ZEROCOPY")) {
       zero_copy_enabled_ = (std::atoi(v) != 0);
     }
+    if (const char* v = std::getenv("SILICON_RDMA_LAZY_SEND")) {
+      lazy_send_ = (std::atoi(v) != 0);
+    }
 
     // 1. Open RDMA devices & initialize QPs
     conns_ = jaccl::create_connections(device_names_);
@@ -848,9 +865,18 @@ class Silicon3RailGroupImpl : public GroupImpl {
   }
 
   ~Silicon3RailGroupImpl() override {
+    drain_all_pending_sends();
     clear_mr_cache();
     for (int r = 0; r < num_rails_; ++r) {
       rails_[r].cleanup();
+    }
+  }
+
+  inline void drain_all_pending_sends() {
+    for (int r = 0; r < num_rails_; ++r) {
+      if (rails_[r].pending_sends > 0) {
+        rails_[r].drain_sends(0);
+      }
     }
   }
 
@@ -1075,6 +1101,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
 
   void send_sync(const void* in_ptr, size_t n_bytes) {
     if (n_bytes == 0) return;
+    drain_all_pending_sends();
     const char* src = static_cast<const char*>(in_ptr);
     Rail& rail = rails_[0];
     size_t off = 0;
@@ -1098,6 +1125,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
 
   void recv_sync(void* out_ptr, size_t n_bytes) {
     if (n_bytes == 0) return;
+    drain_all_pending_sends();
     char* dst = static_cast<char*>(out_ptr);
     Rail& rail = rails_[0];
     size_t post_off = 0;
@@ -1165,19 +1193,24 @@ class Silicon3RailGroupImpl : public GroupImpl {
     const size_t n_bytes = n_elems * elem_size;
     Rail& rail = rails_[0];
 
+    // Ensure send ring slot is free before overwriting (only drains when ring nears full)
+    if (rail.pending_sends >= SEND_SLOTS - 2) {
+      rail.drain_sends(SEND_SLOTS / 2);
+    }
+
     uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
     rail.post_recv_slot(rslot, static_cast<uint32_t>(n_bytes));
 
     uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
     std::memcpy(rail.send_ptr(sslot), in_ptr, n_bytes);
     rail.post_send_slot(sslot, static_cast<uint32_t>(n_bytes));
+    rail.pending_sends++;
 
-    bool send_done = false;
     bool recv_done = false;
     uint32_t recv_slot = 0;
     ibv_wc wcs[8];
 
-    // Wait for recv first so we can overlap SIMD reduction with send completion tail
+    // Wait for recv first so we can reduce and hand control back to Metal immediately
     while (!recv_done) {
       int n = rail.poll_cq(wcs, 8);
       for (int i = 0; i < n; ++i) {
@@ -1185,20 +1218,15 @@ class Silicon3RailGroupImpl : public GroupImpl {
           recv_slot = wr_slot(wcs[i].wr_id);
           recv_done = true;
         } else {
-          send_done = true;
+          rail.pending_sends--;
         }
       }
     }
 
     reduce_slice(in_ptr, rail.recv_ptr(recv_slot), out_ptr, n_elems, dtype, kind);
 
-    while (!send_done) {
-      int n = rail.poll_cq(wcs, 8);
-      for (int i = 0; i < n; ++i) {
-        if (!is_recv_wr(wcs[i].wr_id)) {
-          send_done = true;
-        }
-      }
+    if (!lazy_send_ && rail.pending_sends > 0) {
+      rail.drain_sends(0);
     }
   }
 
@@ -1238,6 +1266,13 @@ class Silicon3RailGroupImpl : public GroupImpl {
       }
     }
 
+    // Ensure send ring slots are free before arming recvs
+    for (int r = 0; r < active_rails; ++r) {
+      if (rails_[r].pending_sends >= SEND_SLOTS - 2) {
+        rails_[r].drain_sends(SEND_SLOTS / 2);
+      }
+    }
+
     // Arm all 3 recvs FIRST so peer's sends never hit RNR NAK
     for (int r = 0; r < active_rails; ++r) {
       Rail& rail = rails_[r];
@@ -1253,19 +1288,18 @@ class Silicon3RailGroupImpl : public GroupImpl {
       uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
       std::memcpy(rail.send_ptr(sslot), in_bytes + byte_off, byte_len);
       rail.post_send_slot(sslot, static_cast<uint32_t>(byte_len));
+      rail.pending_sends++;
     }
 
-    bool send_done[MAX_RAILS] = {false, false, false, false};
     bool recv_done[MAX_RAILS] = {false, false, false, false};
     int recvs_remaining = active_rails;
-    int sends_remaining = active_rails;
     ibv_wc wcs[8];
 
     // Single-thread register poll loop across all active CQs:
     // reduce each rail's slice immediately on arrival!
-    while (recvs_remaining > 0 || sends_remaining > 0) {
+    while (recvs_remaining > 0) {
       for (int r = 0; r < active_rails; ++r) {
-        if (send_done[r] && recv_done[r]) continue;
+        if (recv_done[r]) continue;
         Rail& rail = rails_[r];
         int n = rail.poll_cq(wcs, 8);
         for (int i = 0; i < n; ++i) {
@@ -1282,9 +1316,16 @@ class Silicon3RailGroupImpl : public GroupImpl {
             recv_done[r] = true;
             recvs_remaining--;
           } else {
-            send_done[r] = true;
-            sends_remaining--;
+            rail.pending_sends--;
           }
+        }
+      }
+    }
+
+    if (!lazy_send_) {
+      for (int r = 0; r < active_rails; ++r) {
+        if (rails_[r].pending_sends > 0) {
+          rails_[r].drain_sends(0);
         }
       }
     }
@@ -1338,6 +1379,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
       ReduceKind kind,
       void* in_buf_raw,
       size_t in_buf_size) {
+    drain_all_pending_sends();
     const char* in_bytes = static_cast<const char*>(in_ptr);
     char* out_bytes = static_cast<char*>(out_ptr);
     const size_t total_bytes = n_elems * elem_size;
@@ -1500,6 +1542,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   // Full-Duplex Byte Exchange Helpers (for all_gather / sum_scatter / barrier)
   // --------------------------------------------------------------------------
   void exchange_regime1(const char* src, char* dst, size_t n_bytes) {
+    drain_all_pending_sends();
     Rail& rail = rails_[0];
     uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
     rail.post_recv_slot(rslot, static_cast<uint32_t>(n_bytes));
@@ -1535,6 +1578,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   }
 
   void exchange_regime2(const char* src, char* dst, size_t n_bytes) {
+    drain_all_pending_sends();
     size_t slice_off[MAX_RAILS];
     size_t slice_len[MAX_RAILS];
     int active_rails = 0;
@@ -1593,6 +1637,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   }
 
   void exchange_regime3(const char* src, char* dst, size_t n_bytes) {
+    drain_all_pending_sends();
     size_t slice_off[MAX_RAILS];
     size_t slice_len[MAX_RAILS];
     int active_rails = 0;
@@ -1700,6 +1745,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   size_t regime2_max_bytes_{256 * 1024};     // <= 256 KB -> 1-thread 3-rail 1-hop striping
   size_t chunk_bytes_{256 * 1024};           // Regime 3 max chunk (64KB <=64MB, 256KB >64MB)
   bool zero_copy_enabled_{false};            // Optional UMA reg_mr direct send
+  bool lazy_send_{true};                     // Defer Regime 1/2 send-CQE drain off Metal critical path
 
   std::unordered_map<MRCacheKey, std::array<ibv_mr*, MAX_RAILS>, MRCacheKeyHash> mr_cache_;
 };

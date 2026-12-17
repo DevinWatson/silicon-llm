@@ -42,6 +42,8 @@ class SiliconInferenceRuntime:
         self.model_id = str(model_path_or_repo)
         self.model, self.tokenizer, self.meta = load_silicon_checkpoint(self.model_id)
         self.engine = NativeSiliconEngine(self.model)
+        self.draft_engine = None
+        self.draft_k = 8
         self._lock = threading.Lock()
         self._monitor = SiliconTelemetryMonitor()
         self._monitor.__enter__()
@@ -105,7 +107,11 @@ class SiliconInferenceRuntime:
         with self._lock:
             mx.synchronize()
             self._monitor.begin()
-            if speculative:
+            if speculative and self.draft_engine is not None:
+                raw_ids, st = self.engine.generate_neural_spec_b1(
+                    self.draft_engine, prompt_ids, max_new_tokens=max_new, draft_k=self.draft_k, adaptive_k=True
+                )
+            elif speculative:
                 raw_ids, st = self.engine.generate_speculative_b1(
                     prompt_ids, max_new_tokens=max_new, calibration_tokens=self.cal_tokens
                 )
@@ -299,11 +305,21 @@ def _resolve_model_path(model_path_or_repo: str) -> str:
 class DistributedTP2Runtime:
     """Rank-0 HTTP-facing runtime coordinating lockstep 2-node 3x TB5 Silicon3RailRDMA TP=2 inference."""
 
-    def __init__(self, model_path_or_repo: str, rdma_grp: Any, peer_conn: socket.socket) -> None:
+    def __init__(
+        self,
+        model_path_or_repo: str,
+        rdma_grp: Any,
+        peer_conn: socket.socket,
+        *,
+        draft_model: str | None = None,
+        draft_k: int = 8,
+    ) -> None:
         from benchmark_3xtb5_hillclimb import _StreamingTPEngine, _enable_metal_wired_residency, _shard_model_tp2, _weight_mib
 
         _enable_metal_wired_residency()
         self.model_id = str(model_path_or_repo)
+        self.draft_model_id = str(draft_model) if draft_model else None
+        self.draft_k = int(draft_k)
         self.tp_world_size = 2
         self.rdma_fabric = "3x 80 Gbps Thunderbolt 5 Silicon3RailRDMA (240 Gbps)"
         self._rdma_grp = rdma_grp
@@ -312,7 +328,7 @@ class DistributedTP2Runtime:
         self._lock = threading.Lock()
 
         resolved = _resolve_model_path(self.model_id)
-        model, self.tokenizer, self.meta = load_silicon_checkpoint(resolved)
+        model, self.tokenizer, self.meta = load_silicon_checkpoint(resolved, lazy=True)
         _shard_model_tp2(model, rank=0, world_size=2, shard_lm_head=True)
         mx.eval(model.parameters())
         gc.collect()
@@ -325,11 +341,22 @@ class DistributedTP2Runtime:
             "tp_world_size": 2,
             "per_node_weight_mib": round(local_mib, 1),
             "cpu_pin_1x_residency": use_cpu_pin,
+            "draft_model": self.draft_model_id,
+            "draft_k": self.draft_k if self.draft_model_id else None,
         }
         self.engine = _StreamingTPEngine(model, tp_group_ptr=rdma_grp, cpu_pin=use_cpu_pin)
         del model
         gc.collect()
         mx.clear_cache()
+
+        self.draft_engine = None
+        if self.draft_model_id:
+            d_resolved = _resolve_model_path(self.draft_model_id)
+            d_model, _, _ = load_silicon_checkpoint(d_resolved, lazy=False)
+            self.draft_engine = _StreamingTPEngine(d_model, tp_group_ptr=None, cpu_pin=False)
+            del d_model
+            gc.collect()
+            mx.clear_cache()
 
         cal_file = (
             Path(__file__).resolve().parent / "data"
@@ -418,7 +445,11 @@ class DistributedTP2Runtime:
 
             mx.synchronize()
             self._monitor.begin()
-            if speculative:
+            if speculative and self.draft_engine is not None:
+                raw_ids, st = self.engine.generate_neural_spec_b1(
+                    self.draft_engine, prompt_ids, max_new_tokens=max_new, draft_k=self.draft_k, adaptive_k=True
+                )
+            elif speculative:
                 raw_ids, st = self.engine.generate_speculative_b1(
                     prompt_ids, max_new_tokens=max_new, calibration_tokens=self.cal_tokens
                 )
@@ -495,7 +526,16 @@ class DistributedTP2Runtime:
         }
 
 
-def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str, ctrl_port: int) -> None:
+def run_tp2_worker(
+    model_path_or_repo: str,
+    host: str,
+    port: int,
+    coord_ip: str,
+    ctrl_port: int,
+    draft_model: str | None = None,
+    draft_k: int = 8,
+) -> None:
+    import signal
     from benchmark_3xtb5_hillclimb import _StreamingTPEngine, _enable_metal_wired_residency, _load_silicon_rdma_group, _shard_model_tp2, _weight_mib
 
     rdma_grp = _load_silicon_rdma_group()
@@ -509,12 +549,20 @@ def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str,
         rdma_grp.barrier()
         peer_conn, _ = lsock.accept()
         lsock.close()
-        runtime = DistributedTP2Runtime(model_path_or_repo, rdma_grp, peer_conn)
+        runtime = DistributedTP2Runtime(
+            model_path_or_repo, rdma_grp, peer_conn, draft_model=draft_model, draft_k=draft_k
+        )
         srv = create_http_server(runtime, host=host, port=port)
         actual_port = srv.server_address[1]
+
+        def _handle_sigterm(signum: int, frame: Any) -> None:
+            threading.Thread(target=srv.shutdown, daemon=True).start()
+
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        draft_suffix = f", draft={draft_model} K={draft_k}" if draft_model else ""
         print(
             f"SiliconLLM 2-Node 3x TB5 (240 Gbps) Sovereign OpenAI Server listening on "
-            f"http://{host}:{actual_port}/v1 (model={model_path_or_repo}, TP=2)",
+            f"http://{host}:{actual_port}/v1 (model={model_path_or_repo}, TP=2{draft_suffix})",
             flush=True,
         )
         try:
@@ -532,7 +580,7 @@ def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str,
         rfile = sock.makefile("r", encoding="utf-8")
 
         resolved = _resolve_model_path(model_path_or_repo)
-        model, tokenizer, _ = load_silicon_checkpoint(resolved)
+        model, tokenizer, _ = load_silicon_checkpoint(resolved, lazy=True)
         _shard_model_tp2(model, rank=1, world_size=2, shard_lm_head=True)
         mx.eval(model.parameters())
         gc.collect()
@@ -543,6 +591,15 @@ def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str,
         del model
         gc.collect()
         mx.clear_cache()
+
+        draft_eng = None
+        if draft_model:
+            d_resolved = _resolve_model_path(draft_model)
+            d_model, _, _ = load_silicon_checkpoint(d_resolved, lazy=False)
+            draft_eng = _StreamingTPEngine(d_model, tp_group_ptr=None, cpu_pin=False)
+            del d_model
+            gc.collect()
+            mx.clear_cache()
 
         cal_file = (
             Path(__file__).resolve().parent / "data"
@@ -569,7 +626,11 @@ def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str,
                     rdma_grp.barrier()
                     mx.synchronize()
                     mon.begin()
-                    if msg.get("speculative", True):
+                    if msg.get("speculative", True) and draft_eng is not None:
+                        eng.generate_neural_spec_b1(
+                            draft_eng, msg["prompt_ids"], max_new_tokens=int(msg["max_tokens"]), draft_k=int(draft_k), adaptive_k=True
+                        )
+                    elif msg.get("speculative", True):
                         eng.generate_speculative_b1(
                             msg["prompt_ids"], max_new_tokens=int(msg["max_tokens"]), calibration_tokens=cal_tokens
                         )
@@ -588,6 +649,8 @@ def launch_tp2_http_server(
     host: str = "127.0.0.1",
     port: int = 8080,
     peer_ssh: str | None = None,
+    draft_model: str | None = None,
+    draft_k: int = 8,
 ) -> None:
     from benchmark_3xtb5_hillclimb import RDMA_RAILS, STUDIO1_LAN_IP, STUDIO2_LAN_IP, STUDIO2_SSH
 
@@ -596,6 +659,7 @@ def launch_tp2_http_server(
     root = Path(__file__).resolve().parent
     mlx_launch = str(Path(sys.executable).parent / "mlx.launch")
     subprocess.run(["scp", "-q", str(Path(__file__).resolve()), f"{peer}:~/Desktop/appleai/silicon_llm/server.py"], check=True)
+    subprocess.run(["scp", "-q", str(root / "checkpoint.py"), f"{peer}:~/Desktop/appleai/silicon_llm/checkpoint.py"], check=True)
 
     hostfile = {
         "backend": "jaccl",
@@ -636,7 +700,11 @@ def launch_tp2_http_server(
             STUDIO1_LAN_IP,
             "--ctrl-port",
             str(ctrl_port),
+            "--draft-k",
+            str(draft_k),
         ]
+        if draft_model:
+            cmd += ["--draft-model", draft_model]
         subprocess.run(cmd, check=True)
     finally:
         Path(hf_path).unlink(missing_ok=True)
@@ -645,6 +713,8 @@ def launch_tp2_http_server(
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="SiliconLLM Sovereign OpenAI HTTP Server (1-Node or 2-Node 3x TB5 TP=2)")
     ap.add_argument("--model", required=True)
+    ap.add_argument("--draft-model", default=None, help="Optional tiny replicated neural draft model (0 RDMA syncs in TP=2)")
+    ap.add_argument("--draft-k", type=int, default=8, help="Draft depth K for neural speculation (default: 8)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--tp2", action="store_true", help="Launch across 2 Mac Studios via 3x TB5 Silicon3RailRDMA")
@@ -655,8 +725,10 @@ if __name__ == "__main__":
     ns = ap.parse_args()
 
     if ns.tp2_worker:
-        run_tp2_worker(ns.model, ns.host, ns.port, ns.coord_ip, ns.ctrl_port)
+        run_tp2_worker(ns.model, ns.host, ns.port, ns.coord_ip, ns.ctrl_port, draft_model=ns.draft_model, draft_k=ns.draft_k)
     elif ns.tp2:
-        launch_tp2_http_server(ns.model, host=ns.host, port=ns.port, peer_ssh=ns.peer)
+        launch_tp2_http_server(
+            ns.model, host=ns.host, port=ns.port, peer_ssh=ns.peer, draft_model=ns.draft_model, draft_k=ns.draft_k
+        )
     else:
         run_http_server(ns.model, host=ns.host, port=ns.port)

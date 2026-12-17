@@ -210,6 +210,19 @@ def _get_engine_lib():
             ct.c_int,
         ]
         lib.silicon_engine_eval_perplexity.restype = ct.c_double
+
+        lib.silicon_engine_generate_neural_spec_b1.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_int32),
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+            ct.POINTER(ct.c_int32),
+            ct.POINTER(_RunStatsC),
+        ]
+        lib.silicon_engine_generate_neural_spec_b1.restype = ct.c_int
         _ENGINE_LIB = lib
     return _ENGINE_LIB
 
@@ -857,3 +870,31 @@ class NativeSiliconEngine:
         if ppl < 0.0:
             raise RuntimeError(f"silicon_engine_eval_perplexity failed with {ppl}")
         return ppl
+
+    def generate_neural_spec_b1(
+        self,
+        draft_engine: "NativeSiliconEngine",
+        prompt_ids: list[int] | np.ndarray,
+        max_new_tokens: int = 128,
+        draft_k: int = 5,
+        adaptive_k: bool = True,
+    ) -> tuple[list[int], dict[str, float]]:
+        p_arr = np.ascontiguousarray(prompt_ids, dtype=np.int32)
+        out_arr = np.empty(max_new_tokens, dtype=np.int32)
+        st = _RunStatsC()
+        n = self._lib.silicon_engine_generate_neural_spec_b1(
+            self._ptr,
+            draft_engine._ptr,
+            p_arr.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            len(p_arr),
+            int(max_new_tokens),
+            int(draft_k),
+            1 if adaptive_k else 0,
+            out_arr.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            ct.byref(st),
+        )
+        if n < 0:
+            raise RuntimeError(f"silicon_engine_generate_neural_spec_b1 failed with {n}")
+        d = self._stats_to_dict(st)
+        d["draft_k"] = int(draft_k)
+        return out_arr[:n].tolist(), d
