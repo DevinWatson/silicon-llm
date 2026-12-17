@@ -1,0 +1,43 @@
+{
+  "model": "Llama-3.3-70B-SiliconLLM-Fast-3Bit-HadamardGPTQ",
+  "convert_sec": 668.9,
+  "heldout_ppl": 25.61,
+  "stock_3bit_rtn_ppl": 14.02,
+  "l1_decode_tps": 17.22,
+  "spec_decode_tps": 15.87,
+  "l1_gpu_watts": 61.41,
+  "l1_gpu_mj_per_tok": 3914.2,
+  "enterprise_passed": "4/4",
+  "enterprise_mean_pct": 100.0,
+  "enterprise_mean_tps": 27.82,
+  "enterprise_tasks": [
+    {
+      "id": "healthcare_hipaa_json",
+      "passed": true,
+      "score": 1.0,
+      "decode_tps": 40.21,
+      "tokens_per_sweep": 2.92
+    },
+    {
+      "id": "finance_sql_warehouse",
+      "passed": true,
+      "score": 1.0,
+      "decode_tps": 28.12,
+      "tokens_per_sweep": 2.04
+    },
+    {
+      "id": "engineering_python_algo",
+      "passed": true,
+      "score": 1.0,
+      "decode_tps": 18.81,
+      "tokens_per_sweep": 1.3
+    },
+    {
+      "id": "regulated_policy_rag",
+      "passed": true,
+      "score": 1.0,
+      "decode_tps": 24.15,
+      "tokens_per_sweep": 1.53
+    }
+  ]
+}

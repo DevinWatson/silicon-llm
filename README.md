@@ -102,8 +102,9 @@ silicon-llm chat --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit
 
 ### 3. Serve OpenAI-Compatible HTTP API, Xcode/Claude MCP Server, or Hardware Sizer
 ```sh
-# OpenAI-compatible /v1/chat/completions with X-Apple-Silicon-Tok-Per-Sec & mJ/tok headers
+# OpenAI-compatible /v1/chat/completions with X-Apple-Silicon-Tok-Per-Sec & mJ/tok headers (1-node or 2-node 3x TB5 TP=2)
 silicon-llm serve --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit --port 8080
+silicon-llm serve --model Llama-3.3-70B-Instruct-4bit --tp2 --port 8080   # Live 2x Mac Studio 3x TB5 (240 Gbps) serving (~49.9 tok/s)
 
 # JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for Xcode Agentic Coding & Claude Desktop
 silicon-llm mcp --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit
@@ -165,6 +166,7 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 - **[ENTERPRISE_BENCHMARKS.md](ENTERPRISE_BENCHMARKS.md)** — Programmatically verified HIPAA JSON, `sqlite3` Financial SQL, Python `exec`, Governance RAG, and Core ML `ANE` vs. Metal 4 `NAX` compute-placement benchmarks (`results/enterprise_report.json`).
 - **[PROFILING.md](PROFILING.md)** — 5-Layer M5 Max hardware observability audit (`libIOReport` joules/DVFS, `.gputrace`, `xctrace`, CPU flamegraphs).
 - **[docs/ENTERPRISE_SIZING_AND_TCO.md](docs/ENTERPRISE_SIZING_AND_TCO.md)** — 3-Tier Apple Enterprise Reference Architecture, SLA Hardware Sizing Matrix, Regulated Industry Playbooks (`HIPAA` / `FINRA` / `FERPA` / `FedRAMP`), and 3-Year `\$0.070 / 1M` Token TCO Model.
+- **[docs/UPSTREAM_MLX_NOTES.md](docs/UPSTREAM_MLX_NOTES.md)** — Reproducible upstream `ml-explore/mlx` engineering briefs on `3x TB5` `JACCL` small-packet lock-free striping (`41.1 → 14.8 µs`) and `newBufferWithBytesNoCopy` `1x` vs. `2x` Metal wired-residency accounting (`24.1x` fix).
 - **[HILLCLIMB.md](HILLCLIMB.md)** — Chronological engineering log across 22 hardware-profiled single-node & `3x TB5` cluster optimization climbs.
 
 ---

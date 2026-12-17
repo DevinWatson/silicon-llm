@@ -6,9 +6,16 @@ surfacing live Apple Silicon `tok/s`, `GPU Watts`, `mJ/token`, and active KV `Mi
 """
 from __future__ import annotations
 
+import argparse
+import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -192,6 +199,8 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     "status": "ok",
                     "model": runtime.model_id,
                     "meta": runtime.meta,
+                    "tp_world_size": int(getattr(runtime, "tp_world_size", 1)),
+                    "rdma_fabric": getattr(runtime, "rdma_fabric", "Single-Node UMA"),
                     "device": mx.device_info(),
                     "nax_available": bool(mx.metal.is_nax_available()),
                 })
@@ -272,3 +281,382 @@ def run_http_server(model_path_or_repo: str, host: str = "127.0.0.1", port: int 
     finally:
         srv.server_close()
         runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# Dual-Node 3x 80 Gbps (240 Gbps) Thunderbolt 5 RDMA TP=2 Distributed Server
+# ---------------------------------------------------------------------------
+def _resolve_model_path(model_path_or_repo: str) -> str:
+    p = Path(model_path_or_repo).expanduser()
+    if p.exists():
+        return str(p)
+    cached = Path.home() / ".cache" / "huggingface" / "silicon_llm_models" / model_path_or_repo
+    if cached.exists():
+        return str(cached)
+    return model_path_or_repo
+
+
+class DistributedTP2Runtime:
+    """Rank-0 HTTP-facing runtime coordinating lockstep 2-node 3x TB5 Silicon3RailRDMA TP=2 inference."""
+
+    def __init__(self, model_path_or_repo: str, rdma_grp: Any, peer_conn: socket.socket) -> None:
+        from benchmark_3xtb5_hillclimb import _StreamingTPEngine, _enable_metal_wired_residency, _shard_model_tp2, _weight_mib
+
+        _enable_metal_wired_residency()
+        self.model_id = str(model_path_or_repo)
+        self.tp_world_size = 2
+        self.rdma_fabric = "3x 80 Gbps Thunderbolt 5 Silicon3RailRDMA (240 Gbps)"
+        self._rdma_grp = rdma_grp
+        self._peer_conn = peer_conn
+        self._peer_rfile = peer_conn.makefile("r", encoding="utf-8")
+        self._lock = threading.Lock()
+
+        resolved = _resolve_model_path(self.model_id)
+        model, self.tokenizer, self.meta = load_silicon_checkpoint(resolved)
+        _shard_model_tp2(model, rank=0, world_size=2, shard_lm_head=True)
+        mx.eval(model.parameters())
+        gc.collect()
+        mx.clear_cache()
+
+        local_mib = _weight_mib(model)
+        use_cpu_pin = local_mib > 42000.0
+        self.meta = {
+            **self.meta,
+            "tp_world_size": 2,
+            "per_node_weight_mib": round(local_mib, 1),
+            "cpu_pin_1x_residency": use_cpu_pin,
+        }
+        self.engine = _StreamingTPEngine(model, tp_group_ptr=rdma_grp, cpu_pin=use_cpu_pin)
+        del model
+        gc.collect()
+        mx.clear_cache()
+
+        cal_file = (
+            Path(__file__).resolve().parent / "data"
+            if (Path(__file__).resolve().parent / "data").exists()
+            else Path(__file__).resolve().parent.parent / "adaptive" / "data"
+        ) / "books.train"
+        self.cal_tokens = (
+            np.array(self.tokenizer.encode(cal_file.read_text(encoding="utf-8", errors="ignore")[:280_000]), dtype=np.int32)
+            if cal_file.exists()
+            else None
+        )
+        self.engine.warm(self.cal_tokens, warm_4k=False, max_batch=1)
+        rdma_grp.barrier()
+
+        self._monitor = SiliconTelemetryMonitor()
+        self._monitor.__enter__()
+
+        self.eos_ids: set[int] = set(getattr(self.tokenizer, "eos_token_ids", []) or [])
+        if getattr(self.tokenizer, "eos_token_id", None) is not None:
+            self.eos_ids.add(int(self.tokenizer.eos_token_id))
+        for stop_tok in ("<|im_end|>", "<|eot_id|>", "<|endoftext|>"):
+            try:
+                enc_stop = self.tokenizer.encode(stop_tok, add_special_tokens=False)
+                if len(enc_stop) == 1:
+                    self.eos_ids.add(int(enc_stop[0]))
+            except Exception:
+                pass
+
+        self.stats = {
+            "tp_world_size": 2,
+            "rdma_fabric": self.rdma_fabric,
+            "requests_served": 0,
+            "cumulative_prompt_tokens": 0,
+            "cumulative_completion_tokens": 0,
+            "cumulative_gpu_joules": 0.0,
+            "last_decode_tps": 0.0,
+            "last_gpu_watts": 0.0,
+            "last_gpu_mj_per_tok": 0.0,
+            "last_active_kv_mib": 0.0,
+        }
+
+    def close(self) -> None:
+        try:
+            self._peer_conn.sendall((json.dumps({"cmd": "shutdown"}) + "\n").encode("utf-8"))
+        except Exception:
+            pass
+        try:
+            self._peer_rfile.close()
+            self._peer_conn.close()
+        except Exception:
+            pass
+        if self._monitor is not None:
+            self._monitor.__exit__(None, None, None)
+            self._monitor = None
+        try:
+            self._rdma_grp.close()
+        except Exception:
+            pass
+
+    def complete_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int = 256,
+        speculative: bool = True,
+    ) -> dict[str, Any]:
+        if hasattr(self.tokenizer, "apply_chat_template") and getattr(self.tokenizer, "chat_template", None):
+            try:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True
+                )
+            prompt_ids = self.tokenizer.encode(rendered)
+        else:
+            joined = "\n".join(f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages) + "\nASSISTANT:"
+            prompt_ids = self.tokenizer.encode(joined)
+
+        max_new = max(1, min(int(max_tokens), 2048))
+        with self._lock:
+            cmd = {"cmd": "chat", "prompt_ids": prompt_ids, "max_tokens": max_new, "speculative": speculative}
+            self._peer_conn.sendall((json.dumps(cmd) + "\n").encode("utf-8"))
+            self._rdma_grp.barrier()
+
+            mx.synchronize()
+            self._monitor.begin()
+            if speculative:
+                raw_ids, st = self.engine.generate_speculative_b1(
+                    prompt_ids, max_new_tokens=max_new, calibration_tokens=self.cal_tokens
+                )
+            else:
+                raw_ids, st = self.engine.generate_greedy_b1(prompt_ids, max_new_tokens=max_new)
+            mx.synchronize()
+            t0 = self._monitor.end()
+
+            peer_line = self._peer_rfile.readline()
+            t1 = json.loads(peer_line) if peer_line else {"gpu_watts": 0.0, "gpu_joules": 0.0}
+
+            clean_ids = []
+            finish_reason = "length"
+            for tid in raw_ids:
+                if tid in self.eos_ids:
+                    finish_reason = "stop"
+                    break
+                clean_ids.append(tid)
+
+            text = self.tokenizer.decode(clean_ids)
+            joules = float(t0["gpu_joules"]) + float(t1.get("gpu_joules", 0.0))
+            watts = float(t0["gpu_watts"]) + float(t1.get("gpu_watts", 0.0))
+            mj_tok = (joules * 1000.0) / max(1, len(raw_ids))
+            tps = float(st["decode_tok_per_sec"])
+            kv_mib = float(st["active_kv_mib"]) * 2.0
+
+            self.stats["requests_served"] += 1
+            self.stats["cumulative_prompt_tokens"] += len(prompt_ids)
+            self.stats["cumulative_completion_tokens"] += len(clean_ids)
+            self.stats["cumulative_gpu_joules"] += joules
+            self.stats["last_decode_tps"] = round(tps, 2)
+            self.stats["last_gpu_watts"] = round(watts, 2)
+            self.stats["last_gpu_mj_per_tok"] = round(mj_tok, 2)
+            self.stats["last_active_kv_mib"] = round(kv_mib, 2)
+
+            prefill_s = max(1e-6, float(st["prefill_seconds"]))
+            active_mem_mib = float(mx.get_active_memory()) / (1024.0 * 1024.0)
+
+        return {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": self.model_id,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": finish_reason,
+                }
+            ],
+            "usage": {
+                "prompt_tokens": len(prompt_ids),
+                "completion_tokens": len(clean_ids),
+                "total_tokens": len(prompt_ids) + len(clean_ids),
+            },
+            "apple_silicon_telemetry": {
+                "engine": "SiliconLLM C++20 TP=2 + 3x TB5 Silicon3RailRDMA (240 Gbps)",
+                "preset": self.meta.get("preset", "tp2-3xtb5"),
+                "tp_world_size": 2,
+                "decode_tok_per_sec": round(tps, 2),
+                "decode_tok_s": round(tps, 2),
+                "tokens_per_sweep": round(float(st["tokens_per_deep_sweep"]), 2),
+                "prefill_ms": round(prefill_s * 1000.0, 2),
+                "ttft_ms": round(prefill_s * 1000.0, 2),
+                "prefill_tok_s": round(len(prompt_ids) / prefill_s, 1),
+                "gpu_watts": round(watts, 2),
+                "gpu_mj_per_token": round(mj_tok, 2),
+                "mj_per_token": round(mj_tok, 2),
+                "active_kv_mib": round(kv_mib, 2),
+                "kv_cache_mib": round(kv_mib, 2),
+                "active_mem_mib": round(active_mem_mib, 2),
+                "zero_cloud_egress": True,
+            },
+        }
+
+
+def run_tp2_worker(model_path_or_repo: str, host: str, port: int, coord_ip: str, ctrl_port: int) -> None:
+    from benchmark_3xtb5_hillclimb import _StreamingTPEngine, _enable_metal_wired_residency, _load_silicon_rdma_group, _shard_model_tp2, _weight_mib
+
+    rdma_grp = _load_silicon_rdma_group()
+    rank = rdma_grp.rank()
+
+    if rank == 0:
+        lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lsock.bind(("0.0.0.0", ctrl_port))
+        lsock.listen(1)
+        rdma_grp.barrier()
+        peer_conn, _ = lsock.accept()
+        lsock.close()
+        runtime = DistributedTP2Runtime(model_path_or_repo, rdma_grp, peer_conn)
+        srv = create_http_server(runtime, host=host, port=port)
+        actual_port = srv.server_address[1]
+        print(
+            f"SiliconLLM 2-Node 3x TB5 (240 Gbps) Sovereign OpenAI Server listening on "
+            f"http://{host}:{actual_port}/v1 (model={model_path_or_repo}, TP=2)",
+            flush=True,
+        )
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
+            runtime.close()
+    else:
+        _enable_metal_wired_residency()
+        rdma_grp.barrier()
+        sock = socket.create_connection((coord_ip, ctrl_port), timeout=30.0)
+        sock.settimeout(None)
+        rfile = sock.makefile("r", encoding="utf-8")
+
+        resolved = _resolve_model_path(model_path_or_repo)
+        model, tokenizer, _ = load_silicon_checkpoint(resolved)
+        _shard_model_tp2(model, rank=1, world_size=2, shard_lm_head=True)
+        mx.eval(model.parameters())
+        gc.collect()
+        mx.clear_cache()
+
+        local_mib = _weight_mib(model)
+        eng = _StreamingTPEngine(model, tp_group_ptr=rdma_grp, cpu_pin=(local_mib > 42000.0))
+        del model
+        gc.collect()
+        mx.clear_cache()
+
+        cal_file = (
+            Path(__file__).resolve().parent / "data"
+            if (Path(__file__).resolve().parent / "data").exists()
+            else Path(__file__).resolve().parent.parent / "adaptive" / "data"
+        ) / "books.train"
+        cal_tokens = (
+            np.array(tokenizer.encode(cal_file.read_text(encoding="utf-8", errors="ignore")[:280_000]), dtype=np.int32)
+            if cal_file.exists()
+            else None
+        )
+        eng.warm(cal_tokens, warm_4k=False, max_batch=1)
+        rdma_grp.barrier()
+
+        with SiliconTelemetryMonitor() as mon:
+            while True:
+                line = rfile.readline()
+                if not line:
+                    break
+                msg = json.loads(line)
+                if msg.get("cmd") == "shutdown":
+                    break
+                if msg.get("cmd") == "chat":
+                    rdma_grp.barrier()
+                    mx.synchronize()
+                    mon.begin()
+                    if msg.get("speculative", True):
+                        eng.generate_speculative_b1(
+                            msg["prompt_ids"], max_new_tokens=int(msg["max_tokens"]), calibration_tokens=cal_tokens
+                        )
+                    else:
+                        eng.generate_greedy_b1(msg["prompt_ids"], max_new_tokens=int(msg["max_tokens"]))
+                    mx.synchronize()
+                    t1 = mon.end()
+                    sock.sendall((json.dumps({"gpu_watts": float(t1["gpu_watts"]), "gpu_joules": float(t1["gpu_joules"])}) + "\n").encode("utf-8"))
+        rfile.close()
+        sock.close()
+        rdma_grp.close()
+
+
+def launch_tp2_http_server(
+    model_path_or_repo: str,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    peer_ssh: str | None = None,
+) -> None:
+    from benchmark_3xtb5_hillclimb import RDMA_RAILS, STUDIO1_LAN_IP, STUDIO2_LAN_IP, STUDIO2_SSH
+
+    peer = peer_ssh or STUDIO2_SSH
+    ctrl_port = port + 1
+    root = Path(__file__).resolve().parent
+    mlx_launch = str(Path(sys.executable).parent / "mlx.launch")
+    subprocess.run(["scp", "-q", str(Path(__file__).resolve()), f"{peer}:~/Desktop/appleai/silicon_llm/server.py"], check=True)
+
+    hostfile = {
+        "backend": "jaccl",
+        "envs": [
+            "MLX_METAL_FAST_SYNCH=1",
+            f"SILICON_RDMA_DEVICES={','.join(RDMA_RAILS)}",
+        ],
+        "hosts": [
+            {"ssh": "127.0.0.1", "ips": [STUDIO1_LAN_IP], "rdma": [None, RDMA_RAILS]},
+            {"ssh": peer, "ips": [STUDIO2_LAN_IP], "rdma": [RDMA_RAILS, None]},
+        ],
+    }
+    with tempfile.NamedTemporaryFile("w", suffix=".json", dir="/tmp", delete=False) as hf:
+        json.dump(hostfile, hf)
+        hf_path = hf.name
+
+    try:
+        cmd = [
+            mlx_launch,
+            "--hostfile",
+            hf_path,
+            "--starting-port",
+            "32810",
+            "--cwd",
+            str(root),
+            "--python",
+            sys.executable,
+            "--",
+            "server.py",
+            "--tp2-worker",
+            "--model",
+            model_path_or_repo,
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--coord-ip",
+            STUDIO1_LAN_IP,
+            "--ctrl-port",
+            str(ctrl_port),
+        ]
+        subprocess.run(cmd, check=True)
+    finally:
+        Path(hf_path).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="SiliconLLM Sovereign OpenAI HTTP Server (1-Node or 2-Node 3x TB5 TP=2)")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--tp2", action="store_true", help="Launch across 2 Mac Studios via 3x TB5 Silicon3RailRDMA")
+    ap.add_argument("--peer", default=None, help="SSH alias for peer Mac Studio (default: studio2)")
+    ap.add_argument("--tp2-worker", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--coord-ip", default="127.0.0.1", help=argparse.SUPPRESS)
+    ap.add_argument("--ctrl-port", type=int, default=8081, help=argparse.SUPPRESS)
+    ns = ap.parse_args()
+
+    if ns.tp2_worker:
+        run_tp2_worker(ns.model, ns.host, ns.port, ns.coord_ip, ns.ctrl_port)
+    elif ns.tp2:
+        launch_tp2_http_server(ns.model, host=ns.host, port=ns.port, peer_ssh=ns.peer)
+    else:
+        run_http_server(ns.model, host=ns.host, port=ns.port)

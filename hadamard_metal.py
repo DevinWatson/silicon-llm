@@ -1042,16 +1042,30 @@ def gptq_quantize_rotated_cpp(
     h_np = np.array(h_blocks, copy=True, order="C")
     u_np = np.empty_like(h_np)
     diag_all = np.empty((K_in,), dtype=np.float32)
-    eye_b = np.eye(block_hess, dtype=np.float32)
+    eye_b = np.eye(block_hess, dtype=np.float64)
 
     for hb in range(n_hb):
-        H = h_np[hb]
-        dh = np.diag(H).copy()
-        diag_all[hb * block_hess : (hb + 1) * block_hess] = dh
-        H[np.diag_indices_from(H)] += 0.015 * float(np.mean(dh) + 1e-8)
-        L = np.linalg.cholesky(H)
-        Linv = np.linalg.solve(L, eye_b)
-        u_np[hb] = np.linalg.cholesky(Linv.T @ Linv).T
+        H64 = np.asarray(h_np[hb], dtype=np.float64)
+        H64 = 0.5 * (H64 + H64.T)
+        dh = np.maximum(np.diag(H64).copy(), 0.0)
+        diag_all[hb * block_hess : (hb + 1) * block_hess] = dh.astype(np.float32)
+        mean_d = float(np.mean(dh)) + 1e-6
+        u_blk = None
+        for damp in (0.015, 0.05, 0.15, 0.5, 1.0):
+            try:
+                Hd = H64.copy()
+                Hd[np.diag_indices_from(Hd)] += damp * mean_d
+                L = np.linalg.cholesky(Hd)
+                Linv = np.linalg.solve(L, eye_b)
+                Hinv = Linv.T @ Linv
+                Hinv = 0.5 * (Hinv + Hinv.T)
+                u_blk = np.linalg.cholesky(Hinv).T
+                break
+            except np.linalg.LinAlgError:
+                continue
+        if u_blk is None:
+            u_blk = eye_b / np.sqrt(mean_d)
+        u_np[hb] = u_blk.astype(np.float32)
 
     w_cols = (K_in // 16) if bits == 2 else ((K_in // 32) * 3)
     out_wq = np.empty((N_out, w_cols), dtype=np.uint32)

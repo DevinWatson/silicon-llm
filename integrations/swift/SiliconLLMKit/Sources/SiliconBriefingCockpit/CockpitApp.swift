@@ -71,6 +71,8 @@ final class CockpitViewModel: ObservableObject {
     @Published var allowPCCBurst: Bool = true
     @Published var tcoInputs: EnterpriseTCOInputs = scenarios[0].tcoInputs
     @Published var liveResponsePreview: String = "{\"mrn\":\"884129\",\"icd10\":\"I50.21\",\"medications\":[\"Sacubitril/Valsartan\",\"Empagliflozin\"],\"followup_days\":7,\"high_risk\":true}"
+    @Published var isExecutingLive: Bool = false
+    @Published var liveTelemetryBadge: String? = nil
 
     private let router = HybridAIRouter()
     private let tcoCalc = EnterpriseTCOCalculator()
@@ -78,6 +80,36 @@ final class CockpitViewModel: ObservableObject {
 
     init() {
         self.availability = router.probePlatformAvailability()
+    }
+
+    func runLiveOnSovereignCluster() {
+        guard !isExecutingLive else { return }
+        isExecutingLive = true
+        liveTelemetryBadge = "Dispatching to 127.0.0.1:8080..."
+        let currentPrompt = prompt
+        let client = SiliconLLMClient()
+        Task {
+            do {
+                let res = try await client.chatCompletion(
+                    messages: [SiliconChatMessage(role: "user", content: currentPrompt)],
+                    maxTokens: 160
+                )
+                self.liveResponsePreview = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let tel = res.telemetry {
+                    self.liveTelemetryBadge = String(
+                        format: "LIVE • %.1f tok/s • %.1f W • %.0f mJ/tok • 0 B Egress",
+                        tel.decodeTokPerSec,
+                        tel.gpuPowerWatts,
+                        tel.millijoulesPerToken
+                    )
+                } else {
+                    self.liveTelemetryBadge = "LIVE • Sovereign Response Received"
+                }
+            } catch {
+                self.liveTelemetryBadge = "Server offline — run: silicon-llm serve --model Llama-3.3-70B-Instruct-4bit --tp2"
+            }
+            self.isExecutingLive = false
+        }
     }
 
     func applyScenario(_ sc: BriefingScenario) {
@@ -304,14 +336,39 @@ struct CockpitDashboardView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Color.cyan.opacity(0.95))
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("VERIFIED OUTPUT PREVIEW")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.48))
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("VERIFIED OUTPUT PREVIEW")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white.opacity(0.48))
+                            Spacer()
+                            if let badge = vm.liveTelemetryBadge {
+                                Text(badge)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.cyan)
+                            }
+                            if !isSnapshotMode {
+                                Button {
+                                    vm.runLiveOnSovereignCluster()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: vm.isExecutingLive ? "hourglass" : "play.fill")
+                                        Text(vm.isExecutingLive ? "Running..." : "Run Live on Cluster")
+                                    }
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.cyan, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.isExecutingLive)
+                            }
+                        }
                         Text(vm.liveResponsePreview)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(.green)
-                            .lineLimit(3)
+                            .lineLimit(4)
                     }
                     .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)

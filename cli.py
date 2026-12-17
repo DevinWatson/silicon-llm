@@ -385,6 +385,8 @@ def main(argv: list[str] | None = None) -> None:
     p_srv.add_argument("--model", required=True)
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8080)
+    p_srv.add_argument("--tp2", action="store_true", help="Serve across 2x Mac Studio over 3x TB5 (240 Gbps) Silicon3RailRDMA")
+    p_srv.add_argument("--peer", default=None, help="Peer Mac Studio SSH alias for --tp2 (default: studio2)")
 
     p_mcp = sub.add_parser("mcp", help="Start JSON-RPC 2.0 `stdio` Model Context Protocol (MCP) server")
     p_mcp.add_argument("--model", default="mlx-community/Qwen2.5-1.5B-Instruct-4bit")
@@ -407,10 +409,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.cmd == "serve":
         try:
-            from server import run_http_server
+            from server import launch_tp2_http_server, run_http_server
         except ImportError:
-            from silicon_llm.server import run_http_server
-        run_http_server(args.model, host=args.host, port=args.port)
+            from silicon_llm.server import launch_tp2_http_server, run_http_server
+        if getattr(args, "tp2", False):
+            launch_tp2_http_server(args.model, host=args.host, port=args.port, peer_ssh=args.peer)
+        else:
+            run_http_server(args.model, host=args.host, port=args.port)
     elif args.cmd == "mcp":
         try:
             from mcp_server import run_mcp_stdio_server
