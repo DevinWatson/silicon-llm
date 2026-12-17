@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-17T06:16:55Z",
+  "timestamp": "2026-12-17T07:19:43Z",
   "fabric": "3x 80 Gbps Thunderbolt 5 Lock-Free Silicon3RailRDMA (240 Gbps)",
   "models": [
     {
@@ -12,47 +12,62 @@
         "full_or_pre_mib": 37849.8,
         "per_node_mib": 37849.8,
         "cpu_pin_1x_residency": false,
-        "load_and_shard_sec": 2.3,
-        "l1_decode_tps": 13.9,
-        "l8_treespec_tps": 13.9,
-        "l8_tokens_per_sweep": 1.08,
+        "load_and_shard_sec": 4.22,
+        "heldout_ppl": 7.1,
+        "l1_decode_tps": 13.88,
+        "l8_treespec_tps": 13.7,
+        "l8_tokens_per_sweep": 1.02,
         "l1_vs_l8_prefix_match_tokens": 96,
-        "prefill_2k_ms": 4653.2,
-        "prefill_2k_tps": 440.1,
-        "node_l1_gpu_watts": 28.08,
-        "node_l1_gpu_mj_per_tok": 2178.61,
-        "node_l8_gpu_watts": 52.06,
-        "node_l8_gpu_mj_per_tok": 4046.65,
-        "enterprise_passed": "3/4",
-        "enterprise_mean_pct": 75.0,
-        "enterprise_mean_tps": 26.39,
+        "prefill_2k_ms": 4661.5,
+        "prefill_2k_tps": 439.3,
+        "batched": {
+          "B8": {
+            "aggregate_tps": 95.08,
+            "per_user_tps": 11.89,
+            "node_gpu_watts": 89.66,
+            "node_gpu_mj_per_tok": 1627.62
+          },
+          "B16": {
+            "aggregate_tps": 166.07,
+            "per_user_tps": 10.38,
+            "node_gpu_watts": 96.55,
+            "node_gpu_mj_per_tok": 1310.63
+          }
+        },
+        "node_l1_gpu_watts": 28.96,
+        "node_l1_gpu_mj_per_tok": 2248.46,
+        "node_l8_gpu_watts": 37.56,
+        "node_l8_gpu_mj_per_tok": 2955.89,
+        "enterprise_passed": "4/4",
+        "enterprise_mean_pct": 100.0,
+        "enterprise_mean_tps": 27.12,
         "enterprise_tasks": [
           {
             "id": "healthcare_hipaa_json",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 27.64,
-            "tokens_per_sweep": 2.17
+            "decode_tps": 31.21,
+            "tokens_per_sweep": 2.46
           },
           {
             "id": "finance_sql_warehouse",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 26.3,
-            "tokens_per_sweep": 2.07
+            "decode_tps": 26.02,
+            "tokens_per_sweep": 2.04
           },
           {
             "id": "engineering_python_algo",
-            "passed": false,
-            "score": 0.0,
-            "decode_tps": 16.91,
-            "tokens_per_sweep": 1.32
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 16.64,
+            "tokens_per_sweep": 1.29
           },
           {
             "id": "regulated_policy_rag",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 34.69,
+            "decode_tps": 34.62,
             "tokens_per_sweep": 2.69
           }
         ],
@@ -82,48 +97,69 @@
         "full_or_pre_mib": 37849.8,
         "per_node_mib": 19208.0,
         "cpu_pin_1x_residency": false,
-        "load_and_shard_sec": 2.17,
-        "l1_decode_tps": 23.15,
-        "l8_treespec_tps": 22.68,
-        "l8_tokens_per_sweep": 1.08,
-        "l1_vs_l8_prefix_match_tokens": 39,
-        "prefill_2k_ms": 2779.5,
-        "prefill_2k_tps": 736.8,
-        "node_l1_gpu_watts": 28.25,
-        "node_l1_gpu_mj_per_tok": 1315.94,
-        "node_l8_gpu_watts": 48.37,
-        "node_l8_gpu_mj_per_tok": 2305.22,
-        "enterprise_passed": "3/4",
-        "enterprise_mean_pct": 75.0,
-        "enterprise_mean_tps": 40.54,
+        "load_and_shard_sec": 4.08,
+        "heldout_ppl": 7.36,
+        "l1_decode_tps": 22.18,
+        "l8_treespec_tps": 21.61,
+        "l8_tokens_per_sweep": 1.02,
+        "l1_vs_l8_prefix_match_tokens": 96,
+        "prefill_2k_ms": 2857.8,
+        "prefill_2k_tps": 716.6,
+        "batched": {
+          "B8": {
+            "aggregate_tps": 148.32,
+            "per_user_tps": 18.54,
+            "node_gpu_watts": 81.06,
+            "node_gpu_mj_per_tok": 928.33
+          },
+          "B16": {
+            "aggregate_tps": 262.86,
+            "per_user_tps": 16.43,
+            "node_gpu_watts": 86.72,
+            "node_gpu_mj_per_tok": 741.02
+          },
+          "B32": {
+            "aggregate_tps": 378.6,
+            "per_user_tps": 11.83,
+            "node_gpu_watts": 98.09,
+            "node_gpu_mj_per_tok": 716.08
+          }
+        },
+        "node_l1_gpu_watts": 30.85,
+        "node_l1_gpu_mj_per_tok": 1501.17,
+        "node_l8_gpu_watts": 38.07,
+        "node_l8_gpu_mj_per_tok": 1901.15,
+        "enterprise_passed": "4/4",
+        "enterprise_mean_pct": 100.0,
+        "enterprise_mean_tps": 37.24,
         "enterprise_tasks": [
           {
             "id": "healthcare_hipaa_json",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 44.69,
-            "tokens_per_sweep": 2.17
+            "decode_tps": 48.44,
+            "tokens_per_sweep": 2.46
           },
           {
             "id": "finance_sql_warehouse",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 42.33,
-            "tokens_per_sweep": 2.07
+            "decode_tps": 40.61,
+            "tokens_per_sweep": 2.04
           },
           {
             "id": "engineering_python_algo",
-            "passed": false,
-            "score": 0.0,
-            "decode_tps": 27.45,
-            "tokens_per_sweep": 1.32
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 26.21,
+            "tokens_per_sweep": 1.29
           },
           {
             "id": "regulated_policy_rag",
             "passed": true,
             "score": 1.0,
-            "decode_tps": 47.67,
-            "tokens_per_sweep": 2.24
+            "decode_tps": 33.71,
+            "tokens_per_sweep": 1.62
           }
         ],
         "sample_l1_token_head": [
@@ -144,11 +180,357 @@
           304,
           420
         ],
-        "cluster_l1_gpu_watts": 55.92,
-        "cluster_l1_gpu_mj_per_tok": 2612.1,
-        "cluster_l8_gpu_watts": 93.58,
-        "cluster_l8_gpu_mj_per_tok": 4457.9,
+        "cluster_l1_gpu_watts": 59.17,
+        "cluster_l1_gpu_mj_per_tok": 2880.9,
+        "cluster_l8_gpu_watts": 72.41,
+        "cluster_l8_gpu_mj_per_tok": 3609.4,
+        "cluster_batched": {
+          "B8": {
+            "aggregate_tps": 148.32,
+            "per_user_tps": 18.54,
+            "cluster_gpu_watts": 152.88,
+            "cluster_gpu_mj_per_tok": 1756.1
+          },
+          "B16": {
+            "aggregate_tps": 262.86,
+            "per_user_tps": 16.43,
+            "cluster_gpu_watts": 164.65,
+            "cluster_gpu_mj_per_tok": 1405.4
+          },
+          "B32": {
+            "aggregate_tps": 378.6,
+            "per_user_tps": 11.83,
+            "cluster_gpu_watts": 185.97,
+            "cluster_gpu_mj_per_tok": 1359.4
+          }
+        },
         "tp1_vs_tp2_head16_exact": true
+      }
+    },
+    {
+      "model": "Llama-3.3-70B-Instruct-3bit",
+      "disk_gib": 28.77,
+      "single_node": {
+        "rank": 0,
+        "mode": "single",
+        "model": "Llama-3.3-70B-Instruct-3bit",
+        "full_or_pre_mib": 29439.3,
+        "per_node_mib": 29439.3,
+        "cpu_pin_1x_residency": false,
+        "load_and_shard_sec": 3.43,
+        "heldout_ppl": 14.02,
+        "l1_decode_tps": 17.37,
+        "l8_treespec_tps": 23.3,
+        "l8_tokens_per_sweep": 1.53,
+        "l1_vs_l8_prefix_match_tokens": 96,
+        "prefill_2k_ms": 4674.4,
+        "prefill_2k_tps": 438.1,
+        "batched": {
+          "B8": {
+            "aggregate_tps": 108.57,
+            "per_user_tps": 13.57,
+            "node_gpu_watts": 97.86,
+            "node_gpu_mj_per_tok": 1656.9
+          },
+          "B16": {
+            "aggregate_tps": 189.27,
+            "per_user_tps": 11.83,
+            "node_gpu_watts": 103.86,
+            "node_gpu_mj_per_tok": 1336.81
+          }
+        },
+        "node_l1_gpu_watts": 63.69,
+        "node_l1_gpu_mj_per_tok": 4033.6,
+        "node_l8_gpu_watts": 74.53,
+        "node_l8_gpu_mj_per_tok": 3630.0,
+        "enterprise_passed": "3/4",
+        "enterprise_mean_pct": 75.0,
+        "enterprise_mean_tps": 26.82,
+        "enterprise_tasks": [
+          {
+            "id": "healthcare_hipaa_json",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 30.28,
+            "tokens_per_sweep": 2.17
+          },
+          {
+            "id": "finance_sql_warehouse",
+            "passed": false,
+            "score": 0.0,
+            "decode_tps": 25.33,
+            "tokens_per_sweep": 1.74
+          },
+          {
+            "id": "engineering_python_algo",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 19.37,
+            "tokens_per_sweep": 1.34
+          },
+          {
+            "id": "regulated_policy_rag",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 32.31,
+            "tokens_per_sweep": 2.06
+          }
+        ],
+        "sample_l1_token_head": [
+          61528,
+          11928,
+          449,
+          430,
+          602,
+          2011,
+          1304,
+          4170,
+          676,
+          919,
+          3582,
+          2646,
+          1820,
+          645,
+          505,
+          856
+        ]
+      },
+      "tp2_3xtb5": {
+        "rank": 0,
+        "mode": "tp2",
+        "model": "Llama-3.3-70B-Instruct-3bit",
+        "full_or_pre_mib": 29439.3,
+        "per_node_mib": 14940.1,
+        "cpu_pin_1x_residency": false,
+        "load_and_shard_sec": 3.53,
+        "heldout_ppl": 14.73,
+        "l1_decode_tps": 27.61,
+        "l8_treespec_tps": 36.45,
+        "l8_tokens_per_sweep": 1.53,
+        "l1_vs_l8_prefix_match_tokens": 43,
+        "prefill_2k_ms": 2881.7,
+        "prefill_2k_tps": 710.7,
+        "batched": {
+          "B8": {
+            "aggregate_tps": 162.16,
+            "per_user_tps": 20.27,
+            "node_gpu_watts": 85.44,
+            "node_gpu_mj_per_tok": 940.64
+          },
+          "B16": {
+            "aggregate_tps": 285.87,
+            "per_user_tps": 17.87,
+            "node_gpu_watts": 92.03,
+            "node_gpu_mj_per_tok": 755.7
+          },
+          "B32": {
+            "aggregate_tps": 386.96,
+            "per_user_tps": 12.09,
+            "node_gpu_watts": 101.13,
+            "node_gpu_mj_per_tok": 731.96
+          }
+        },
+        "node_l1_gpu_watts": 59.25,
+        "node_l1_gpu_mj_per_tok": 2360.72,
+        "node_l8_gpu_watts": 66.84,
+        "node_l8_gpu_mj_per_tok": 2095.48,
+        "enterprise_passed": "3/4",
+        "enterprise_mean_pct": 75.0,
+        "enterprise_mean_tps": 39.02,
+        "enterprise_tasks": [
+          {
+            "id": "healthcare_hipaa_json",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 46.9,
+            "tokens_per_sweep": 2.17
+          },
+          {
+            "id": "finance_sql_warehouse",
+            "passed": false,
+            "score": 0.0,
+            "decode_tps": 39.14,
+            "tokens_per_sweep": 1.74
+          },
+          {
+            "id": "engineering_python_algo",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 29.95,
+            "tokens_per_sweep": 1.34
+          },
+          {
+            "id": "regulated_policy_rag",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 40.1,
+            "tokens_per_sweep": 1.64
+          }
+        ],
+        "sample_l1_token_head": [
+          61528,
+          11928,
+          449,
+          430,
+          602,
+          2011,
+          1304,
+          4170,
+          676,
+          919,
+          3582,
+          2646,
+          1820,
+          645,
+          505,
+          856
+        ],
+        "cluster_l1_gpu_watts": 112.8,
+        "cluster_l1_gpu_mj_per_tok": 4490.4,
+        "cluster_l8_gpu_watts": 127.23,
+        "cluster_l8_gpu_mj_per_tok": 3974.8,
+        "cluster_batched": {
+          "B8": {
+            "aggregate_tps": 162.16,
+            "per_user_tps": 20.27,
+            "cluster_gpu_watts": 161.53,
+            "cluster_gpu_mj_per_tok": 1780.1
+          },
+          "B16": {
+            "aggregate_tps": 285.87,
+            "per_user_tps": 17.87,
+            "cluster_gpu_watts": 173.64,
+            "cluster_gpu_mj_per_tok": 1430.2
+          },
+          "B32": {
+            "aggregate_tps": 386.96,
+            "per_user_tps": 12.09,
+            "cluster_gpu_watts": 191.74,
+            "cluster_gpu_mj_per_tok": 1389.6
+          }
+        },
+        "tp1_vs_tp2_head16_exact": true
+      }
+    },
+    {
+      "model": "Qwen3-235B-A22B-3bit",
+      "disk_gib": 95.81,
+      "single_node": null,
+      "tp2_3xtb5": {
+        "rank": 0,
+        "mode": "tp2",
+        "model": "Qwen3-235B-A22B-3bit",
+        "full_or_pre_mib": 98089.9,
+        "per_node_mib": 49185.8,
+        "cpu_pin_1x_residency": true,
+        "load_and_shard_sec": 36.59,
+        "heldout_ppl": 22.74,
+        "l1_decode_tps": 53.86,
+        "l8_treespec_tps": 54.0,
+        "l8_tokens_per_sweep": 1.0,
+        "l1_vs_l8_prefix_match_tokens": 33,
+        "prefill_2k_ms": 1732.3,
+        "prefill_2k_tps": 1182.2,
+        "batched": {
+          "B8": {
+            "aggregate_tps": 138.0,
+            "per_user_tps": 17.25,
+            "node_gpu_watts": 78.72,
+            "node_gpu_mj_per_tok": 803.83
+          },
+          "B16": {
+            "aggregate_tps": 165.49,
+            "per_user_tps": 10.34,
+            "node_gpu_watts": 85.34,
+            "node_gpu_mj_per_tok": 713.4
+          },
+          "B32": {
+            "aggregate_tps": 179.52,
+            "per_user_tps": 5.61,
+            "node_gpu_watts": 90.48,
+            "node_gpu_mj_per_tok": 693.23
+          }
+        },
+        "node_l1_gpu_watts": 49.78,
+        "node_l1_gpu_mj_per_tok": 1058.78,
+        "node_l8_gpu_watts": 49.72,
+        "node_l8_gpu_mj_per_tok": 1056.27,
+        "enterprise_passed": "4/4",
+        "enterprise_mean_pct": 90.0,
+        "enterprise_mean_tps": 53.72,
+        "enterprise_tasks": [
+          {
+            "id": "healthcare_hipaa_json",
+            "passed": true,
+            "score": 0.6,
+            "decode_tps": 54.19,
+            "tokens_per_sweep": 1.0
+          },
+          {
+            "id": "finance_sql_warehouse",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 54.76,
+            "tokens_per_sweep": 1.0
+          },
+          {
+            "id": "engineering_python_algo",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 54.63,
+            "tokens_per_sweep": 1.0
+          },
+          {
+            "id": "regulated_policy_rag",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 51.29,
+            "tokens_per_sweep": 1.0
+          }
+        ],
+        "sample_l1_token_head": [
+          11666,
+          279,
+          882,
+          374,
+          264,
+          12871,
+          279,
+          882,
+          374,
+          264,
+          12871,
+          279,
+          882,
+          374,
+          264,
+          12871
+        ],
+        "cluster_l1_gpu_watts": 91.41,
+        "cluster_l1_gpu_mj_per_tok": 1948.8,
+        "cluster_l8_gpu_watts": 91.28,
+        "cluster_l8_gpu_mj_per_tok": 1944.8,
+        "cluster_batched": {
+          "B8": {
+            "aggregate_tps": 138.0,
+            "per_user_tps": 17.25,
+            "cluster_gpu_watts": 148.4,
+            "cluster_gpu_mj_per_tok": 1509.0
+          },
+          "B16": {
+            "aggregate_tps": 165.49,
+            "per_user_tps": 10.34,
+            "cluster_gpu_watts": 160.83,
+            "cluster_gpu_mj_per_tok": 1346.1
+          },
+          "B32": {
+            "aggregate_tps": 179.52,
+            "per_user_tps": 5.61,
+            "cluster_gpu_watts": 170.75,
+            "cluster_gpu_mj_per_tok": 1307.5
+          }
+        },
+        "tp1_vs_tp2_head16_exact": false
       }
     }
   ]

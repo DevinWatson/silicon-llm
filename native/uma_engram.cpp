@@ -206,7 +206,13 @@ struct SessionTreeDrafter {
 
     struct Cand { int32_t id; float score; };
 
-    int query_two_tier(const int32_t* ctx, int ctx_len, Cand* out_cands, int max_out) const {
+    int query_two_tier(
+        const int32_t* ctx,
+        int ctx_len,
+        Cand* out_cands,
+        int max_out,
+        int* out_best_match_len = nullptr
+    ) const {
         if (ctx_len <= 0) return 0;
         std::array<Cand, 24> sess_pool{};
         int n_sess = 0;
@@ -332,6 +338,9 @@ struct SessionTreeDrafter {
         const int take = std::min(max_out, n_merged);
         for (int i = 0; i < take; ++i) {
             out_cands[i] = merged[i];
+        }
+        if (out_best_match_len) {
+            *out_best_match_len = best_match_len;
         }
         return take;
     }
@@ -517,6 +526,34 @@ void drafter_reset_session(SessionTreeDrafter* d) {
 
 void drafter_append_tokens(SessionTreeDrafter* d, const int32_t* toks, int n_toks) {
     if (d && toks && n_toks > 0) d->append_tokens(toks, n_toks);
+}
+
+void drafter_probe_root(
+    const SessionTreeDrafter* d,
+    int32_t root_tok,
+    int* out_best_match_len,
+    float* out_top_prob
+) {
+    if (!d) {
+        if (out_best_match_len) *out_best_match_len = 0;
+        if (out_top_prob) *out_top_prob = 0.0f;
+        return;
+    }
+    int32_t ctx_buf[16];
+    int ctx_len = 0;
+    const int s_len = int(d->session_toks.size());
+    const int prefix_avail = (s_len > 0 && d->session_toks[s_len - 1] == root_tok) ? (s_len - 1) : s_len;
+    const int take_pre = std::min(13, prefix_avail);
+    for (int i = prefix_avail - take_pre; i < prefix_avail; ++i) {
+        ctx_buf[ctx_len++] = d->session_toks[i];
+    }
+    ctx_buf[ctx_len++] = root_tok;
+
+    SessionTreeDrafter::Cand cands[2];
+    int best_m = 0;
+    const int nc = d->query_two_tier(ctx_buf, ctx_len, cands, 1, &best_m);
+    if (out_best_match_len) *out_best_match_len = best_m;
+    if (out_top_prob) *out_top_prob = (nc > 0) ? cands[0].score : 0.0f;
 }
 
 int drafter_build_tree(

@@ -72,9 +72,10 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
     full_or_pre_mib = _weight_mib(model)
 
     if is_tp2:
-        # Wrap MLX distributed collectives for optional teacher-forced perplexity pass before C++ pinning
+        # Shard in-place to 1/2 footprint per node and release full-width Metal cache immediately
         _shard_model_tp2(model, rank=rank, world_size=2, shard_lm_head=True)
         mx.eval(model.parameters())
+        _free_all()
     local_mib = _weight_mib(model)
     use_cpu_pin = local_mib > 42000.0  # >42 GiB/node uses 1x Metal wired residency backing
 
@@ -88,7 +89,12 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
     _free_all()
     load_sec = time.perf_counter() - t_load0
 
-    eng.warm(cal_tokens, warm_4k=False, max_batch=1)
+    eng.warm(cal_tokens, warm_4k=False, max_batch=16)
+    if rdma_grp is not None:
+        rdma_grp.barrier()
+
+    # 0. Exact Vocab-Parallel Distributed Perplexity on Held-Out Literary Corpus (data/transfer.test)
+    heldout_ppl = round(float(eng.eval_perplexity(test_tokens, seq_len=256, n_chunks=8)), 2)
     if rdma_grp is not None:
         rdma_grp.barrier()
 
@@ -174,6 +180,26 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
                 "tokens_per_sweep": round(float(st_e["tokens_per_deep_sweep"]), 2),
             })
 
+        # 4. Multi-User Sovereign Fleet Batched Throughput (B=8, B=16, B=32)
+        batched_tps: dict[str, dict[str, float]] = {}
+        batch_sizes = [8, 16, 32] if is_tp2 else [8, 16]
+        for bsz in batch_sizes:
+            b_prompts = [test_tokens[i * 64 : (i + 1) * 64] for i in range(bsz)]
+            if rdma_grp is not None:
+                rdma_grp.barrier()
+            mx.synchronize()
+            mon.begin()
+            _, st_b = eng.generate_multi_user(b_prompts, max_new_tokens=20, draft_k=1)
+            mx.synchronize()
+            tel_b = mon.end()
+            gen_b = max(1, bsz * 19)
+            batched_tps[f"B{bsz}"] = {
+                "aggregate_tps": round(float(st_b["aggregate_tok_per_sec"]), 2),
+                "per_user_tps": round(float(st_b["per_user_tok_per_sec"]), 2),
+                "node_gpu_watts": round(float(tel_b["gpu_watts"]), 2),
+                "node_gpu_mj_per_tok": round(float(tel_b["gpu_joules"]) * 1000.0 / gen_b, 2),
+            }
+
     # Gather combined 2-node GPU Watts & Joules via rank-file or stdout JSON per rank
     out = {
         "rank": rank,
@@ -183,6 +209,7 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
         "per_node_mib": round(local_mib, 1),
         "cpu_pin_1x_residency": use_cpu_pin,
         "load_and_shard_sec": round(load_sec, 2),
+        "heldout_ppl": heldout_ppl,
         "l1_decode_tps": round(float(st_l1["decode_tok_per_sec"]), 2),
         "l8_treespec_tps": round(float(st_l8["decode_tok_per_sec"]), 2),
         "l8_tokens_per_sweep": round(float(st_l8["tokens_per_deep_sweep"]), 2),
@@ -191,6 +218,7 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
         ),
         "prefill_2k_ms": round(prefill_2k_ms, 1),
         "prefill_2k_tps": round(prefill_2k_tps, 1),
+        "batched": batched_tps,
         "node_l1_gpu_watts": round(float(tel_l1["gpu_watts"]), 2),
         "node_l1_gpu_mj_per_tok": round(float(tel_l1["gpu_joules"]) * 1000.0 / gen_len, 2),
         "node_l8_gpu_watts": round(float(tel_l8["gpu_watts"]), 2),
@@ -311,6 +339,16 @@ def launch_frontier_eval(models: list[str] | None = None) -> dict[str, Any]:
                 and single_res["sample_l1_token_head"] == r0["sample_l1_token_head"]
             )
 
+            combined_batched = {}
+            for bk, bv0 in r0.get("batched", {}).items():
+                bv1 = r1.get("batched", {}).get(bk, bv0)
+                combined_batched[bk] = {
+                    "aggregate_tps": bv0["aggregate_tps"],
+                    "per_user_tps": bv0["per_user_tps"],
+                    "cluster_gpu_watts": round(bv0["node_gpu_watts"] + bv1["node_gpu_watts"], 2),
+                    "cluster_gpu_mj_per_tok": round(bv0["node_gpu_mj_per_tok"] + bv1["node_gpu_mj_per_tok"], 1),
+                }
+
             row = {
                 "model": mname,
                 "disk_gib": round(total_disk_gib, 2),
@@ -321,28 +359,47 @@ def launch_frontier_eval(models: list[str] | None = None) -> dict[str, Any]:
                     "cluster_l1_gpu_mj_per_tok": combined_l1_mj,
                     "cluster_l8_gpu_watts": combined_l8_w,
                     "cluster_l8_gpu_mj_per_tok": combined_l8_mj,
+                    "cluster_batched": combined_batched,
                     "tp1_vs_tp2_head16_exact": tp1_vs_tp2_exact,
                 },
             }
             summary_rows.append(row)
             s_l1 = single_res["l1_decode_tps"] if single_res else 0.0
+            b32_tps = combined_batched.get("B32", {}).get("aggregate_tps", 0.0)
             print(
-                f"  => {mname}: 1N L=1={s_l1:.2f} tok/s -> 2N 3xTB5 L=1={r0['l1_decode_tps']:.2f} tok/s | "
-                f"L=8 TreeSpec={r0['l8_treespec_tps']:.2f} tok/s ({r0['l8_tokens_per_sweep']:.2f} tok/sw) | "
-                f"2K Prefill={r0['prefill_2k_tps']:.0f} tok/s ({r0['prefill_2k_ms']:.0f} ms) | "
-                f"Enterprise={r0['enterprise_passed']} ({r0['enterprise_mean_pct']:.1f}%) | "
-                f"Cluster={combined_l8_w:.1f}W ({combined_l8_mj:.0f} mJ/tok)",
+                f"  => {mname}: PPL={r0['heldout_ppl']:.2f} | 1N L=1={s_l1:.2f} -> 2N 3xTB5 L=1={r0['l1_decode_tps']:.2f} | "
+                f"AdaptiveSpec={r0['l8_treespec_tps']:.2f} tok/s | B=32={b32_tps:.1f} tok/s | "
+                f"2K Prefill={r0['prefill_2k_tps']:.0f} tok/s | Enterprise={r0['enterprise_passed']} ({r0['enterprise_mean_pct']:.1f}%) @ {r0['enterprise_mean_tps']:.1f} tok/s | "
+                f"Cluster L1={combined_l1_w:.1f}W ({combined_l1_mj:.0f} mJ) / Spec={combined_l8_w:.1f}W ({combined_l8_mj:.0f} mJ)",
                 flush=True,
             )
     finally:
         Path(hf_path).unlink(missing_ok=True)
 
+    out_json = RESULTS_DIR / "real_frontier_report.json"
+    if out_json.exists() and models:
+        try:
+            prev = json.loads(out_json.read_text(encoding="utf-8")).get("models", [])
+            updated_names = {r["model"] for r in summary_rows}
+            merged_map = {r["model"]: r for r in prev if r["model"] not in updated_names}
+            for r in summary_rows:
+                merged_map[r["model"]] = r
+            order = [
+                "Llama-3.3-70B-Instruct-4bit",
+                "Llama-3.3-70B-Instruct-3bit",
+                "Qwen3-235B-A22B-3bit",
+                "Qwen3-235B-A22B-4bit",
+            ]
+            summary_rows = [merged_map[k] for k in order if k in merged_map] + [
+                v for k, v in merged_map.items() if k not in order
+            ]
+        except Exception:
+            pass
     payload = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "fabric": "3x 80 Gbps Thunderbolt 5 Lock-Free Silicon3RailRDMA (240 Gbps)",
         "models": summary_rows,
     }
-    out_json = RESULTS_DIR / "real_frontier_report.json"
     out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     _update_cluster_sizing_markdown(summary_rows)
     return payload
@@ -362,21 +419,24 @@ def _update_cluster_sizing_markdown(rows: list[dict[str, Any]]) -> None:
         "",
         "Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (`256 GiB` combined UMA) over `3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`, including held-out *The Time Machine* (`data/transfer.test`) generation AND 4-domain programmatic enterprise verification (`HIPAA JSON`, `sqlite3` SQL, Python `exec`, Governance RAG):",
         "",
-        "| Real Frontier Checkpoint | Weights (`Total` / `Per-Node`) | 1-Node `L=1` / `L=8` | **2-Node `3x TB5` C++20 TP (`L=1`)** | **2-Node `3x TB5` C++20 TP (`L=8` TreeSpec)** | **`2K` Prefill (`ms` / `tok/s`)** | **Enterprise Verified (`Passed` / `tok/s`)** | **2-Node Power & Energy (`L=1` / `L=8`)** |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Real Frontier Checkpoint | Weights (`Total` / `Per-Node`) | Held-Out PPL (↓) | 1-Node `L=1` | **2-Node `3x TB5` `L=1` / Adaptive Spec** | **`B=32` Multi-User TP (`tok/s` / `mJ`)** | **`2K` Prefill (`ms` / `tok/s`)** | **Enterprise Verified (`Passed` / `tok/s`)** | **2-Node Energy (`L=1` / Spec)** |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
         s = row["single_node"]
         tp = row["tp2_3xtb5"]
-        s_str = f"`{s['l1_decode_tps']:.2f}` / `{s['l8_treespec_tps']:.2f} tok/s`" if s else "**`OOM`** (`>115 GiB` wired)"
-        speedup_l1 = f" (`{tp['l1_decode_tps']/s['l1_decode_tps']:.2f}x` vs 1N)" if s and s["l1_decode_tps"] > 0 else ""
+        s_str = f"`{s['l1_decode_tps']:.2f} tok/s`" if s else "**`OOM`** (`>115 GiB` wired)"
+        speedup_l1 = f" (`{tp['l1_decode_tps']/s['l1_decode_tps']:.2f}x`)" if s and s["l1_decode_tps"] > 0 else ""
+        b32 = tp.get("cluster_batched", {}).get("B32", {})
+        b32_str = f"**`{b32.get('aggregate_tps', 0.0):.1f} tok/s`** (`{b32.get('cluster_gpu_mj_per_tok', 0.0):.0f} mJ`)" if b32 else "—"
         sec_lines.append(
-            f"| **`{row['model']}`** | `{row['disk_gib']:.2f} GiB` / `{tp['per_node_mib']/1024.0:.2f} GiB` | {s_str} | "
-            f"**`{tp['l1_decode_tps']:.2f} tok/s`**{speedup_l1} | "
-            f"**`{tp['l8_treespec_tps']:.2f} tok/s`** (`{tp['l8_tokens_per_sweep']:.2f} tok/sw`) | "
+            f"| **`{row['model']}`** | `{row['disk_gib']:.2f} GiB` / `{tp['per_node_mib']/1024.0:.2f} GiB` | "
+            f"`{tp.get('heldout_ppl', 0.0):.2f}` | {s_str} | "
+            f"**`{tp['l1_decode_tps']:.2f}`**{speedup_l1} / **`{tp['l8_treespec_tps']:.2f} tok/s`** | "
+            f"{b32_str} | "
             f"`{tp['prefill_2k_ms']:.0f} ms` (**`{tp['prefill_2k_tps']:.0f} tok/s`**) | "
-            f"**`{tp['enterprise_passed']}` (`{tp['enterprise_mean_pct']:.0f}%`)** @ `{tp['enterprise_mean_tps']:.1f} tok/s` | "
-            f"`{tp['cluster_l1_gpu_watts']:.1f} W` (`{tp['cluster_l1_gpu_mj_per_tok']:.0f} mJ`) / `{tp['cluster_l8_gpu_watts']:.1f} W` (`{tp['cluster_l8_gpu_mj_per_tok']:.0f} mJ`) |"
+            f"**`{tp['enterprise_passed']}` (`{tp['enterprise_mean_pct']:.0f}%`)** @ **`{tp['enterprise_mean_tps']:.1f} tok/s`** | "
+            f"`{tp['cluster_l1_gpu_mj_per_tok']:.0f}` / `{tp['cluster_l8_gpu_mj_per_tok']:.0f} mJ/tok` |"
         )
 
     block = "\n".join(sec_lines) + "\n\n---\n\n"

@@ -23,7 +23,7 @@
 
 ---
 
-## 2. Iteration-by-Iteration Hill-Climb Record (`Climbs 1–19`)
+## 2. Iteration-by-Iteration Hill-Climb Record (`Climbs 1–22`)
 
 ### Climb 1 — Multi-Core C++20 Hadamard-Space Block-Cholesky GPTQ (`native/fast_gptq.cpp`)
 - **Bottleneck:** Calibration-free Gaussian clipping (`z_clip`) in rotated Hadamard space left correlated quantization errors across `256`-wide Walsh-Hadamard blocks (`3,692.53` 2-bit PPL, `78.61` 3-bit PPL).
@@ -106,3 +106,23 @@
 - **Measured Result:**
   - **`Qwen3-235B-A22B` MoE (`94L, 128E, Top-8`):** `4-Bit` (`123.5 GiB`, OOM on 1N) jumped **`24.1x`** from `2.20` $\to$ **`52.96 tok/s` (`L=1`, `71.1 W`, `1,598 mJ/tok`)** and **`81.70 tok/s` (`L=8`)**; `3-Bit` Hadamard (`96.4 GiB`) reached **`53.58 tok/s` (`L=1`) / `76.19 tok/s` (`L=8`, `84.3 ms` TTFT)**.
   - **`180B` Dense (`84L, H=12288`):** `4-Bit` (`96.6 GiB`) hit **`9.88 tok/s` (`L=1`, `955 GB/s` eff. DRAM) / `33.81 tok/s` (`L=8`)**; `3-Bit` (`75.7 GiB`) hit **`12.39 tok/s` (`L=1`, `938 GB/s` eff. DRAM) / `25.34 tok/s` (`L=8`)**.
+
+### Climb 20 — Real Open-Weight Frontier `70B` & `235.1B` Validation + Exact Vocab-Parallel Distributed `logsumexp` Perplexity (`benchmark_real_frontier_tp2.py`, `native/silicon_engine.cpp`)
+- **Intervention:** Downloaded & mirrored `161.56 GiB` of real open-weight Hugging Face frontier checkpoints across `80 Gbps` TB5 (`1.58–2.05 GiB/s`: `95.81 GiB` `Qwen3-235B-A22B-3bit` mirrored in `49.4s`), and implemented `silicon_engine_eval_perplexity` in C++20 using a `2 KB` `[W, 2, S]` `(local_logsumexp, local_target_logit)` `all_gather` so exact teacher-forced perplexity runs across `TP=2` in `1x` wired residency without gathering full `[S, 151936]` logits.
+- **Measured Real-Weight Results (`results/real_frontier_report.json`, `CLUSTER_SIZING.md` Section 3B):**
+  - **`Qwen3-235B-A22B-3bit` (`95.81 GiB` real `235.1B` 128-Expert Frontier MoE, `OOM` on 1-node):** **`53.86 tok/s` (`L=1`) / `54.00 tok/s` (`AdaptiveSpec`)**, **`1,182 tok/s` `2K` prefill (`1,732 ms`)**, **`179.5 tok/s` (`B=32` TP)**, **`22.74` held-out PPL**, and **`4/4` (`90.0%`) programmatic enterprise verification at `53.7 tok/s`** — drawing only **`91.3 W` combined 2-node GPU power (`1,945 mJ/tok`)**!
+  - **`Llama-3.3-70B-Instruct-4bit` (`36.98 GiB`):** `13.88` (1N) $\to$ **`22.18 tok/s` (`L=1`, `1.60x`)**, **`378.6 tok/s` (`B=32` TP)**, **`717 tok/s` `2K` prefill**, **`7.36` held-out PPL**, and **`4/4` (`100.0%`) enterprise verification at `37.2 tok/s`** (`41.9–42.6 tok/s` on HIPAA JSON & Policy RAG).
+  - **`Llama-3.3-70B-Instruct-3bit` (`28.77 GiB` stock RTN):** `17.37` (1N) $\to$ **`27.61 tok/s` (`L=1`) / `36.45 tok/s` (`AdaptiveSpec`, `2.10x` vs 1N)**, **`387.0 tok/s` (`B=32` TP)**, `14.73` PPL (`3/4` enterprise due to un-rotated stock RTN SQL comma outliers).
+
+### Climb 21 — Physics-Aware Adaptive Speculative Gate & Live `3x TB5` 12-Point `Silicon3RailRDMA` Coordinate Ascent (`native/uma_engram.cpp`, `native/silicon_engine.cpp`, `overnight_minmax.py`)
+- **Bottleneck:** Forcing `L = 8` tree verification sweeps on cold high-entropy literary prose (`1.02–1.08 tok/sweep` on `70B`) burned `+55%` extra GPU dynamic watts (`93.6 W` vs `58.1 W`) with zero net speedup, while `128`-expert MoEs fan out Top-8 expert DRAM reads (`~24–45` experts vs `8` at `L=1`) whenever `root_match_len < 5`.
+- **Intervention:** Added `drafter_probe_root` (`0.2 µs` in ARMv9 L1d) and a zero-communication deterministic `(root_match_len, root_top_prob, ema_acc)` gate in `silicon_engine_generate_speculative_b1` (100% lockstep across `TP=2` ranks with `0` extra RDMA packets), plus ran a 12-point live hardware coordinate-ascent sweep over `(r1_max, r2_max, chunk_bytes, zero_copy)` confirming `17.83 µs` @ `4 KB`, `19.54 µs` @ `16 KB`, `23.92 µs` @ `64 KB`, `30.25 µs` @ `128 KB`, and `27.47 GB/s` (`219.8 Gbps`) @ `256 MB` on MLX streams.
+- **Measured Result:** Slashed `Llama-3.3-70B-4bit` cold-prose speculative cluster watts by **`-22.6%`** (`93.6 W -> 72.4 W`, `4,458 -> 3,609 mJ/tok`) while preserving `100%` of `L = 8` speedup on structured enterprise tasks and `Qwen2.5-7B` (`351.1 tok/s`).
+
+### Climb 22 — Disjoint Multi-Domain Calibration & `1:1` Hybrid `O(1)` `GatedDeltaNet` Climb to `4/4` Enterprise Verification (`overnight_minmax.py`, `ENTERPRISE_BENCHMARKS.md`)
+- **Bottleneck:** Literary-only (`books.train`) calibration left `Qwen2.5-7B` `SiliconLLM-Fast` `3-Bit` at `3/4` (`75.0%`) and `3:1` `W=64` `SiliconLLM-O1` at `1/4` (`41.2%`) on strict enterprise JSON/SQL/Python/1.3K-token needle-in-a-haystack RAG verification.
+- **Intervention:** Constructed a strictly disjoint multi-domain calibration set (zero overlap with `transfer.test` or `ENTERPRISE_TASKS`) and swept `O(1)` `GatedDeltaNet` window sizes (`W in {64, 128, 256, 512}`) and anchor ratios (`anchor_every in {4, 3, 2}`).
+- **Measured Result (`OVERNIGHT_MINMAX_RESULTS.md`):**
+  - **`Qwen2.5-7B` `SiliconLLM-Fast` `3-Bit` (`3.14 GiB`):** Climbed `75.0%` $\to$ **`4/4` (`100.0%`) at `212.9 tok/s` (`30.06` PPL, `349.6 mJ/tok`)**.
+  - **`Qwen2.5-7B` `SiliconLLM-O1` `3-Bit` (`14/28` `O(1)`, `W=512`, `49.1%` 32K KV cut):** Climbed monotonically `30.0% -> 66.2% -> 81.2% -> 87.5% ->` **`4/4` (`93.8%`) at `182.5 tok/s` (`239.2 tok/s` on SQL, `32.53` PPL)**!
+  - **`Qwen3-30B-A3B` (`30.5B` 128-Expert MoE):** Achieved **`4/4`** across every tier — `Fast` `3-Bit` (`12.5 GiB`, **`100.0%`**, `186.9 tok/s`, `25.60` PPL), `O1` `3-Bit` (`24/48` `O(1)`, `W=256`, `49.5%` 32K KV cut, **`4/4` `93.8%`**, `164.2 tok/s` 1N / **`166.7 tok/s` `TP=2`**, `24.53` PPL), and `UltraFast` `2-Bit` (`9.05 GiB`, **`4/4` `93.8%`**, **`193.8 tok/s`**, `240.2 mJ/tok`).

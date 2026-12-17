@@ -359,6 +359,36 @@ class TestTP2MathematicalEquivalence(unittest.TestCase):
         mx.eval(ref_ids, tp2_ids)
         self.assertEqual(ref_ids.tolist(), tp2_ids.tolist())
 
+    def test_06_vocab_parallel_logsumexp_and_cpp_perplexity_parity(self) -> None:
+        import numpy as np
+        from mlx_lm.models import llama
+        from benchmark_all import eval_perplexity
+        from cpp_engine import NativeSiliconEngine
+
+        args = llama.ModelArgs(
+            model_type="llama",
+            hidden_size=256,
+            num_hidden_layers=2,
+            intermediate_size=512,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            rms_norm_eps=1e-5,
+            vocab_size=1024,
+            tie_word_embeddings=False,
+        )
+        m = llama.Model(args)
+        mx.eval(m.parameters())
+        toks = np.random.RandomState(7).randint(0, 1024, size=320, dtype=np.int32)
+        py_ppl = eval_perplexity(m, toks, seq_len=64, n_chunks=4)
+        eng = NativeSiliconEngine(m)
+        cpp_ppl = eng.eval_perplexity(toks, seq_len=64, n_chunks=4)
+        self.assertLess(abs(py_ppl - cpp_ppl) / py_ppl, 1e-3)
+        # Also verify adaptive speculative decode maintains bit-exact greedy parity on repeated & random prompts
+        rep_prompt = [10, 20, 30, 40, 10, 20, 30, 40, 10, 20]
+        g_ids, _ = eng.generate_greedy_b1(rep_prompt, max_new_tokens=16)
+        s_ids, _ = eng.generate_speculative_b1(rep_prompt, max_new_tokens=16, calibration_tokens=toks)
+        self.assertEqual(g_ids, s_ids)
+
 
 class TestSilicon3RailRDMA(unittest.TestCase):
     def test_01_silicon_rdma_dylib_and_c_abi_symbols(self) -> None:
@@ -385,8 +415,17 @@ class TestSilicon3RailRDMA(unittest.TestCase):
         if os.environ.get("SILICON_RUN_2NODE_RDMA_TESTS", "0") != "1":
             self.skipTest("Set SILICON_RUN_2NODE_RDMA_TESTS=1 to run live 2-node 3x TB5 RDMA collective parity")
         peer_host = os.environ.get("SILICON_RDMA_PEER_HOST", "studio2")
-        coord_ip = os.environ.get("SILICON_RDMA_COORD_IP", "192.168.1.100")
-        peer_ip = os.environ.get("SILICON_RDMA_PEER_IP", "192.168.1.44")
+
+        def _get_ip(cmd: str) -> str:
+            r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            return r.stdout.strip().splitlines()[0].strip() if r.returncode == 0 and r.stdout.strip() else ""
+
+        coord_ip = os.environ.get("SILICON_RDMA_COORD_IP") or _get_ip("ipconfig getifaddr en0 || ipconfig getifaddr en1") or "127.0.0.1"
+        peer_ip = (
+            os.environ.get("SILICON_RDMA_PEER_IP")
+            or _get_ip(f"ssh -o BatchMode=yes -o ConnectTimeout=3 {peer_host} 'ipconfig getifaddr en0 || ipconfig getifaddr en1'")
+            or peer_host
+        )
         devices = [d.strip() for d in os.environ.get("SILICON_RDMA_DEVICES", "rdma_en9,rdma_en3,rdma_en4").split(",") if d.strip()]
         mlx_launch = str(Path(sys.executable).parent / "mlx.launch")
 

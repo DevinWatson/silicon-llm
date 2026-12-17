@@ -58,13 +58,40 @@ RESULTS_DIR = ROOT / "results"
 DATA_DIR = ROOT / "data" if (ROOT / "data").exists() else ROOT.parent / "adaptive" / "data"
 MODELS_CACHE = Path.home() / ".cache" / "huggingface" / "silicon_llm_models"
 
-# Physical 3-cable Thunderbolt 5 topology (studio1 <-> studio2)
-STUDIO1_LAN_IP = "192.168.1.100"
-STUDIO2_LAN_IP = "192.168.1.44"
-STUDIO1_TB_IPS = ["169.254.66.210", "169.254.158.159", "169.254.188.230"]
-STUDIO2_TB_IPS = ["169.254.6.245", "169.254.208.103", "169.254.220.99"]
-RDMA_RAILS = ["rdma_en9", "rdma_en3", "rdma_en4"]
-STUDIO2_SSH = "studio2"
+# Physical 3-cable Thunderbolt 5 topology (auto-discovered via macOS ipconfig or env overrides)
+def _iface_ip(cmd: str) -> str:
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    return r.stdout.strip().splitlines()[0].strip() if r.returncode == 0 and r.stdout.strip() else ""
+
+
+STUDIO2_SSH = os.environ.get("SILICON_PEER_SSH", "studio2")
+RDMA_RAILS = [
+    d.strip()
+    for d in os.environ.get("SILICON_RDMA_DEVICES", "rdma_en9,rdma_en3,rdma_en4").split(",")
+    if d.strip()
+]
+STUDIO1_LAN_IP = os.environ.get("SILICON_NODE0_IP") or _iface_ip("ipconfig getifaddr en0 || ipconfig getifaddr en1") or "127.0.0.1"
+STUDIO2_LAN_IP = (
+    os.environ.get("SILICON_NODE1_IP")
+    or _iface_ip(f"ssh -o BatchMode=yes -o ConnectTimeout=3 {STUDIO2_SSH} 'ipconfig getifaddr en0 || ipconfig getifaddr en1'")
+    or STUDIO2_SSH
+)
+STUDIO1_TB_IPS = [
+    ip
+    for ip in (
+        _iface_ip(f"ipconfig getifaddr {r.removeprefix('rdma_')}")
+        for r in RDMA_RAILS
+    )
+    if ip
+]
+STUDIO2_TB_IPS = [
+    ip
+    for ip in (
+        _iface_ip(f"ssh -o BatchMode=yes -o ConnectTimeout=3 {STUDIO2_SSH} ipconfig getifaddr {r.removeprefix('rdma_')}")
+        for r in RDMA_RAILS
+    )
+    if ip
+]
 
 # Suite 1 collective roofline payloads (exact byte sizes)
 ROOFLINE_CASES = [

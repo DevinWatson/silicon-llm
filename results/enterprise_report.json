@@ -299,6 +299,348 @@
           "gpu_mj_per_tok": 347.85
         }
       ]
+    },
+    {
+      "label": "Qwen2.5-7B `SiliconLLM-Fast` (3-Bit GPTQ, Mixed-Cal + TreeSpec)",
+      "mean_accuracy_pct": 100.0,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 212.9,
+      "mean_tokens_per_sweep": 1.77,
+      "mean_gpu_mj_per_tok": 349.58,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "prompt_tokens": 193,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 205.3,
+          "tokens_per_sweep": 1.78,
+          "gpu_mj_per_tok": 339.61
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "prompt_tokens": 108,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 205.0,
+          "tokens_per_sweep": 1.74,
+          "gpu_mj_per_tok": 322.0
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "prompt_tokens": 67,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 228.5,
+          "tokens_per_sweep": 1.88,
+          "gpu_mj_per_tok": 268.66
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "prompt_tokens": 1343,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 212.9,
+          "tokens_per_sweep": 1.67,
+          "gpu_mj_per_tok": 468.06
+        }
+      ]
+    },
+    {
+      "label": "Qwen2.5-7B `SiliconLLM-O1` (3-Bit + 14/28 `O(1)` W=512, Mixed-Cal)",
+      "mean_accuracy_pct": 93.8,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 182.5,
+      "mean_tokens_per_sweep": 1.62,
+      "mean_gpu_mj_per_tok": 387.41,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "prompt_tokens": 193,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 170.2,
+          "tokens_per_sweep": 1.51,
+          "gpu_mj_per_tok": 371.98
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "prompt_tokens": 108,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 239.2,
+          "tokens_per_sweep": 2.17,
+          "gpu_mj_per_tok": 266.55
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "prompt_tokens": 67,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 172.2,
+          "tokens_per_sweep": 1.53,
+          "gpu_mj_per_tok": 343.19
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "prompt_tokens": 1343,
+          "passed": true,
+          "score": 0.75,
+          "decode_tps": 148.3,
+          "tokens_per_sweep": 1.25,
+          "gpu_mj_per_tok": 567.94
+        }
+      ]
+    },
+    {
+      "label": "Qwen3-30B-A3B `SiliconLLM-Fast` (3-Bit MoE GPTQ, `12.5 GiB`)",
+      "mean_accuracy_pct": 100.0,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 186.9,
+      "mean_tokens_per_sweep": 1.0,
+      "mean_gpu_mj_per_tok": 254.14,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "prompt_tokens": 197,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 190.4,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 224.63
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "prompt_tokens": 112,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 192.8,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 212.63
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "prompt_tokens": 71,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 192.3,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 200.91
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "prompt_tokens": 1347,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 172.0,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 378.37
+        }
+      ]
+    },
+    {
+      "label": "Qwen3-30B-A3B `SiliconLLM-O1` (3-Bit MoE + 24/48 `O(1)` W=256)",
+      "mean_accuracy_pct": 93.8,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 164.2,
+      "mean_tokens_per_sweep": 1.21,
+      "mean_gpu_mj_per_tok": 281.01,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "prompt_tokens": 197,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 186.3,
+          "tokens_per_sweep": 1.54,
+          "gpu_mj_per_tok": 250.7
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "prompt_tokens": 112,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 159.0,
+          "tokens_per_sweep": 1.14,
+          "gpu_mj_per_tok": 254.69
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "prompt_tokens": 71,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 159.0,
+          "tokens_per_sweep": 1.06,
+          "gpu_mj_per_tok": 228.07
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "prompt_tokens": 1347,
+          "passed": true,
+          "score": 0.75,
+          "decode_tps": 152.5,
+          "tokens_per_sweep": 1.11,
+          "gpu_mj_per_tok": 390.59
+        }
+      ]
+    },
+    {
+      "label": "Qwen3-30B-A3B `SiliconLLM-UltraFast` (2-Bit MoE GPTQ, `9.1 GiB`)",
+      "mean_accuracy_pct": 93.8,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 193.8,
+      "mean_tokens_per_sweep": 1.0,
+      "mean_gpu_mj_per_tok": 240.16,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "prompt_tokens": 197,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 197.2,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 211.63
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "prompt_tokens": 112,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 199.4,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 200.55
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "prompt_tokens": 71,
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 199.2,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 189.42
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "prompt_tokens": 1347,
+          "passed": true,
+          "score": 0.75,
+          "decode_tps": 179.4,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 359.03
+        }
+      ]
+    },
+    {
+      "label": "Llama-3.3-70B-Instruct-4bit (`2x` M5 Max `3x TB5` TP=2)",
+      "mean_accuracy_pct": 100.0,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 37.2,
+      "mean_tokens_per_sweep": 1.85,
+      "mean_gpu_mj_per_tok": 3609.4,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "healthcare_hipaa_json",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 48.4,
+          "tokens_per_sweep": 2.46,
+          "gpu_mj_per_tok": 3609.4
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "finance_sql_warehouse",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 40.6,
+          "tokens_per_sweep": 2.04,
+          "gpu_mj_per_tok": 3609.4
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "engineering_python_algo",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 26.2,
+          "tokens_per_sweep": 1.29,
+          "gpu_mj_per_tok": 3609.4
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "regulated_policy_rag",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 33.7,
+          "tokens_per_sweep": 1.62,
+          "gpu_mj_per_tok": 3609.4
+        }
+      ]
+    },
+    {
+      "label": "Qwen3-235B-A22B-3bit (`2x` M5 Max `3x TB5` TP=2)",
+      "mean_accuracy_pct": 90.0,
+      "tasks_passed": "4/4",
+      "mean_decode_tps": 53.7,
+      "mean_tokens_per_sweep": 1.0,
+      "mean_gpu_mj_per_tok": 1944.8,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "healthcare_hipaa_json",
+          "passed": true,
+          "score": 0.6,
+          "decode_tps": 54.2,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 1944.8
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "finance_sql_warehouse",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 54.8,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 1944.8
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "engineering_python_algo",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 54.6,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 1944.8
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "regulated_policy_rag",
+          "passed": true,
+          "score": 1.0,
+          "decode_tps": 51.3,
+          "tokens_per_sweep": 1.0,
+          "gpu_mj_per_tok": 1944.8
+        }
+      ]
     }
   ],
   "compute_placement": {

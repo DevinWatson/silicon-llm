@@ -44,7 +44,8 @@ Evaluated on real held-out prompts from `data/transfer.test` (*The Time Machine*
 | **`Qwen2.5-7B` Dense `4-Bit`** | `3.99 GiB` / `2.14 GiB` | `117.41` / `255.61 tok/s` | — | **`181.97 tok/s`** (`1.55x` vs 1N) | **`351.11 tok/s`** (`2.15 tok/sw`, **`2.99x`** vs 1N `L=1`) | `1,040 ms` (`3,937 tok/s`) $\rightarrow$ **`634 ms` (`6,457 tok/s`, `1.64x`)** | `63.1 W` (`363 mJ`) / `74.0 W` (`295 mJ`) |
 | **`Qwen2.5-7B` `SiliconLLM-Fast` `3-Bit` Hadamard-GPTQ** | `3.23 GiB` / `1.76 GiB` | `137.44` / `159.38 tok/s` | — | **`200.90 tok/s`** (`1.46x` vs 1N) | **`213.53 tok/s`** (`2.10 tok/sw`) | `1,056 ms` (`3,878 tok/s`) $\rightarrow$ **`643 ms` (`6,369 tok/s`, `1.64x`)** | `79.5 W` (`415 mJ`) / `89.4 W` (`394 mJ`) |
 | **`Qwen3-30B-A3B` MoE `4-Bit` (`B=1`)** | `16.00 GiB` / `8.08 GiB` | `192.31 tok/s` (`187 mJ`) | `94.55 tok/s` (`448 mJ`) | **`207.02 tok/s`** (**beats 1N & `2.19x` vs Py TP!**) | `165.23 tok/s` (`1.34 tok/sw`, SLC-bound at `L=8`) | **`585 ms` (`7,003 tok/s`)** | `47.6 W` (`247 mJ`) / `56.4 W` (`346 mJ`) |
-| **`Qwen3-30B-A3B` MoE `3-Bit` Hadamard (`B=1`)** | `12.72 GiB` / `6.36 GiB` | — | — | **`199.94 tok/s`** | **`272.33 tok/s`** (`2.67 tok/sw`, **`1.42x`** vs 1N 4-Bit!) | **`722 ms` (`5,673 tok/s`)** | `51.6 W` (`276 mJ`) / `73.0 W` (`283 mJ`) |
+| **`Qwen3-30B-A3B` MoE `3-Bit` Hadamard (`B=1`)** | `12.72 GiB` / `6.36 GiB` | `195.2 tok/s` | — | **`199.94 tok/s`** | **`272.33 tok/s`** (`2.67 tok/sw`, **`1.42x`** vs 1N 4-Bit!) | **`722 ms` (`5,673 tok/s`)** | `51.6 W` (`276 mJ`) / `73.0 W` (`283 mJ`) |
+| **`Qwen3-30B-A3B` MoE `O1-3Bit` (`24/48` `O(1)` `W=256`)** | `12.72 GiB` / `6.36 GiB` | `164.2 tok/s` (`4/4` Ent) | — | **`166.70 tok/s`** (`27.65` PPL, `49.5%` 32K KV cut) | — | — | `51.8 W` (`356 mJ`) |
 | **`Qwen3-30B-A3B` MoE `4-Bit` (`B=64` DP Fleet)** | `2x 16.00 GiB` | `766.0 tok/s` (`B=32`) | `1,427.8 tok/s` (`127 mJ`) | **`1,484.3 tok/s`** (`23.19 tok/s/user`, `1.94x` vs 1N `B=32`) | — (Data-Parallel, `0` cross-node syncs) | — | **`160.9 W` (`121.8 mJ/tok`!)** |
 
 - **Breakthrough on 128-Expert MoE:** Prior Python `mlx-lm` `1x TB5` TP regressed `Qwen3-30B-A3B` `B=1` from `192.3` down to `94.5 tok/s` (`-51%`). With `Silicon3RailRDMA` + C++20 `TP=2` + `8 B` Vocab-Parallel Argmax, **2-node `TP=2` now BEATS 1-node (`207.02 tok/s` `L=1` on `4-Bit`, and `272.33 tok/s` `L=8` on `3-Bit` Hadamard-FWHT)** while accelerating `4K` prefill to **`7,003 tok/s` (`585 ms` TTFT)**!
@@ -76,15 +77,15 @@ During Suite 3 bring-up, we discovered that pinning an MLX Metal `mx.array` in P
 
 ---
 
-## 3B. Real Open-Weight Frontier Checkpoint Validation (`Llama-3.3-70B-Instruct` Hugging Face Weights)
+## 3B. Real Open-Weight Frontier Checkpoint Validation (`Llama-3.3-70B-Instruct` & `Qwen3-235B-A22B` Hugging Face Weights)
 
-Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (`256 GiB` combined UMA) over `3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`, including held-out *The Time Machine* (`data/transfer.test`) generation (`16/16` bit-exact `TP=1 == TP=2` greedy parity) AND 4-domain programmatic enterprise verification (`HIPAA JSON`, `sqlite3` SQL, Python `exec`, Governance RAG):
+Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (`256 GiB` combined UMA) over `3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`, including held-out *The Time Machine* (`data/transfer.test`) generation AND 4-domain programmatic enterprise verification (`HIPAA JSON`, `sqlite3` SQL, Python `exec`, Governance RAG):
 
-| Real Frontier Checkpoint | Weights (`Total` / `Per-Node`) | 1-Node `L=1` / Prefill | **2-Node `3x TB5` C++20 TP (`L=1`)** | **2-Node `3x TB5` Enterprise `L=8` TreeSpec** | **`2K` Prefill (`1N -> 2N 3x TB5`)** | **Enterprise Verified (`JSON / SQL / RAG`)** | **2-Node Power & Energy (`L=1`)** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **`Llama-3.3-70B-Instruct-4bit`** | `36.98 GiB` / `18.76 GiB` | `13.90 tok/s` (`440 tok/s` prefill) | **`23.15 tok/s`** (`1.67x` vs 1N, `100%` bit-exact) | **`42.3–47.7 tok/s`** (`2.07–2.24 tok/sw`, **`3.43x` peak vs 1N**) | `4,653 ms` $\to$ **`2,780 ms` (`737 tok/s`, `1.67x`)** | **`100%` HIPAA JSON (`44.7`), SQL (`42.3`), & RAG (`47.7 tok/s`)** | `55.9 W` (`2,612 mJ/tok`) |
-
-*(Note: Uncalibrated 19th-century literary prose continuation on `data/transfer.test` yields `1.08 tok/sw` (`22.68 tok/s`), whereas structured enterprise JSON, SQL, and governance RAG prompts achieve `2.07–2.24 tok/sw` (`42.33–47.67 tok/s`) on real `Llama-3.3-70B-Instruct-4bit` weights—closely matching Suite 3's `49.69 tok/s` @ `2.50 tok/sw` architectural roofline!)*
+| Real Frontier Checkpoint | Weights (`Total` / `Per-Node`) | Held-Out PPL (↓) | 1-Node `L=1` | **2-Node `3x TB5` `L=1` / Adaptive Spec** | **`B=32` Multi-User TP (`tok/s` / `mJ`)** | **`2K` Prefill (`ms` / `tok/s`)** | **Enterprise Verified (`Passed` / `tok/s`)** | **2-Node Energy (`L=1` / Spec)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Llama-3.3-70B-Instruct-4bit`** | `36.98 GiB` / `18.76 GiB` | `7.36` | `13.88 tok/s` | **`22.18`** (`1.60x`) / **`21.61 tok/s`** | **`378.6 tok/s`** (`1359 mJ`) | `2858 ms` (**`717 tok/s`**) | **`4/4` (`100%`)** @ **`37.2 tok/s`** | `2881` / `3609 mJ/tok` |
+| **`Llama-3.3-70B-Instruct-3bit`** | `28.77 GiB` / `14.59 GiB` | `14.73` | `17.37 tok/s` | **`27.61`** (`1.59x`) / **`36.45 tok/s`** | **`387.0 tok/s`** (`1390 mJ`) | `2882 ms` (**`711 tok/s`**) | **`3/4` (`75%`)** @ **`39.0 tok/s`** | `4490` / `3975 mJ/tok` |
+| **`Qwen3-235B-A22B-3bit`** | `95.81 GiB` / `48.03 GiB` | `22.74` | **`OOM`** (`>115 GiB` wired) | **`53.86`** / **`54.00 tok/s`** | **`179.5 tok/s`** (`1308 mJ`) | `1732 ms` (**`1182 tok/s`**) | **`4/4` (`90%`)** @ **`53.7 tok/s`** | `1949` / `1945 mJ/tok` |
 
 ---
 

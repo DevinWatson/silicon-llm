@@ -41,6 +41,12 @@ SessionTreeDrafter* drafter_create(const UmaEngramTable* corpus_prior);
 void drafter_destroy(SessionTreeDrafter* d);
 void drafter_reset_session(SessionTreeDrafter* d);
 void drafter_append_tokens(SessionTreeDrafter* d, const int32_t* toks, int n_toks);
+void drafter_probe_root(
+    const SessionTreeDrafter* d,
+    int32_t root_tok,
+    int* out_best_match_len,
+    float* out_top_prob
+);
 int drafter_build_tree(
     const SessionTreeDrafter* d,
     int32_t root_tok,
@@ -1371,21 +1377,22 @@ struct CppSiliconEngine {
         return mx::take(*emb_w, ids, 0);
     }
 
-    mx::array readout_argmax(const mx::array& normed) const {
-        std::optional<mx::array> logits;
+    mx::array readout_logits(const mx::array& normed) const {
         if (lm_w.has_value()) {
             if (cfg.lm_quantized) {
-                logits = mx::quantized_matmul(normed, *lm_w, *lm_s, *lm_b, true, cfg.lm_gs, cfg.lm_bits);
-            } else {
-                logits = mx::matmul(normed, mx::transpose(*lm_w));
+                return mx::quantized_matmul(normed, *lm_w, *lm_s, *lm_b, true, cfg.lm_gs, cfg.lm_bits);
             }
-        } else {
-            if (cfg.emb_quantized) {
-                logits = mx::quantized_matmul(normed, *emb_w, *emb_s, *emb_b, true, cfg.emb_gs, cfg.emb_bits);
-            } else {
-                logits = mx::matmul(normed, mx::transpose(*emb_w));
-            }
+            return mx::matmul(normed, mx::transpose(*lm_w));
         }
+        if (cfg.emb_quantized) {
+            return mx::quantized_matmul(normed, *emb_w, *emb_s, *emb_b, true, cfg.emb_gs, cfg.emb_bits);
+        }
+        return mx::matmul(normed, mx::transpose(*emb_w));
+    }
+
+    mx::array readout_argmax(const mx::array& normed) const {
+        auto logits_val = readout_logits(normed);
+        std::optional<mx::array> logits = std::move(logits_val);
         auto local_idx = mx::argmax(*logits, -1);  // [B, L] uint32
         if (cfg.tp_world_size <= 1 || !cfg.vocab_parallel_lm || !tp_group.has_value()) {
             return local_idx;
@@ -2227,6 +2234,13 @@ struct CppSiliconEngine {
         }
         return false;
     }
+
+    bool has_any_moe() const {
+        for (const auto& l : layers) {
+            if (l.is_moe && l.num_experts >= 16) return true;
+        }
+        return false;
+    }
 };
 
 }  // namespace
@@ -2502,6 +2516,10 @@ int silicon_engine_generate_speculative_b1(
     drafter_append_tokens(drafter.get(), &next_tok, 1);
 
     const bool has_dn = eng->has_any_deltanet();
+    const bool has_moe = eng->has_any_moe();
+    float ema_acc = has_moe ? 1.40f : 1.60f;
+    int spec_trials = 0;
+    int step_counter = 0;
     int deep_sweeps = 0;
     int32_t tree_toks[32];
     int32_t tree_pars[32];
@@ -2509,17 +2527,50 @@ int silicon_engine_generate_speculative_b1(
 
     auto t_dec0 = std::chrono::steady_clock::now();
     while (n_gen < max_new_tokens) {
+        ++step_counter;
         const int rem = max_new_tokens - n_gen;
         const int d_max = (rem > 1) ? std::min(draft_k, rem - 1) : 0;
         const bool long_ctx = (offset >= 1024);
 
+        int root_match_len = 0;
+        float root_top_prob = 0.0f;
+        if (d_max > 0 && max_tree_nodes > 1) {
+            drafter_probe_root(drafter.get(), next_tok, &root_match_len, &root_top_prob);
+        }
+
         int eff_nodes = max_tree_nodes;
         int step_branch = 4;
+        float step_mprob = min_draft_prob;
         float step_bprob = min_draft_prob;
         if (long_ctx && !has_dn) {
             step_branch = 1;
         } else if (long_ctx && has_dn) {
             step_bprob = std::max(min_draft_prob, 0.135f);
+        }
+
+        // Physics-Aware Adaptive Speculative Gate (100% deterministic across TP=2 ranks, 0 extra RDMA syncs):
+        // - Sparse MoE (>=16 experts): each draft token fans out Top-K expert DRAM reads, so restrict drafts
+        //   to coherent linear chains (step_branch=1) only when live session suffix or prior confidence is high.
+        // - Dense / Hybrid-DeltaNet: weight DRAM bytes are invariant to L<=8; keep full L=8 tree unless
+        //   rolling acceptance EMA confirms cold high-entropy prose (<1.16 tok/sw) with no >=3-gram session hit,
+        //   probing L=4 every 8th step and waking immediately on any >=3-gram session suffix match.
+        if (has_moe) {
+            step_branch = 1;
+            if (root_match_len >= 6 || (root_match_len >= 5 && root_top_prob >= 0.60f)) {
+                eff_nodes = std::min(max_tree_nodes, 6);
+                step_mprob = std::max(min_draft_prob, 0.30f);
+            } else if (root_match_len >= 5 || (root_match_len == 4 && root_top_prob >= 0.72f)) {
+                eff_nodes = std::min(max_tree_nodes, 4);
+                step_mprob = std::max(min_draft_prob, 0.38f);
+            } else {
+                eff_nodes = 1;
+            }
+            if (eff_nodes > 1 && spec_trials >= 2 && ema_acc < 1.55f && root_match_len < 6) {
+                eff_nodes = 1;
+            }
+            step_bprob = step_mprob;
+        } else if (spec_trials >= 4 && ema_acc < 1.16f && root_match_len < 3 && root_top_prob < 0.45f) {
+            eff_nodes = ((step_counter & 7) == 0) ? std::min(max_tree_nodes, 4) : 1;
         }
 
         int budget = (d_max > 0) ? std::min(eff_nodes, 1 + (rem - 1) * 2) : 1;
@@ -2531,7 +2582,7 @@ int silicon_engine_generate_speculative_b1(
         } else {
             L = drafter_build_tree(
                 drafter.get(), next_tok, budget, d_max, step_branch,
-                min_draft_prob, step_bprob, tree_toks, tree_pars, tree_deps
+                step_mprob, step_bprob, tree_toks, tree_pars, tree_deps
             );
         }
 
@@ -2707,6 +2758,9 @@ int silicon_engine_generate_speculative_b1(
             }
             offset += m;
         }
+
+        ema_acc = 0.75f * ema_acc + 0.25f * float(n_acc_toks);
+        ++spec_trials;
 
         int take_n = std::min(n_acc_toks, max_new_tokens - n_gen);
         for (int i = 0; i < take_n; ++i) {
@@ -3016,6 +3070,78 @@ int silicon_engine_generate_multi_user(
         out_stats->deep_sweeps = deep_sweeps;
     }
     return total_continuous_accepted;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Exact Vocab-Parallel Distributed Teacher-Forced Perplexity (TP=1..W)
+// ---------------------------------------------------------------------------
+double silicon_engine_eval_perplexity(
+    CppSiliconEngine* eng,
+    const int32_t* eval_ids,
+    int total_len,
+    int seq_len,
+    int n_chunks
+) {
+    if (!eng || !eval_ids || seq_len <= 0 || n_chunks <= 0 || total_len < seq_len + 1) return -1.0;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    const bool vocab_par = (eng->cfg.tp_world_size > 1 && eng->cfg.vocab_parallel_lm && eng->tp_group.has_value());
+    const int v0 = vocab_par ? eng->cfg.vocab_offset : 0;
+    const int v_loc = vocab_par ? eng->cfg.vocab_local : eng->cfg.vocab_size;
+
+    double total_nll = 0.0;
+    int actual_chunks = 0;
+    std::vector<int32_t> loc_y(seq_len);
+    std::vector<float> mask_y(seq_len);
+
+    for (int c = 0; c < n_chunks; ++c) {
+        int st = c * seq_len;
+        if (st + seq_len + 1 > total_len) break;
+
+        auto caches = eng->create_caches(1, seq_len + 16);
+        mx::array xp(eval_ids + st, {1, seq_len}, mx::int32);
+        auto h = eng->forward_layers(
+            eng->embed(xp), caches, 0, eng->get_pos_lin_meta(seq_len, 0),
+            (seq_len > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+        );
+        auto logits_f32 = mx::astype(eng->readout_logits(h), mx::float32);
+        auto local_lse = mx::squeeze(mx::logsumexp(logits_f32, -1), 0);
+
+        for (int t = 0; t < seq_len; ++t) {
+            int32_t yt = eval_ids[st + 1 + t];
+            if (yt >= v0 && yt < v0 + v_loc) {
+                loc_y[t] = yt - v0;
+                mask_y[t] = 1.0f;
+            } else {
+                loc_y[t] = 0;
+                mask_y[t] = 0.0f;
+            }
+        }
+        auto idx_y = mx::reshape(mx::array(loc_y.begin(), {seq_len}, mx::int32), {1, seq_len, 1});
+        auto mask_mx = mx::array(mask_y.begin(), {seq_len}, mx::float32);
+        auto picked = mx::multiply(mx::reshape(mx::take_along_axis(logits_f32, idx_y, -1), {seq_len}), mask_mx);
+
+        mx::array nll_vec = local_lse;
+        if (vocab_par) {
+            auto packed = mx::expand_dims(mx::stack({local_lse, picked}, 0), 0);
+            auto gathered = mx::distributed::all_gather(packed, *eng->tp_group);
+            const int W = eng->cfg.tp_world_size;
+            auto g_lse = mx::reshape(mx::slice(gathered, {0, 0, 0}, {W, 1, seq_len}), {W, seq_len});
+            auto g_tgt = mx::reshape(mx::slice(gathered, {0, 1, 0}, {W, 2, seq_len}), {W, seq_len});
+            auto full_lse = mx::logsumexp(g_lse, 0);
+            auto full_tgt = mx::sum(g_tgt, 0);
+            nll_vec = mx::subtract(full_lse, full_tgt);
+        } else {
+            nll_vec = mx::subtract(local_lse, picked);
+        }
+
+        auto mean_nll = mx::mean(nll_vec);
+        mean_nll.eval();
+        total_nll += static_cast<double>(mean_nll.data<float>()[0]);
+        ++actual_chunks;
+    }
+    if (actual_chunks == 0) return -1.0;
+    return std::exp(total_nll / static_cast<double>(actual_chunks));
 }
 
 }  // extern "C"

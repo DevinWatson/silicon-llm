@@ -201,6 +201,15 @@ def _get_engine_lib():
             ct.POINTER(_RunStatsC),
         ]
         lib.silicon_engine_generate_multi_user.restype = ct.c_int
+
+        lib.silicon_engine_eval_perplexity.argtypes = [
+            ct.c_void_p,
+            ct.POINTER(ct.c_int32),
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+        ]
+        lib.silicon_engine_eval_perplexity.restype = ct.c_double
         _ENGINE_LIB = lib
     return _ENGINE_LIB
 
@@ -756,10 +765,10 @@ class NativeSiliconEngine:
     ) -> tuple[list[int], dict[str, float]]:
         is_moe = self.num_experts >= 64
         if is_moe and (self.trunk_bits >= 3 or self.num_experts >= 128) and draft_k is None and max_tree_nodes is None:
-            # >=3-bit 64-expert or >=8.5 GiB 128-expert MoEs exceed SLC under tree fanout -> zero-Python C++20 L=1!
+            # 128-expert / >=3-bit MoEs gain +5..9% from mx::async_eval double-buffered L=1 pipelining vs sync tree probes
             return self.generate_greedy_b1(prompt_ids, max_new_tokens=max_new_tokens)
-        dk = (4 if is_moe else 7) if draft_k is None else int(draft_k)
-        mn = (5 if is_moe else 8) if max_tree_nodes is None else int(max_tree_nodes)
+        dk = (5 if is_moe else 7) if draft_k is None else int(draft_k)
+        mn = (6 if is_moe else 8) if max_tree_nodes is None else int(max_tree_nodes)
         mp = (0.11 if is_moe else 0.075) if min_draft_prob is None else float(min_draft_prob)
         p_arr = np.ascontiguousarray(prompt_ids, dtype=np.int32)
         out_arr = np.empty(max_new_tokens, dtype=np.int32)
@@ -828,3 +837,23 @@ class NativeSiliconEngine:
         d["batch_size"] = bsz
         d["draft_k"] = k_val
         return [out_mat[b].tolist() for b in range(bsz)], d
+
+    def eval_perplexity(
+        self,
+        eval_tokens: list[int] | np.ndarray,
+        seq_len: int = 256,
+        n_chunks: int = 8,
+    ) -> float:
+        arr = np.ascontiguousarray(eval_tokens, dtype=np.int32)
+        ppl = float(
+            self._lib.silicon_engine_eval_perplexity(
+                self._ptr,
+                arr.ctypes.data_as(ct.POINTER(ct.c_int32)),
+                len(arr),
+                int(seq_len),
+                int(n_chunks),
+            )
+        )
+        if ppl < 0.0:
+            raise RuntimeError(f"silicon_engine_eval_perplexity failed with {ppl}")
+        return ppl

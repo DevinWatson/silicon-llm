@@ -54,7 +54,23 @@ DATA_DIR = ROOT / "data" if (ROOT / "data").exists() else ROOT.parent / "adaptiv
 MODELS_CACHE = Path.home() / ".cache" / "huggingface" / "silicon_llm_models"
 LEDGER_JSON = RESULTS_DIR / "overnight_pareto.json"
 LEDGER_MD = ROOT / "OVERNIGHT_MINMAX_RESULTS.md"
-PEER_SSH = "studio2"
+PEER_SSH = os.environ.get("SILICON_PEER_SSH", "studio2")
+
+
+def _cmd_out(cmd: str) -> str:
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    return r.stdout.strip().splitlines()[0].strip() if r.returncode == 0 and r.stdout.strip() else ""
+
+
+def _resolve_cluster_ips() -> tuple[str, str, str]:
+    node0_ip = os.environ.get("SILICON_NODE0_IP") or _cmd_out("ipconfig getifaddr en0 || ipconfig getifaddr en1") or "127.0.0.1"
+    node1_ip = os.environ.get("SILICON_NODE1_IP") or _cmd_out(
+        f"ssh -o BatchMode=yes -o ConnectTimeout=4 {PEER_SSH} 'ipconfig getifaddr en0 || ipconfig getifaddr en1'"
+    ) or PEER_SSH
+    node1_tb_ip = os.environ.get("SILICON_NODE1_TB_IP") or _cmd_out(
+        f"ssh -o BatchMode=yes -o ConnectTimeout=4 {PEER_SSH} 'ipconfig getifaddr en9 || ipconfig getifaddr en3 || ipconfig getifaddr bridge0'"
+    )
+    return node0_ip, node1_ip, node1_tb_ip
 
 
 def _log(msg: str) -> None:
@@ -147,10 +163,10 @@ def _download_and_mirror_model(hf_repo: str, local_name: str) -> bool:
     local_bytes = sum(f.stat().st_size for f in dst.rglob("*") if f.is_file())
     if abs(remote_bytes - local_bytes) > 1024 * 1024:
         t1 = time.time()
-        peer_tb = "169.254.6.245"
+        _, _, peer_tb = _resolve_cluster_ips()
         ssh_key = Path.home() / ".ssh" / "exo_cluster_ed25519"
         key_flag = f"-i {ssh_key} " if ssh_key.exists() else ""
-        tb_ok = (
+        tb_ok = bool(peer_tb) and (
             subprocess.run(
                 f"ssh {key_flag}-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=3 {peer_tb} true",
                 shell=True,
@@ -195,8 +211,10 @@ def run_track2_rdma_coordinate_ascent(ledger: dict[str, Any], deadline: float) -
     if time.time() > deadline - 120:
         return
     _log("[Track 2] Running live 3x TB5 Silicon3RailRDMA hardware threshold & chunk coordinate ascent...")
+    node0_ip, node1_ip, _ = _resolve_cluster_ips()
+    rdma_devs = [d.strip() for d in os.environ.get("SILICON_RDMA_DEVICES", "rdma_en9,rdma_en3,rdma_en4").split(",") if d.strip()]
     worker_code = r"""
-import ctypes, json, os, sys
+import ctypes, json
 from pathlib import Path
 ROOT = Path.cwd()
 lib = ctypes.CDLL(str(ROOT / "native" / "libsilicon_rdma.dylib"))
@@ -205,61 +223,73 @@ lib.silicon_rdma_init_group.restype = ctypes.c_void_p
 lib.silicon_rdma_rank.argtypes = [ctypes.c_void_p]
 lib.silicon_rdma_rank.restype = ctypes.c_int
 lib.silicon_rdma_configure.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]
-lib.silicon_rdma_verify_mlx_all_sum.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-lib.silicon_rdma_verify_mlx_all_sum.restype = ctypes.c_int
-lib.silicon_rdma_bench_mlx_all_sum_us.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int]
+lib.silicon_rdma_verify_mlx_all_sum.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+lib.silicon_rdma_verify_mlx_all_sum.restype = ctypes.c_double
+lib.silicon_rdma_bench_mlx_all_sum_us.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int]
 lib.silicon_rdma_bench_mlx_all_sum_us.restype = ctypes.c_double
 lib.silicon_rdma_barrier.argtypes = [ctypes.c_void_p]
 lib.silicon_rdma_free_group.argtypes = [ctypes.c_void_p]
 
 h = lib.silicon_rdma_init_group(1)
 rank = lib.silicon_rdma_rank(h)
+DTYPE_BF16 = 1
 configs = [
-    (16384, 262144, 65536, 0),
-    (12288, 262144, 65536, 0),
-    (24576, 262144, 65536, 0),
-    (16384, 393216, 131072, 0),
-    (16384, 524288, 131072, 0),
+    (8192,  262144, 262144, 0),
+    (12288, 262144, 262144, 0),
+    (16384, 196608, 262144, 0),
+    (16384, 262144,  65536, 0),
+    (16384, 262144, 131072, 0),
     (16384, 262144, 262144, 0),
+    (16384, 262144, 524288, 0),
+    (16384, 393216, 262144, 0),
+    (16384, 524288, 262144, 0),
+    (24576, 262144, 262144, 0),
+    (32768, 262144, 262144, 0),
     (16384, 262144, 262144, 1),
 ]
 results = []
 for r1, r2, chk, zc in configs:
     lib.silicon_rdma_configure(h, r1, r2, chk, zc)
     lib.silicon_rdma_barrier(h)
-    ok_small = lib.silicon_rdma_verify_mlx_all_sum(h, 16384) == 0
-    ok_med = lib.silicon_rdma_verify_mlx_all_sum(h, 131072) == 0
-    ok_big = lib.silicon_rdma_verify_mlx_all_sum(h, 16 * 1024 * 1024) == 0
-    if not (ok_small and ok_med and ok_big):
+    e_small = lib.silicon_rdma_verify_mlx_all_sum(h, 16384 // 2, DTYPE_BF16)
+    e_med   = lib.silicon_rdma_verify_mlx_all_sum(h, 131072 // 2, DTYPE_BF16)
+    e_big   = lib.silicon_rdma_verify_mlx_all_sum(h, (16 * 1024 * 1024) // 2, DTYPE_BF16)
+    if not (0.0 <= e_small <= 1e-4 and 0.0 <= e_med <= 1e-4 and 0.0 <= e_big <= 1e-4):
         continue
-    us_4k = lib.silicon_rdma_bench_mlx_all_sum_us(h, 4096, 20, 200)
-    us_16k = lib.silicon_rdma_bench_mlx_all_sum_us(h, 16384, 20, 200)
-    us_128k = lib.silicon_rdma_bench_mlx_all_sum_us(h, 131072, 15, 150)
-    us_64m = lib.silicon_rdma_bench_mlx_all_sum_us(h, 64 * 1024 * 1024, 4, 16)
-    gbps_64m = (64 * 1024 * 1024 / (us_64m * 1e-6)) / 1e9
-    score = us_4k * 0.25 + us_16k * 0.25 + us_128k * 0.35 + (30.0 - gbps_64m) * 2.0
+    us_4k   = lib.silicon_rdma_bench_mlx_all_sum_us(h, 4096 // 2, DTYPE_BF16, 25, 250)
+    us_16k  = lib.silicon_rdma_bench_mlx_all_sum_us(h, 16384 // 2, DTYPE_BF16, 25, 250)
+    us_64k  = lib.silicon_rdma_bench_mlx_all_sum_us(h, 65536 // 2, DTYPE_BF16, 20, 200)
+    us_128k = lib.silicon_rdma_bench_mlx_all_sum_us(h, 131072 // 2, DTYPE_BF16, 20, 200)
+    us_64m  = lib.silicon_rdma_bench_mlx_all_sum_us(h, (64 * 1024 * 1024) // 2, DTYPE_BF16, 4, 16)
+    us_256m = lib.silicon_rdma_bench_mlx_all_sum_us(h, (256 * 1024 * 1024) // 2, DTYPE_BF16, 2, 6)
+    gbs_64m  = (64 * 1024 * 1024 / (us_64m * 1e-6)) / 1e9
+    gbs_256m = (256 * 1024 * 1024 / (us_256m * 1e-6)) / 1e9
+    score = us_4k * 0.22 + us_16k * 0.28 + us_64k * 0.15 + us_128k * 0.25 + (28.0 - gbs_256m) * 1.8
     results.append({
         "r1_max": r1, "r2_max": r2, "chunk_bytes": chk, "zero_copy": zc,
-        "us_4k": round(us_4k, 2), "us_16k": round(us_16k, 2), "us_128k": round(us_128k, 2),
-        "gbps_64m": round(gbps_64m, 2), "objective_lower_better": round(score, 3)
+        "us_4k": round(us_4k, 2), "us_16k": round(us_16k, 2),
+        "us_64k": round(us_64k, 2), "us_128k": round(us_128k, 2),
+        "gbps_64m": round(gbs_64m, 2), "gbs_256m": round(gbs_256m, 2),
+        "gbps_wire_256m": round(gbs_256m * 8.0, 2),
+        "objective_lower_better": round(score, 3),
     })
-if rank == 0:
+if rank == 0 and results:
     results.sort(key=lambda x: x["objective_lower_better"])
     print("RDMA_AUTOTUNE_JSON:" + json.dumps({"best": results[0], "sweep": results}))
 lib.silicon_rdma_free_group(h)
 """
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as wf, tempfile.NamedTemporaryFile(
-        "w", suffix=".json", delete=False
+    with tempfile.NamedTemporaryFile("w", suffix=".py", dir="/tmp", delete=False) as wf, tempfile.NamedTemporaryFile(
+        "w", suffix=".json", dir="/tmp", delete=False
     ) as hf:
         wf.write(worker_code)
         wf_path = wf.name
         json.dump(
             {
                 "backend": "jaccl",
-                "envs": ["SILICON_RDMA_DEVICES=rdma_en9,rdma_en3,rdma_en4"],
+                "envs": [f"SILICON_RDMA_DEVICES={','.join(rdma_devs)}"],
                 "hosts": [
-                    {"ssh": "127.0.0.1", "ips": ["192.168.1.100"], "rdma": [None, ["rdma_en9", "rdma_en3", "rdma_en4"]]},
-                    {"ssh": PEER_SSH, "ips": ["192.168.1.44"], "rdma": [["rdma_en9", "rdma_en3", "rdma_en4"], None]},
+                    {"ssh": "127.0.0.1", "ips": [node0_ip], "rdma": [None, rdma_devs]},
+                    {"ssh": PEER_SSH, "ips": [node1_ip], "rdma": [rdma_devs, None]},
                 ],
             },
             hf,
@@ -301,21 +331,21 @@ def run_track3_multidomain_calibration_climb(ledger: dict[str, Any], deadline: f
     mixed_cal = np.array(tok7.encode(mixed_text), dtype=np.int32)
 
     candidates = [
-        {"name": "Fast-3Bit-MixedCal-28seq", "use_dn": False, "gptq_seqs": 28, "win": 64, "anchor": 4, "steps": 0},
-        {"name": "Fast-3Bit-MixedCal-40seq", "use_dn": False, "gptq_seqs": 40, "win": 64, "anchor": 4, "steps": 0},
-        {"name": "O1-3Bit-MixedCal-W128-A4", "use_dn": True, "gptq_seqs": 28, "win": 128, "anchor": 4, "steps": 90},
-        {"name": "O1-3Bit-MixedCal-W256-A3", "use_dn": True, "gptq_seqs": 28, "win": 256, "anchor": 3, "steps": 110},
+        {"name": "Fast-3Bit-MixedCal-28seq", "bits": 3, "use_dn": False, "gptq_seqs": 28, "win": 64, "anchor": 4, "steps": 0},
+        {"name": "Fast-3Bit-MixedCal-40seq", "bits": 3, "use_dn": False, "gptq_seqs": 40, "win": 64, "anchor": 4, "steps": 0},
+        {"name": "UltraFast-2Bit-MixedCal-32seq", "bits": 2, "use_dn": False, "gptq_seqs": 32, "win": 64, "anchor": 4, "steps": 0},
+        {"name": "O1-3Bit-MixedCal-W64-A4", "bits": 3, "use_dn": True, "gptq_seqs": 28, "win": 64, "anchor": 4, "steps": 90},
+        {"name": "O1-3Bit-MixedCal-W128-A4", "bits": 3, "use_dn": True, "gptq_seqs": 28, "win": 128, "anchor": 4, "steps": 100},
+        {"name": "O1-3Bit-MixedCal-W256-A3", "bits": 3, "use_dn": True, "gptq_seqs": 28, "win": 256, "anchor": 3, "steps": 120},
     ]
 
     pareto_runs = []
-    best_fast_score = -1.0
-    best_o1_score = -1.0
 
     with SiliconTelemetryMonitor() as mon:
         for cfg in candidates:
             if time.time() > deadline - 180:
                 break
-            _log(f"[Track 3] Evaluating {cfg['name']} ...")
+            _log(f"[Track 3] Evaluating Qwen2.5-7B {cfg['name']} ...")
             m, _ = load(str(bf16_7b))
             if cfg["use_dn"]:
                 convert_to_hybrid_deltanet(
@@ -327,39 +357,123 @@ def run_track3_multidomain_calibration_climb(ledger: dict[str, Any], deadline: f
                 )
             apply_hadamard_quantization(
                 m,
-                bits=3,
+                bits=cfg["bits"],
                 group_size=64,
                 calibration_tokens=mixed_cal,
                 gptq_seqs=cfg["gptq_seqs"],
                 gptq_seq_len=256,
             )
-            ppl = float(eval_perplexity(m, test_tokens, seq_len=256, max_seqs=12))
+            ppl = float(eval_perplexity(m, test_tokens, seq_len=256, n_chunks=12))
             ent = _eval_arm(cfg["name"], m, tok7, mixed_cal, mon, allow_spec=True)
             row = {
+                "model_family": "Qwen2.5-7B-Instruct",
                 **cfg,
                 "heldout_ppl": round(ppl, 2),
                 "enterprise_passed": ent["tasks_passed"],
                 "enterprise_accuracy_pct": ent["mean_accuracy_pct"],
                 "mean_decode_tps": ent["mean_decode_tps"],
+                "mean_tokens_per_sweep": ent["mean_tokens_per_sweep"],
                 "mean_gpu_mj_per_tok": ent["mean_gpu_mj_per_tok"],
                 "tasks": ent["tasks"],
             }
             pareto_runs.append(row)
+            ledger["tracks"]["track3_multidomain_calibration"] = pareto_runs
+            _save_ledger(ledger)
             _log(
                 f"  -> {cfg['name']}: Enterprise={row['enterprise_passed']} ({row['enterprise_accuracy_pct']}%) | "
-                f"Held-Out PPL={row['heldout_ppl']} | {row['mean_decode_tps']} tok/s | {row['mean_gpu_mj_per_tok']} mJ/tok"
+                f"Held-Out PPL={row['heldout_ppl']} | {row['mean_decode_tps']} tok/s ({row['mean_tokens_per_sweep']} sw) | {row['mean_gpu_mj_per_tok']} mJ/tok"
             )
-
-            # Save best Pareto checkpoints automatically
-            composite = row["enterprise_accuracy_pct"] * 10.0 - row["heldout_ppl"] + row["mean_decode_tps"] * 0.1
-            if not cfg["use_dn"] and composite > best_fast_score:
-                best_fast_score = composite
-            elif cfg["use_dn"] and composite > best_o1_score:
-                best_o1_score = composite
-
             del m
             gc.collect()
             mx.clear_cache()
+
+        # Track 3B: Frontier Qwen3-30B-A3B (30.5B 128-Expert MoE) 4-Bit Adaptive TreeSpec, 3-Bit Hadamard-GPTQ, 2-Bit Hadamard-GPTQ, & 36/48 O(1) DeltaNet!
+        q4_30b = MODELS_CACHE / "Qwen3-30B-A3B-4bit"
+        q8_30b = MODELS_CACHE / "Qwen3-30B-A3B-8bit"
+        if q4_30b.exists() and time.time() <= deadline - 120:
+            _log("[Track 3B] Evaluating Qwen3-30B-A3B 4-Bit (L=1 vs Physics-Aware Adaptive TreeSpec)...")
+            m30, tok30 = load(str(q4_30b))
+            cal30 = np.array(tok30.encode(mixed_text), dtype=np.int32)
+            test30 = np.array(tok30.encode(test_text), dtype=np.int32)
+            ppl30_4b = float(eval_perplexity(m30, test30, seq_len=256, n_chunks=8))
+            for spec_flag, nm in [(False, "Qwen3-30B-A3B-4Bit-L1"), (True, "Qwen3-30B-A3B-4Bit-AdaptiveSpec")]:
+                ent30 = _eval_arm(nm, m30, tok30, cal30, mon, allow_spec=spec_flag)
+                row30 = {
+                    "model_family": "Qwen3-30B-A3B (128E MoE)",
+                    "name": nm,
+                    "bits": 4,
+                    "use_dn": False,
+                    "heldout_ppl": round(ppl30_4b, 2),
+                    "enterprise_passed": ent30["tasks_passed"],
+                    "enterprise_accuracy_pct": ent30["mean_accuracy_pct"],
+                    "mean_decode_tps": ent30["mean_decode_tps"],
+                    "mean_tokens_per_sweep": ent30["mean_tokens_per_sweep"],
+                    "mean_gpu_mj_per_tok": ent30["mean_gpu_mj_per_tok"],
+                    "tasks": ent30["tasks"],
+                }
+                pareto_runs.append(row30)
+                ledger["tracks"]["track3_multidomain_calibration"] = pareto_runs
+                _save_ledger(ledger)
+                _log(
+                    f"  -> {nm}: Enterprise={row30['enterprise_passed']} ({row30['enterprise_accuracy_pct']}%) | "
+                    f"Held-Out PPL={row30['heldout_ppl']} | {row30['mean_decode_tps']} tok/s ({row30['mean_tokens_per_sweep']} sw) | {row30['mean_gpu_mj_per_tok']} mJ/tok"
+                )
+            del m30
+            gc.collect()
+            mx.clear_cache()
+
+        if q8_30b.exists() and time.time() <= deadline - 180:
+            _, tok30 = load(str(q8_30b))
+            cal30 = np.array(tok30.encode(mixed_text), dtype=np.int32)
+            test30 = np.array(tok30.encode(test_text), dtype=np.int32)
+            for mcfg in [
+                {"name": "Qwen3-30B-A3B-Fast-3Bit-MixedCal", "bits": 3, "use_dn": False, "win": 128, "anchor": 4, "steps": 0, "gptq_seqs": 20},
+                {"name": "Qwen3-30B-A3B-O1-3Bit-W128-A4", "bits": 3, "use_dn": True, "win": 128, "anchor": 4, "steps": 65, "gptq_seqs": 20},
+                {"name": "Qwen3-30B-A3B-UltraFast-2Bit-MixedCal", "bits": 2, "use_dn": False, "win": 128, "anchor": 4, "steps": 0, "gptq_seqs": 20},
+            ]:
+                if time.time() > deadline - 120:
+                    break
+                _log(f"[Track 3B] Evaluating {mcfg['name']} from 8-bit MoE trunk...")
+                m30, _ = load(str(q8_30b))
+                if mcfg["use_dn"]:
+                    convert_to_hybrid_deltanet(
+                        m30,
+                        anchor_every=mcfg["anchor"],
+                        window_size=mcfg["win"],
+                        calibration_tokens=cal30,
+                        distill_steps=mcfg["steps"],
+                    )
+                apply_hadamard_quantization(
+                    m30,
+                    bits=mcfg["bits"],
+                    group_size=64,
+                    calibration_tokens=cal30,
+                    gptq_seqs=mcfg["gptq_seqs"],
+                    gptq_seq_len=256,
+                )
+                ppl30 = float(eval_perplexity(m30, test30, seq_len=256, n_chunks=8))
+                ent30 = _eval_arm(mcfg["name"], m30, tok30, cal30, mon, allow_spec=True)
+                row30 = {
+                    "model_family": "Qwen3-30B-A3B (128E MoE)",
+                    **mcfg,
+                    "heldout_ppl": round(ppl30, 2),
+                    "enterprise_passed": ent30["tasks_passed"],
+                    "enterprise_accuracy_pct": ent30["mean_accuracy_pct"],
+                    "mean_decode_tps": ent30["mean_decode_tps"],
+                    "mean_tokens_per_sweep": ent30["mean_tokens_per_sweep"],
+                    "mean_gpu_mj_per_tok": ent30["mean_gpu_mj_per_tok"],
+                    "tasks": ent30["tasks"],
+                }
+                pareto_runs.append(row30)
+                ledger["tracks"]["track3_multidomain_calibration"] = pareto_runs
+                _save_ledger(ledger)
+                _log(
+                    f"  -> {mcfg['name']}: Enterprise={row30['enterprise_passed']} ({row30['enterprise_accuracy_pct']}%) | "
+                    f"Held-Out PPL={row30['heldout_ppl']} | {row30['mean_decode_tps']} tok/s ({row30['mean_tokens_per_sweep']} sw) | {row30['mean_gpu_mj_per_tok']} mJ/tok"
+                )
+                del m30
+                gc.collect()
+                mx.clear_cache()
 
     ledger["tracks"]["track3_multidomain_calibration"] = pareto_runs
     _save_ledger(ledger)
@@ -468,10 +582,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Autonomous Overnight Min/Max Hill-Climb Runner")
     ap.add_argument("--hours", type=float, default=7.5, help="Maximum wall-clock hours budget")
     ap.add_argument("--skip-downloads", action="store_true", help="Only evaluate already-cached frontier models")
+    ap.add_argument("--only-track3", action="store_true", help="Run only Track 3 & 3B single-node calibration climb")
+    ap.add_argument("--only-track2", action="store_true", help="Run only Track 2 live 3x TB5 RDMA autotuner")
     args = ap.parse_args()
 
     deadline = time.time() + args.hours * 3600.0
     ledger = _load_ledger()
+
+    if args.only_track3:
+        run_track3_multidomain_calibration_climb(ledger, deadline)
+        return
+    if args.only_track2:
+        run_track2_rdma_coordinate_ascent(ledger, deadline)
+        return
 
     if args.skip_downloads:
         rep = launch_frontier_eval()
