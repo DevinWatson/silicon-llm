@@ -77,6 +77,10 @@ During Suite 3 bring-up, we discovered that pinning an MLX Metal `mx.array` in P
 
 ---
 
+---
+
+---
+
 ## 3B. Real Open-Weight Frontier Checkpoint Validation (`Llama-3.3-70B-Instruct` & `Qwen3-235B-A22B` Hugging Face Weights)
 
 Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (`256 GiB` combined UMA) over `3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`, including held-out *The Time Machine* (`data/transfer.test`) generation AND 4-domain programmatic enterprise verification (`HIPAA JSON`, `sqlite3` SQL, Python `exec`, Governance RAG):
@@ -86,6 +90,7 @@ Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (
 | **`Llama-3.3-70B-Instruct-4bit`** | `36.98 GiB` / `18.76 GiB` | `7.36` | `13.88 tok/s` | **`22.18`** (`1.60x`) / **`21.61 tok/s`** | **`378.6 tok/s`** (`1359 mJ`) | `2858 ms` (**`717 tok/s`**) | **`4/4` (`100%`)** @ **`37.2 tok/s`** | `2881` / `3609 mJ/tok` |
 | **`Llama-3.3-70B-Instruct-3bit`** | `28.77 GiB` / `14.59 GiB` | `14.73` | `17.37 tok/s` | **`27.61`** (`1.59x`) / **`36.45 tok/s`** | **`387.0 tok/s`** (`1390 mJ`) | `2882 ms` (**`711 tok/s`**) | **`3/4` (`75%`)** @ **`39.0 tok/s`** | `4490` / `3975 mJ/tok` |
 | **`Qwen3-235B-A22B-3bit`** | `95.81 GiB` / `48.03 GiB` | `22.74` | **`OOM`** (`>115 GiB` wired) | **`53.86`** / **`54.00 tok/s`** | **`179.5 tok/s`** (`1308 mJ`) | `1732 ms` (**`1182 tok/s`**) | **`4/4` (`90%`)** @ **`53.7 tok/s`** | `1949` / `1945 mJ/tok` |
+| **`Qwen3-235B-A22B-4bit`** | `123.17 GiB` / `61.76 GiB` | `5.74` | **`OOM`** (`>115 GiB` wired) | **`52.64`** / **`53.34 tok/s`** | **`201.0 tok/s`** (`1103 mJ`) | `1569 ms` (**`1305 tok/s`**) | **`4/4` (`100%`)** @ **`52.3 tok/s`** | `1579` / `1571 mJ/tok` |
 
 ---
 

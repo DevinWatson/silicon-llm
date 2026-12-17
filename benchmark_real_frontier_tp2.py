@@ -68,7 +68,7 @@ def _eval_real_frontier_worker(model_dir_name: str, mode: str) -> None:
     rank = rdma_grp.rank() if rdma_grp is not None else 0
 
     t_load0 = time.perf_counter()
-    model, tokenizer = load(str(model_path))
+    model, tokenizer = load(str(model_path), lazy=is_tp2)
     full_or_pre_mib = _weight_mib(model)
 
     if is_tp2:
