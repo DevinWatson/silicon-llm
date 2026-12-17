@@ -11,15 +11,35 @@ private final class MockSiliconURLProtocol: URLProtocol, @unchecked Sendable {
         guard let url = request.url else { return }
         let body: String
         if url.path.contains("/v1/sizing") {
-            body = """
-            {
-              "tier": "single_workstation",
-              "recommended_hardware": "1x Mac Studio (M5 Max, 128 GB Unified Memory)",
-              "interconnect": "Internal 614 GB/s UMA (no external fabric needed)",
-              "strategy": "Single-node SiliconLLM (3-bit Hadamard-GPTQ + C++20 TreeSpec / Continuous Batching)",
-              "rationale": "Total working set fits comfortably within 118 GiB wired Metal limit."
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let cables = Int(comps?.queryItems?.first(where: { $0.name == "tb5_cables" })?.value ?? "3") ?? 3
+            let paramsB = Double(comps?.queryItems?.first(where: { $0.name == "params_b" })?.value ?? "30.5") ?? 30.5
+            let fabricGbps = cables * 80
+            if paramsB >= 70.0 {
+                body = """
+                {
+                  "tier": "cluster_2node_rdma",
+                  "recommended_hardware": "2-Node Mac Studio Sovereign Cluster (2x M5 Max = 256 GB UMA, \(cables)x TB5 \(fabricGbps) Gbps)",
+                  "interconnect": "\(cables)x 80 Gbps = \(fabricGbps) Gbps Thunderbolt 5 Hardware RDMA",
+                  "strategy": "SiliconLLM-O1 (C++20 TP+TreeSpec \(cables)x TB5 \(fabricGbps) Gbps RDMA)",
+                  "rationale": "Spans 256 GiB combined UMA over \(cables)x TB5 (\(fabricGbps) Gbps) bonded RDMA.",
+                  "tb5_cables_per_pair": \(cables),
+                  "tb5_fabric_gbps": \(fabricGbps)
+                }
+                """
+            } else {
+                body = """
+                {
+                  "tier": "single_workstation",
+                  "recommended_hardware": "1x Mac Studio (M5 Max, 128 GB Unified Memory)",
+                  "interconnect": "Internal 614 GB/s UMA (no external fabric needed)",
+                  "strategy": "Single-node SiliconLLM (3-bit Hadamard-GPTQ + C++20 TreeSpec / Continuous Batching)",
+                  "rationale": "Total working set fits comfortably within 118 GiB wired Metal limit.",
+                  "tb5_cables_per_pair": 0,
+                  "tb5_fabric_gbps": 0
+                }
+                """
             }
-            """
         } else {
             body = """
             {
@@ -140,5 +160,40 @@ final class SiliconLLMKitTests: XCTestCase {
         let result = try await intent.perform()
         XCTAssertNotNil(result.value)
         XCTAssertTrue(result.value?.contains("Thunderbolt 5 Hardware RDMA") == true)
+        XCTAssertTrue(result.value?.contains("240 Gbps bonded") == true)
+        XCTAssertTrue(result.value?.contains("Silicon3RailRDMA") == true)
+    }
+
+    func testThunderbolt5MultiCableBondingSizingAndIntent() async throws {
+        let client = makeMockClient()
+        let sizing3x = try await client.recommendSizing(
+            modelParamsBillions: 70.6,
+            bits: 16,
+            concurrentUsers: 8,
+            contextLength: 32768
+        )
+        XCTAssertEqual(sizing3x.tier, "cluster_2node_rdma")
+        XCTAssertEqual(sizing3x.tb5CablesPerPair, 3)
+        XCTAssertEqual(sizing3x.tb5FabricGbps, 240)
+        XCTAssertTrue(sizing3x.interconnect.contains("240 Gbps"))
+
+        let sizing2x = try await client.recommendSizing(
+            modelParamsBillions: 70.6,
+            bits: 16,
+            concurrentUsers: 8,
+            contextLength: 32768,
+            tb5CablesPerPair: 2
+        )
+        XCTAssertEqual(sizing2x.tb5CablesPerPair, 2)
+        XCTAssertEqual(sizing2x.tb5FabricGbps, 160)
+
+        let intent1x = RecommendAppleSiliconHardwareIntent()
+        intent1x.modelParamsBillions = 70.6
+        intent1x.quantizationBits = 16
+        intent1x.concurrentUsers = 8
+        intent1x.tb5CablesPerPair = 1
+        let res1x = try await intent1x.perform()
+        XCTAssertTrue(res1x.value?.contains("1x 80 Gbps (80 Gbps bonded)") == true)
+        XCTAssertTrue(res1x.value?.contains("jaccl") == true)
     }
 }

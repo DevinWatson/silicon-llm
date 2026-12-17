@@ -15,10 +15,10 @@ from typing import Any
 import mlx.core as mx
 
 try:
-    from cli import recommend_apple_silicon_sizing
+    from cli import detect_tb5_rdma_links, recommend_apple_silicon_sizing
     from server import SiliconInferenceRuntime
 except ImportError:
-    from silicon_llm.cli import recommend_apple_silicon_sizing
+    from silicon_llm.cli import detect_tb5_rdma_links, recommend_apple_silicon_sizing
     from silicon_llm.server import SiliconInferenceRuntime
 
 ROOT = Path(__file__).resolve().parent
@@ -95,7 +95,7 @@ MCP_TOOLS = [
     },
     {
         "name": "recommend_apple_silicon_sizing",
-        "description": "Recommend Single MacBook Pro vs. Single Mac Studio (128 GB) vs. Multi-Node Thunderbolt 5 RDMA (jaccl) Mac Studio Cluster sizing, O(1) KV cache savings, and 3-year $/1M token TCO.",
+        "description": "Recommend Single MacBook Pro vs. Single Mac Studio (128 GB) vs. Multi-Node Thunderbolt 5 RDMA (1x 80 Gbps / 2x 160 Gbps / 3x 240 Gbps bonded) Mac Studio Cluster sizing, O(1) KV cache savings, and 3-year $/1M token TCO.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -104,6 +104,11 @@ MCP_TOOLS = [
                 "context_length": {"type": "integer", "default": 32768},
                 "preset": {"type": "string", "enum": ["ultrafast", "fast", "o1"], "default": "o1"},
                 "min_tok_per_sec_per_user": {"type": "number", "default": 25.0},
+                "tb5_cables": {
+                    "type": "integer",
+                    "enum": [1, 2, 3],
+                    "description": "Thunderbolt 5 RDMA cables per node pair (1=80 Gbps, 2=160 Gbps, 3=240 Gbps). Auto-detects active TB5 RDMA links when omitted.",
+                },
             },
         },
     },
@@ -222,12 +227,14 @@ class SiliconMCPServer:
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "recommend_apple_silicon_sizing":
+            raw_cables = args.get("tb5_cables", None)
             return recommend_apple_silicon_sizing(
                 model_params_b=float(args.get("model_params_b", 30.5)),
                 concurrent_users=int(args.get("concurrent_users", 16)),
                 context_length=int(args.get("context_length", 32768)),
                 preset=str(args.get("preset", "o1")),
                 min_tok_per_sec_per_user=float(args.get("min_tok_per_sec_per_user", 25.0)),
+                tb5_cables=int(raw_cables) if raw_cables is not None else None,
             )
         if name == "evaluate_hybrid_ai_routing":
             return evaluate_hybrid_routing_policy(
@@ -237,17 +244,14 @@ class SiliconMCPServer:
                 allow_external_cloud=bool(args.get("allow_external_cloud", False)),
             )
         if name == "get_silicon_hardware_status":
-            rdma = "unknown"
-            try:
-                rdma = subprocess.check_output(
-                    ["rdma_ctl", "status"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=3
-                ).strip()
-            except Exception:
-                pass
+            tb5 = detect_tb5_rdma_links()
             return {
                 "device_info": mx.device_info(),
                 "metal_nax_available": bool(mx.metal.is_nax_available()),
-                "thunderbolt_rdma_status": rdma,
+                "thunderbolt_rdma_status": tb5["rdma_status"],
+                "active_tb5_rdma_devices": tb5["active_rdma_devices"],
+                "active_tb5_cables": tb5["active_tb5_cables"],
+                "tb5_aggregate_fabric_gbps": tb5["aggregate_fabric_gbps"],
                 "default_model": self.default_model,
                 "runtime_loaded": self._runtime is not None,
                 "telemetry": self._runtime.stats if self._runtime is not None else {},
@@ -283,7 +287,7 @@ class SiliconMCPServer:
                 "# Apple Silicon AI Compute Placement\n"
                 "- **Apple Neural Engine (Core ML / FoundationModels):** Always-on `<3 W` background intents, embeddings, vision encoders, iOS/iPadOS/MacBook battery workloads.\n"
                 "- **Metal 4 GPU + NAX (`SiliconLLM` C++20):** High-bandwidth `0.5B-30.5B` LLM/MoE serving (`B=1..32`, `200-1,738 tok/s`) & O(1) `GatedDeltaNet` long context.\n"
-                "- **Thunderbolt 5 Hardware RDMA (`mlx.distributed` `jaccl`):** `70B-235B` Tensor-Parallel models (`>108 GiB` UMA) or `B=64+` Data-Parallel sovereign clusters.\n"
+                "- **Thunderbolt 5 Hardware RDMA (`Silicon3RailRDMA` / `mlx.distributed` `jaccl`, 1x 80 Gbps to 3x 240 Gbps bonded):** `70B-235B` Tensor-Parallel models (`>108 GiB` UMA) or `B=64+` Data-Parallel sovereign clusters.\n"
             )
             return {"uri": uri, "mimeType": "text/markdown", "text": guide}
         raise ValueError(f"Unknown MCP resource URI: {uri}")

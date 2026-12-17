@@ -54,5 +54,15 @@ clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -framework Foundation -framework IOKit -L/usr/lib -lIOReport \
   ioreport_telemetry.mm -o libioreport_telemetry.dylib
 
-echo "Built all 4 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
-ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
+  -Wl,-install_name,@rpath/libsilicon_rdma.dylib \
+  -I"${MLX_DIR}/include" \
+  -I"${MLX_DIR}/include/mlx/distributed/jaccl/lib" \
+  -L"${MLX_DIR}/lib" \
+  -Wl,-rpath,"${MLX_DIR}/lib" \
+  -Wl,-rpath,@loader_path \
+  -lmlx -ljaccl \
+  silicon_rdma.cpp -o libsilicon_rdma.dylib
+
+echo "Built all 5 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib

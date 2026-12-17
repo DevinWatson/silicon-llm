@@ -70,6 +70,12 @@ class _EngineConfigC(ct.Structure):
         ("attn_scale", ct.c_float),
         ("window_size", ct.c_int),
         ("n_sinks", ct.c_int),
+        ("tp_rank", ct.c_int),
+        ("tp_world_size", ct.c_int),
+        ("vocab_offset", ct.c_int),
+        ("vocab_local", ct.c_int),
+        ("vocab_parallel_lm", ct.c_int),
+        ("tp_group_ptr", ct.c_void_p),
     ]
 
 
@@ -234,10 +240,21 @@ def optimal_batch_draft_k(
 class NativeSiliconEngine:
     """Zero-copy C++20 + Direct Metal 4 inference runner wrapping any MLX / SiliconLLM Transformer."""
 
-    def __init__(self, model: nn.Module):
+    def __init__(
+        self,
+        model: nn.Module,
+        *,
+        tp_rank: int | None = None,
+        tp_world_size: int | None = None,
+        tp_group_ptr: Any | None = None,
+        vocab_offset: int | None = None,
+        vocab_local: int | None = None,
+        vocab_parallel_lm: bool | None = None,
+    ):
         self._lib = _get_engine_lib()
         self._model = model
         self._pinned: list[mx.array] = []
+        self._tp_group_ref = tp_group_ptr
         self._ptr = ct.c_void_p(0)
 
         layers = model.model.layers
@@ -334,6 +351,33 @@ class NativeSiliconEngine:
                 has_dn = True
                 break
 
+        # Resolve Tensor-Parallel configuration (auto-detected from `shard_model_tp` if omitted)
+        resolved_tp_rank = int(getattr(model, "_tp_rank", 0)) if tp_rank is None else int(tp_rank)
+        resolved_tp_world = int(getattr(model, "_tp_world_size", 1)) if tp_world_size is None else int(tp_world_size)
+        resolved_v_off = int(getattr(model, "_tp_vocab_offset", 0)) if vocab_offset is None else int(vocab_offset)
+        resolved_v_loc = int(getattr(model, "_tp_vocab_local", vocab_size)) if vocab_local is None else int(vocab_local)
+        resolved_v_par = (
+            bool(getattr(model, "_tp_vocab_parallel", False))
+            if vocab_parallel_lm is None
+            else bool(vocab_parallel_lm)
+        )
+        if resolved_tp_world <= 1:
+            resolved_tp_rank = 0
+            resolved_tp_world = 1
+            resolved_v_off = 0
+            resolved_v_loc = vocab_size
+            resolved_v_par = False
+
+        raw_group_ptr = ct.c_void_p(0)
+        if tp_group_ptr is not None:
+            if hasattr(tp_group_ptr, "handle"):
+                h = tp_group_ptr.handle
+                raw_group_ptr = h if isinstance(h, ct.c_void_p) else ct.c_void_p(int(h or 0))
+            elif isinstance(tp_group_ptr, ct.c_void_p):
+                raw_group_ptr = tp_group_ptr
+            elif isinstance(tp_group_ptr, int):
+                raw_group_ptr = ct.c_void_p(tp_group_ptr)
+
         self.has_deltanet = has_dn
         self.trunk_bits = trunk_bits
         self.quant_mode = quant_mode
@@ -341,6 +385,9 @@ class NativeSiliconEngine:
         self.hidden_size = hidden_size
         self.intermediate_size = inter_size
         self.head_dim = head_dim
+        self.tp_rank = resolved_tp_rank
+        self.tp_world_size = resolved_tp_world
+        self.vocab_parallel_lm = resolved_v_par
 
         cfg = _EngineConfigC(
             n_layers=n_layers,
@@ -366,6 +413,12 @@ class NativeSiliconEngine:
             attn_scale=scale,
             window_size=window_size,
             n_sinks=n_sinks,
+            tp_rank=resolved_tp_rank,
+            tp_world_size=resolved_tp_world,
+            vocab_offset=resolved_v_off,
+            vocab_local=resolved_v_loc,
+            vocab_parallel_lm=1 if resolved_v_par else 0,
+            tp_group_ptr=raw_group_ptr,
         )
         self._ptr = self._lib.silicon_engine_create(ct.byref(cfg))
         if not self._ptr:

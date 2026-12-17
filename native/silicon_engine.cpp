@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include "mlx/distributed/distributed.h"
+#include "mlx/distributed/ops.h"
 #include "mlx/fast.h"
 #include "mlx/mlx.h"
 
@@ -86,6 +88,12 @@ struct EngineConfig {
     float attn_scale;
     int window_size;          // 64
     int n_sinks;              // 4
+    int tp_rank;              // 0 .. tp_world_size - 1
+    int tp_world_size;        // 1 = single-node, 2+ = Tensor Parallel
+    int vocab_offset;         // starting vocab index for Vocab-Parallel lm_head
+    int vocab_local;          // local vocab rows (== vocab_size if replicated)
+    int vocab_parallel_lm;    // 1 = row-sharded lm_head + 64B all_gather argmax
+    void* tp_group_ptr;       // optional mlx::core::distributed::Group* (e.g. SiliconRDMAGroup.handle)
 };
 
 struct RunStats {
@@ -973,7 +981,7 @@ struct MetalKernels {
                 #pragma unroll
                 for (uint i = 0u; i < VEC; ++i) {
                     T moe_v = T(acc[i]);
-                    T h_val = T(float(h_in[x_base + i]) + float(moe_v));
+                    T h_val = (int(DO_RESIDUAL) != 0) ? T(float(h_in[x_base + i]) + float(moe_v)) : moe_v;
                     if (int(WRITE_H) != 0) {
                         h_out[x_base + i] = h_val;
                     }
@@ -1312,6 +1320,7 @@ struct LayerCache {
 struct CppSiliconEngine {
     EngineConfig cfg{};
     mx::Dtype dtype = mx::bfloat16;
+    std::optional<mx::distributed::Group> tp_group;
     std::optional<mx::array> emb_w;
     std::optional<mx::array> emb_s;
     std::optional<mx::array> emb_b;
@@ -1336,6 +1345,20 @@ struct CppSiliconEngine {
         layers.resize(c.n_layers);
         dummy_signs = mx::ones({64}, dtype);
         mx::eval(*dummy_signs);
+        if (cfg.tp_world_size > 1) {
+            if (cfg.tp_group_ptr != nullptr) {
+                tp_group = *reinterpret_cast<mx::distributed::Group*>(cfg.tp_group_ptr);
+            } else {
+                tp_group = mx::distributed::init(true);
+            }
+        }
+    }
+
+    inline mx::array tp_all_sum(const mx::array& x) const {
+        if (cfg.tp_world_size <= 1 || !tp_group.has_value()) {
+            return x;
+        }
+        return mx::distributed::all_sum(x, *tp_group);
     }
 
     mx::array embed(const mx::array& ids) const {
@@ -1350,20 +1373,50 @@ struct CppSiliconEngine {
 
     mx::array readout_argmax(const mx::array& normed) const {
         std::optional<mx::array> logits;
-        if (cfg.tie_word_embeddings) {
-            if (cfg.emb_quantized) {
-                logits = mx::quantized_matmul(normed, *emb_w, *emb_s, *emb_b, true, cfg.emb_gs, cfg.emb_bits);
-            } else {
-                logits = mx::matmul(normed, mx::transpose(*emb_w));
-            }
-        } else {
+        if (lm_w.has_value()) {
             if (cfg.lm_quantized) {
                 logits = mx::quantized_matmul(normed, *lm_w, *lm_s, *lm_b, true, cfg.lm_gs, cfg.lm_bits);
             } else {
                 logits = mx::matmul(normed, mx::transpose(*lm_w));
             }
+        } else {
+            if (cfg.emb_quantized) {
+                logits = mx::quantized_matmul(normed, *emb_w, *emb_s, *emb_b, true, cfg.emb_gs, cfg.emb_bits);
+            } else {
+                logits = mx::matmul(normed, mx::transpose(*emb_w));
+            }
         }
-        return mx::argmax(*logits, -1);
+        auto local_idx = mx::argmax(*logits, -1);  // [B, L] uint32
+        if (cfg.tp_world_size <= 1 || !cfg.vocab_parallel_lm || !tp_group.has_value()) {
+            return local_idx;
+        }
+
+        // Vocab-Parallel Exact Global Argmax: 1 tiny all_gather of (8 * B * L) bytes (8B for L=1, 64B for L=8)!
+        auto local_val = mx::squeeze(
+            mx::take_along_axis(*logits, mx::expand_dims(local_idx, -1), -1),
+            -1
+        );
+        auto val_u32 = mx::view(mx::contiguous(mx::astype(local_val, mx::float32)), mx::uint32);
+        auto global_idx = mx::add(local_idx, mx::array(static_cast<uint32_t>(cfg.vocab_offset), mx::uint32));
+        auto packed = mx::expand_dims(mx::stack({val_u32, global_idx}, 0), 0);  // [1, 2, B, L] uint32
+        auto gathered = mx::distributed::all_gather(packed, *tp_group);         // [W, 2, B, L] uint32
+
+        const int W = cfg.tp_world_size;
+        const int B = local_idx.shape(0);
+        const int L = local_idx.shape(1);
+        auto g_vals_u32 = mx::contiguous(mx::reshape(mx::slice(gathered, {0, 0, 0, 0}, {W, 1, B, L}), {W, B, L}));
+        auto g_vals = mx::view(g_vals_u32, mx::float32);
+        auto g_idxs = mx::reshape(mx::slice(gathered, {0, 1, 0, 0}, {W, 2, B, L}), {W, B, L});
+
+        if (W == 2) {
+            auto v0 = mx::reshape(mx::slice(g_vals, {0, 0, 0}, {1, B, L}), {B, L});
+            auto v1 = mx::reshape(mx::slice(g_vals, {1, 0, 0}, {2, B, L}), {B, L});
+            auto i0 = mx::reshape(mx::slice(g_idxs, {0, 0, 0}, {1, B, L}), {B, L});
+            auto i1 = mx::reshape(mx::slice(g_idxs, {1, 0, 0}, {2, B, L}), {B, L});
+            return mx::where(mx::greater(v1, v0), i1, i0);
+        }
+        auto best_r = mx::argmax(g_vals, 0);
+        return mx::squeeze(mx::take_along_axis(g_idxs, mx::expand_dims(best_r, 0), 0), 0);
     }
 
     mx::array run_transpose_bhld_or_fwht(const mx::array& sdpa, const LayerWeights& lw) {
@@ -1743,6 +1796,45 @@ struct CppSiliconEngine {
         const int blk = pick_block(D);
         const int bpr = D / blk;
         const int tg = bpr * 32;
+        if (cfg.tp_world_size > 1) {
+            std::optional<mx::array> moe_partial;
+            if (tg <= 1024 && k <= 16) {
+                const bool use_inv = inv_order_opt.has_value();
+                const mx::array& inv_arr = use_inv ? *inv_order_opt : inds;
+                auto c_outs = get_kernels().moe_combine_residual_rmsnorm_fwht(
+                    {h_in, *dn_buf_opt, scores, inv_arr, next_norm_w},
+                    {{B, L, D}, {1}},
+                    {dtype, dtype},
+                    {N_tok * tg, 1, 1},
+                    {tg, 1, 1},
+                    {
+                        {"T", dtype},
+                        {"BPR", bpr},
+                        {"BLOCK", blk},
+                        {"TOP_K", k},
+                        {"EPS_NANO", cfg.eps_nano},
+                        {"DO_RESIDUAL", 0},
+                        {"DO_NORM", 0},
+                        {"DO_FWHT", 0},
+                        {"USE_INV", use_inv ? 1 : 0},
+                        {"WRITE_H", 1},
+                    },
+                    std::nullopt,
+                    false,
+                    {}
+                );
+                moe_partial = std::move(c_outs[0]);
+            } else {
+                mx::array dn_3d = inv_order_opt.has_value()
+                    ? mx::reshape(mx::take(mx::reshape(*dn_buf_opt, {total_assign, D}), *inv_order_opt, 0), {N_tok, k, D})
+                    : *dn_buf_opt;
+                auto weighted = mx::multiply(dn_3d, mx::expand_dims(scores, -1));
+                moe_partial = mx::astype(mx::reshape(mx::sum(weighted, 1), {B, L, D}), dtype);
+            }
+            auto moe_full = tp_all_sum(*moe_partial);
+            return run_residual_rmsnorm_or_fwht(h_in, moe_full, next_norm_w, is_final_layer, !is_final_layer);
+        }
+
         if (tg <= 1024 && k <= 16) {
             const bool do_fwht = (!is_final_layer && cfg.quant_mode == 2);
             const bool write_h = !is_final_layer;
@@ -1761,6 +1853,7 @@ struct CppSiliconEngine {
                     {"BLOCK", blk},
                     {"TOP_K", k},
                     {"EPS_NANO", cfg.eps_nano},
+                    {"DO_RESIDUAL", 1},
                     {"DO_NORM", 1},
                     {"DO_FWHT", do_fwht ? 1 : 0},
                     {"USE_INV", use_inv ? 1 : 0},
@@ -2086,6 +2179,11 @@ struct CppSiliconEngine {
                 }
             }
 
+            // Tensor-Parallel all_sum of partial attention output before residual + post-norm
+            if (cfg.tp_world_size > 1) {
+                attn_out = tp_all_sum(*attn_out);
+            }
+
             // Fused Post-Attention Residual + Post-Norm (+ optional FWHT)
             auto [h_mid, px] = run_residual_rmsnorm_or_fwht(h, *attn_out, *lw.post_norm_w);
             h = std::move(h_mid);
@@ -2100,6 +2198,9 @@ struct CppSiliconEngine {
                 auto gu = run_proj(px, *lw.gu_w, lw.gu_s, lw.gu_b, std::nullopt);
                 auto inter = run_swiglu_mid(gu, lw.s_mid);
                 auto dn = run_proj(inter, *lw.down_w, lw.down_s, lw.down_b, std::nullopt);
+                if (cfg.tp_world_size > 1) {
+                    dn = tp_all_sum(dn);
+                }
                 auto [h_next, nx_next] = run_residual_rmsnorm_or_fwht(h, dn, next_norm_ref, is_final, !is_final);
                 h = std::move(h_next);
                 nx = std::move(nx_next);
@@ -2169,6 +2270,21 @@ void silicon_engine_set_globals(
             eng->lm_b = wrap_uma_ptr(lm_b_ptr, {lm_w_rows, lm_s_cols}, dt);
         } else {
             eng->lm_w = wrap_uma_ptr(lm_w_ptr, {lm_w_rows, lm_w_cols}, dt);
+        }
+    } else if (eng->cfg.tie_word_embeddings && eng->cfg.vocab_parallel_lm && eng->cfg.tp_world_size > 1) {
+        // Slice tied embedding weights to this rank's [vocab_offset, vocab_offset + vocab_local) for 2x faster readout!
+        int v0 = eng->cfg.vocab_offset;
+        int v1 = v0 + eng->cfg.vocab_local;
+        eng->cfg.lm_quantized = eng->cfg.emb_quantized;
+        eng->cfg.lm_bits = eng->cfg.emb_bits;
+        eng->cfg.lm_gs = eng->cfg.emb_gs;
+        eng->lm_w = mx::contiguous(mx::slice(*eng->emb_w, {v0, 0}, {v1, emb_w_cols}));
+        if (eng->cfg.emb_quantized) {
+            eng->lm_s = mx::contiguous(mx::slice(*eng->emb_s, {v0, 0}, {v1, emb_s_cols}));
+            eng->lm_b = mx::contiguous(mx::slice(*eng->emb_b, {v0, 0}, {v1, emb_s_cols}));
+            mx::eval({*eng->lm_w, *eng->lm_s, *eng->lm_b});
+        } else {
+            mx::eval(*eng->lm_w);
         }
     }
     eng->inv_freq = wrap_uma_ptr(inv_freq_ptr, {half_head_dim}, mx::float32);

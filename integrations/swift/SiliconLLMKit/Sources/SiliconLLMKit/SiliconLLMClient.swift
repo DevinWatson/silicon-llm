@@ -68,6 +68,8 @@ public struct SiliconSizingAdvisory: Codable, Sendable, Equatable {
     public let interconnect: String
     public let strategy: String
     public let rationale: String
+    public let tb5CablesPerPair: Int?
+    public let tb5FabricGbps: Int?
 
     enum CodingKeys: String, CodingKey {
         case tier
@@ -75,6 +77,8 @@ public struct SiliconSizingAdvisory: Codable, Sendable, Equatable {
         case interconnect
         case strategy
         case rationale
+        case tb5CablesPerPair = "tb5_cables_per_pair"
+        case tb5FabricGbps = "tb5_fabric_gbps"
     }
 }
 
@@ -176,14 +180,17 @@ public struct SiliconLLMClient: Sendable {
         modelParamsBillions: Double,
         bits: Int = 3,
         concurrentUsers: Int = 1,
-        contextLength: Int = 8192
+        contextLength: Int = 8192,
+        tb5CablesPerPair: Int = 3
     ) async throws -> SiliconSizingAdvisory {
+        let clampedCables = max(1, min(3, tb5CablesPerPair))
         var comps = URLComponents(url: baseURL.appendingPathComponent("v1/sizing"), resolvingAgainstBaseURL: false)!
         comps.queryItems = [
             URLQueryItem(name: "params_b", value: String(modelParamsBillions)),
             URLQueryItem(name: "bits", value: String(bits)),
             URLQueryItem(name: "users", value: String(concurrentUsers)),
             URLQueryItem(name: "context", value: String(contextLength)),
+            URLQueryItem(name: "tb5_cables", value: String(clampedCables)),
         ]
         let (data, response) = try await session.data(from: comps.url!)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

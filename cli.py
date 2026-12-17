@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
+import subprocess
 import sys
 import mlx.core as mx
 import numpy as np
@@ -18,14 +20,138 @@ except ImportError:
     from silicon_llm.profile_silicon_llm import SiliconTelemetryMonitor
 
 
+_TB5_CABLE_PROFILES = {
+    1: {
+        "gbps": 80,
+        "effective_bw_gb_s": 9.3,
+        "tp_decode_scaling": 1.62,
+        "tp_prefill_scaling": 1.55,
+        "label": "1x 80 Gbps Thunderbolt 5 Direct Hardware RDMA (`jaccl`, 9.3 GB/s)",
+    },
+    2: {
+        "gbps": 160,
+        "effective_bw_gb_s": 18.4,
+        "tp_decode_scaling": 1.74,
+        "tp_prefill_scaling": 1.72,
+        "label": "2x 80 Gbps = 160 Gbps Bonded Thunderbolt 5 Hardware RDMA (`jaccl`, 18.4 GB/s)",
+    },
+    3: {
+        "gbps": 240,
+        "effective_bw_gb_s": 27.8,
+        "tp_decode_scaling": 1.86,
+        "tp_prefill_scaling": 1.88,
+        "label": "3x 80 Gbps = 240 Gbps Lock-Free Adaptive Thunderbolt 5 RDMA (`Silicon3RailRDMA`, 27.8 GB/s)",
+    },
+}
+
+
+def detect_tb5_rdma_links() -> dict:
+    """Auto-detect active macOS Thunderbolt 5 Hardware RDMA (`rdma_en*`) links."""
+    rdma_status = "unknown"
+    try:
+        rdma_status = subprocess.check_output(
+            ["rdma_ctl", "status"],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+    except Exception:
+        pass
+
+    candidates: list[str] = []
+    try:
+        ibv_out = subprocess.check_output(
+            ["ibv_devices"],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+        for line in ibv_out.splitlines():
+            m = re.match(r"^\s*(rdma_en\d+)\b", line)
+            if m:
+                candidates.append(m.group(1))
+    except Exception:
+        pass
+
+    if not candidates:
+        try:
+            hw_out = subprocess.check_output(
+                ["networksetup", "-listallhardwareports"],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            blocks = hw_out.split("\n\n")
+            for blk in blocks:
+                if "Thunderbolt" in blk:
+                    m = re.search(r"Device:\s*(en\d+)", blk)
+                    if m:
+                        candidates.append(f"rdma_{m.group(1)}")
+        except Exception:
+            pass
+
+    active_devices: list[str] = []
+    for dev in candidates:
+        iface = dev.replace("rdma_", "", 1)
+        try:
+            if_out = subprocess.check_output(
+                ["ifconfig", iface],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            )
+            if "status: active" in if_out:
+                active_devices.append(dev)
+        except Exception:
+            continue
+
+    active_count = len(active_devices)
+    return {
+        "rdma_status": rdma_status,
+        "available_rdma_devices": candidates,
+        "active_rdma_devices": active_devices,
+        "active_tb5_cables": active_count,
+        "aggregate_fabric_gbps": active_count * 80,
+    }
+
+
 def recommend_apple_silicon_sizing(
     model_params_b: float,
     concurrent_users: int = 1,
     context_length: int = 4096,
     preset: str = "o1",
     min_tok_per_sec_per_user: float = 25.0,
+    tb5_cables: int | None = None,
 ) -> dict:
-    """Deterministic enterprise Apple Silicon sizing & 3-year TCO advisor calibrated to measured M5 Max telemetry."""
+    """Deterministic enterprise Apple Silicon sizing & 3-year TCO advisor calibrated to measured M5 Max telemetry.
+
+    Models `1x 80 Gbps` vs `2x 160 Gbps` vs `3x 240 Gbps` Thunderbolt 5 RDMA cable bonding, prefill/TP scaling,
+    and automatically detects active multi-cable TB5 RDMA links when `tb5_cables` is omitted.
+    """
+    detected_links = detect_tb5_rdma_links()
+    if tb5_cables is not None:
+        cables = int(tb5_cables)
+        if cables not in _TB5_CABLE_PROFILES:
+            raise ValueError(f"tb5_cables must be 1, 2, or 3 (got {tb5_cables})")
+        cables_source = "explicit"
+    else:
+        detected_count = int(detected_links["active_tb5_cables"])
+        if 1 <= detected_count <= 3:
+            cables = detected_count
+            cables_source = "auto_detected"
+        elif detected_count > 3:
+            cables = 3
+            cables_source = "auto_detected"
+        else:
+            cables = 3
+            cables_source = "default_recommended"
+
+    cable_prof = _TB5_CABLE_PROFILES[cables]
+
     bits = 2.25 if preset == "ultrafast" else 3.25
     weight_gib = (model_params_b * 1e9 * (bits / 8.0)) / (1024 ** 3)
     # Empirical KV bytes/token/B-params (~0.10 MiB/1K tok/B-param Full-KV, reduced 3.95x by 3:1 O(1) GatedDeltaNet)
@@ -37,6 +163,7 @@ def recommend_apple_silicon_sizing(
 
     # Calibrated throughput & energy curves from measured M5 Max (`614 GB/s` DRAM) benchmarks
     base_single_node_agg_tps = min(6000.0, (420.0 / max(0.35, weight_gib)) * (concurrent_users ** 0.62))
+    base_single_node_prefill_tps = min(24000.0, 5600.0 / max(0.25, model_params_b / 7.0))
     per_user_1node = base_single_node_agg_tps / max(1, concurrent_users)
 
     if required_uma_gib <= 26.0 and concurrent_users <= 2 and per_user_1node >= min_tok_per_sec_per_user:
@@ -53,18 +180,45 @@ def recommend_apple_silicon_sizing(
         interconnect = "On-Die Unified Memory (Zero Interconnect)"
     elif required_uma_gib <= 224.0:
         nodes = 2
-        tier = "2-Node Mac Studio Sovereign Cluster (2x M5 Max = 256 GB UMA)"
+        tier = f"2-Node Mac Studio Sovereign Cluster (2x M5 Max = 256 GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps)"
         capex_usd = 8998
         avg_wall_watts = 136.0
-        interconnect = "Thunderbolt 5 Direct Hardware RDMA (`mlx.distributed` `jaccl`, 80 Gbps)"
+        interconnect = cable_prof["label"]
     else:
         nodes = max(4, int(np.ceil(required_uma_gib / 108.0)))
-        tier = f"{nodes}-Node Mac Studio Sovereign Cluster ({nodes}x M5 Max = {nodes * 128} GB UMA)"
+        tier = f"{nodes}-Node Mac Studio Sovereign Cluster ({nodes}x M5 Max = {nodes * 128} GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps/link)"
         capex_usd = nodes * 4499
         avg_wall_watts = nodes * 68.0
-        interconnect = "Thunderbolt 5 Mesh / 100GbE RDMA (`jaccl` Tensor + Data Parallel)"
+        interconnect = f"{cables}x TB5 Mesh ({cable_prof['gbps']} Gbps/pair) / 100GbE RDMA (Tensor + Data Parallel)"
 
-    est_agg_tps = base_single_node_agg_tps * (1.72 if (nodes == 2 and weight_gib > 96.0) else nodes * 0.94 if concurrent_users >= nodes else 1.0)
+    if nodes == 1:
+        tp_decode_scaling = 1.0
+        tp_prefill_scaling = 1.0
+        est_agg_tps = base_single_node_agg_tps
+        est_prefill_tps = base_single_node_prefill_tps
+        active_cables_out = 0
+        fabric_gbps_out = 0
+        effective_bw_out = 614.0
+    elif nodes == 2:
+        tp_decode_scaling = cable_prof["tp_decode_scaling"]
+        tp_prefill_scaling = cable_prof["tp_prefill_scaling"]
+        if weight_gib > 96.0 or concurrent_users < nodes:
+            est_agg_tps = base_single_node_agg_tps * tp_decode_scaling
+        else:
+            est_agg_tps = base_single_node_agg_tps * max(tp_decode_scaling, nodes * 0.94)
+        est_prefill_tps = base_single_node_prefill_tps * tp_prefill_scaling
+        active_cables_out = cables
+        fabric_gbps_out = cable_prof["gbps"]
+        effective_bw_out = cable_prof["effective_bw_gb_s"]
+    else:
+        tp_decode_scaling = round(cable_prof["tp_decode_scaling"] * (nodes / 2.0) * 0.92, 3)
+        tp_prefill_scaling = round(cable_prof["tp_prefill_scaling"] * (nodes / 2.0) * 0.90, 3)
+        est_agg_tps = base_single_node_agg_tps * (nodes * 0.94 if concurrent_users >= nodes else tp_decode_scaling)
+        est_prefill_tps = base_single_node_prefill_tps * tp_prefill_scaling
+        active_cables_out = cables
+        fabric_gbps_out = cable_prof["gbps"]
+        effective_bw_out = cable_prof["effective_bw_gb_s"]
+
     # 3-year 24/7 @ 40% duty cycle electricity ($0.14/kWh) + CapEx amortization
     hours_3yr = 3 * 365 * 24
     duty = 0.40
@@ -79,8 +233,26 @@ def recommend_apple_silicon_sizing(
         "recommended_hardware": tier,
         "recommended_nodes": nodes,
         "interconnect": interconnect,
-        "strategy": f"SiliconLLM-{preset.upper()} ({'Data/Tensor-Parallel TB5 RDMA' if nodes > 1 else 'Single-Node C++20 + Metal 4 NAX'})",
-        "rationale": f"Requires {required_uma_gib:.1f} GiB total UMA ({weight_gib:.1f} GiB weights + {total_kv_gib:.1f} GiB KV across {concurrent_users} users).",
+        "tb5_cables_per_pair": active_cables_out,
+        "tb5_fabric_gbps": fabric_gbps_out,
+        "tb5_effective_bw_gb_s": effective_bw_out,
+        "tb5_cables_source": cables_source,
+        "detected_tb5_rdma_links": detected_links,
+        "tp_decode_scaling_factor": tp_decode_scaling,
+        "tp_prefill_scaling_factor": tp_prefill_scaling,
+        "strategy": (
+            f"SiliconLLM-{preset.upper()} "
+            f"({'C++20 TP+TreeSpec / Data-Parallel ' + str(cables) + 'x TB5 ' + str(cable_prof['gbps']) + ' Gbps RDMA' if nodes > 1 else 'Single-Node C++20 + Metal 4 NAX'})"
+        ),
+        "rationale": (
+            f"Requires {required_uma_gib:.1f} GiB total UMA ({weight_gib:.1f} GiB weights + "
+            f"{total_kv_gib:.1f} GiB KV across {concurrent_users} users)"
+            + (
+                f"; {cables}x TB5 ({cable_prof['gbps']} Gbps) bonded RDMA scales TP decode {tp_decode_scaling:.2f}x and prefill {tp_prefill_scaling:.2f}x."
+                if nodes > 1
+                else "."
+            )
+        ),
         "silicon_llm_preset": f"SiliconLLM-{preset.upper()}",
         "estimated_weights_gib": round(weight_gib, 2),
         "estimated_active_kv_gib": round(total_kv_gib, 2),
@@ -88,6 +260,7 @@ def recommend_apple_silicon_sizing(
         "required_total_uma_gib": round(required_uma_gib, 2),
         "estimated_aggregate_tok_per_sec": round(est_agg_tps, 1),
         "estimated_per_user_tok_per_sec": round(est_agg_tps / max(1, concurrent_users), 1),
+        "estimated_prefill_tok_per_sec": round(est_prefill_tps, 1),
         "capex_usd": capex_usd,
         "power_3yr_usd_at_40pct_duty": round(power_cost_3yr, 2),
         "total_3yr_tco_usd": round(total_tco_3yr, 2),
@@ -182,6 +355,7 @@ def _cmd_sizing(args: argparse.Namespace) -> None:
         context_length=args.context,
         preset=args.preset,
         min_tok_per_sec_per_user=args.min_tps,
+        tb5_cables=args.tb5_cables,
     )
     print(json.dumps(rec, indent=2))
 
@@ -221,6 +395,13 @@ def main(argv: list[str] | None = None) -> None:
     p_sz.add_argument("--context", type=int, default=32768, help="Context window tokens per user")
     p_sz.add_argument("--preset", choices=["ultrafast", "fast", "o1"], default="o1")
     p_sz.add_argument("--min-tps", type=float, default=25.0)
+    p_sz.add_argument(
+        "--tb5-cables",
+        type=int,
+        choices=[1, 2, 3],
+        default=None,
+        help="Thunderbolt 5 RDMA cables per node pair (1=80 Gbps, 2=160 Gbps, 3=240 Gbps; auto-detects active links if omitted)",
+    )
     p_sz.set_defaults(func=_cmd_sizing)
 
     args = parser.parse_args(argv)

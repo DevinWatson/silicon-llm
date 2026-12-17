@@ -1,11 +1,11 @@
 # `SiliconLLM` — Local Open-Weight LLM Runtime & Hybrid Enterprise Reference Stack for Apple Silicon
 
 > **Architecture Split (2026 Release):**
-> - **Zero-Python Inference Runtime (`native/libsilicon_engine.dylib`, `native/libfast_gptq.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
-> - **Python Tooling & Evaluation Layer (top-level `.py` files):** Offline `.safetensors` quantization/conversion, reproducible benchmark harnesses, OpenAI-compatible HTTP (`server.py`), and JSON-RPC 2.0 `stdio` MCP (`mcp_server.py`) servers.
-> - **Native Swift 6 Integration (`integrations/swift/SiliconLLMKit`):** `FoundationModels` + `PrivateCloudCompute` + `AppIntents` hybrid router and PII/PHI redaction kit.
+> - **Zero-Python Inference & RDMA Runtime (`native/libsilicon_engine.dylib`, `native/libsilicon_rdma.dylib`, `native/libfast_gptq.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, lock-free adaptive **3-Rail Thunderbolt 5 (`240 Gbps`) RDMA** transport (`Silicon3RailGroupImpl`), C++20 `TP=2` sharding + Vocab-Parallel Argmax, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
+> - **Python Tooling & Evaluation Layer (top-level `.py` files):** Offline `.safetensors` quantization/conversion, reproducible single-node & 2-node benchmark harnesses, OpenAI-compatible HTTP (`server.py`), and JSON-RPC 2.0 `stdio` MCP (`mcp_server.py`) servers.
+> - **Native Swift 6 Integration (`integrations/swift/SiliconLLMKit`):** `FoundationModels` + `PrivateCloudCompute` + `AppIntents` hybrid router, PII/PHI redaction kit, and executive TCO/sizing tools.
 >
-> **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE, macOS 27.2) & Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA) over `80 Gbps` Thunderbolt 5 Hardware RDMA (`jaccl`). Portable build supports `M1–M5` Macs on macOS 15+.
+> **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE, macOS 27.2) & Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA) over **`3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Hardware RDMA (`Silicon3RailRDMA` / `jaccl`)**. Portable build supports `M1–M5` Macs on macOS 15+.
 
 ---
 
@@ -13,7 +13,7 @@
 
 - **`1,738 tok/s` (`1B`), `1,314 tok/s` (`1.5B`), `349.4 tok/s` (`7.6B` Dense), & `202.1 tok/s` (`30.5B` 128-Expert MoE) on a Single Mac:** Up to **`11.9x` faster** than `BF16` and **`58%` lower `mJ/token`** (`26.90` $\to$ **`11.15 mJ/token`** via live `libIOReport` hardware energy counters), with **3-bit Hadamard-GPTQ beating stock 4-bit perplexity** across dense and MoE models (`48.38` vs `50.56` on `Qwen2.5-1.5B`; `46.75` vs `48.01` on `OLMoE-1B-7B`).
 - **`11,745 tok/s` (`0.5B`), `3,646 tok/s` (`1.5B` @ `B=32x4K`), & `1,427.8 tok/s` (`30.5B` MoE @ `B=64` Fleet):** Continuous multi-user serving with **`74.7%` smaller 32K KV cache** (`3,072 MiB` $\to$ **`777 MiB`** on `Qwen3-30B-A3B` via 3:1 `O(1)` `GatedDeltaNet`).
-- **Dual-Node `80 Gbps` Thunderbolt 5 Hardware RDMA (`jaccl`, `256 GiB` Combined UMA):** `22.4 µs` small-collective RDMA latency (**`6.87x` faster** than TCP `ring` over the same TB5 cable) and `8.82 GB/s` (`70.6 Gbps`) payload bandwidth — accelerating `Llama-3.3-70B` 4-bit single-stream decode by **`+47%` (`13.7` $\to$ `20.2 tok/s`)** and unlocking **`135.3 GiB` `Llama-3.3-70B` Full `BF16` (`6.33 tok/s`)** beyond a single Mac's `128 GiB` physical ceiling.
+- **Dual-Node `3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Lock-Free Adaptive Hardware RDMA (`Silicon3RailRDMA`, `256 GiB` Combined UMA):** **`14.83 µs`** C++ wire `4 KB` `all_sum` latency (**`1.63x` faster** than `1x jaccl`, **`2.50x` faster** than stock `3x jaccl`), **`27.17 µs`** @ `128 KB` (`L=8` 70B TreeSpec), and **`27.71 GB/s` (`221.7 Gbps`, `99.4%` of 3x wire speed)** @ `256 MB` — scaling `Llama-3.3-70B` `4-Bit` to **`23.81 tok/s` (`L=1`, `1.83x`) / `49.69 tok/s` (`L=8`) / `396.2 tok/s` (`B=32`)**, `Llama-3.3-70B` Full `BF16` (`133.4 GiB`) to **`20.43 tok/s` (`L=8`)**, `180B` Dense to **`9.88–12.39 tok/s`** (`955 GB/s` eff. DRAM), and **`Qwen3-235B-A22B` MoE (`123.5 GiB`)** to **`52.96 tok/s` (`L=1`) / `81.70 tok/s` (`L=8`)** beyond a single Mac's `128 GiB` ceiling.
 - **Full Apple Platform & Enterprise Stack:**
   - **Instant `<0.2s` `.safetensors` Checkpoint Reload** (`191 ms` cold load on `7.6B` 3-bit) & portable `M1–M5` C++20/Metal build (`silicon-llm convert | chat | serve | mcp | sizing`).
   - **OpenAI-Compatible HTTP Server (`server.py`) & JSON-RPC 2.0 `stdio` MCP Server (`mcp_server.py`)** streaming live `X-Apple-Silicon-Tok-Per-Sec`, `GPU Watts`, and `mJ/token` headers to Xcode Agentic Coding, Claude Desktop, and enterprise apps.
@@ -49,7 +49,7 @@ flowchart TB
     end
 
     Engine --> SiliconNode
-    SiliconNode <-->|"80 Gbps Thunderbolt 5 Hardware RDMA\n(jaccl over rdma_en9 • 22.4 µs all_sum)"| PeerNode["Peer Mac Studio M5 Max\n(256-512 GiB Combined Sovereign UMA)"]
+    SiliconNode <-->|"3x 80 Gbps (240 Gbps) Thunderbolt 5 RDMA\n(Silicon3RailRDMA • 14.83 µs 4KB / 27.71 GB/s 256MB)"| PeerNode["Peer Mac Studio M5 Max\n(256-512 GiB Combined Sovereign UMA)"]
 ```
 
 ---
@@ -69,7 +69,7 @@ flowchart TB
 
 ## Quickstart (`M1 / M2 / M3 / M4 / M5` Mac, macOS 15+)
 
-### 1. Build Native C++20 / Metal / `libIOReport` Libraries, Install CLI & Reproduce Main Benchmarks
+### 1. Build Native C++20 / Metal / RDMA / `libIOReport` Libraries, Install CLI & Reproduce Main Benchmarks
 ```sh
 git clone https://github.com/DevinWatson/silicon-llm.git
 cd silicon-llm
@@ -82,9 +82,8 @@ python benchmark_all.py
 # Reproduce 7.6B dense, 6.9B 64-expert MoE, and 30.5B 128-expert MoE benchmarks (-> results/scale_moe_report.json)
 python benchmark_scale_moe.py
 
-# Optional: 4-domain enterprise eval & Core ML ANE vs. Metal 4 placement benchmarks
-python enterprise_eval.py
-python coreml_placement_bench.py
+# Reproduce 2-node 3x Thunderbolt 5 (240 Gbps) RDMA roofline & 7B-235B TP=2 benchmarks (-> CLUSTER_SIZING.md)
+python benchmark_3xtb5_hillclimb.py
 ```
 
 ### 2. Convert Any Open-Weight Donor Once $\to$ Reload in `<0.2s` Forever
@@ -107,8 +106,8 @@ silicon-llm serve --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit --port 8080
 # JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for Xcode Agentic Coding & Claude Desktop
 silicon-llm mcp --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit
 
-# Instant Single-Node vs. Thunderbolt 5 RDMA Cluster & 3-Year TCO Advisor
-silicon-llm sizing --params-b 70.6 --users 16 --context 32768 --preset fast
+# Instant Single-Node vs. 1x/2x/3x Thunderbolt 5 RDMA Cluster & 3-Year TCO Advisor (auto-detects active TB5 links)
+silicon-llm sizing --params-b 70.6 --users 16 --context 32768 --preset fast --tb5-cables 3
 ```
 
 ### 4. Build & Test Native Swift 6 `FoundationModels` + `AppIntents` Package
@@ -133,15 +132,17 @@ swift run silicon-hybrid-demo
 | **`OLMoE-1B-7B`** (`6.9B`, `64` Exp) | `8/64` MoE | `337` / `1,546 tok/s` | **`772.9` / `3,380 tok/s`** (`6.10x` BF16) | **`544.4 tok/s`** (**`46.75` < `48.01` PPL**) | **`450.2 tok/s`** (`939.2 tok/s` @ `B=16x4K`) |
 | **`Qwen3-30B-A3B`** (`30.5B`, `128` Exp) | `8/128` MoE | `157.4` $\to$ `192.3` (`766` @ `B=32`) | **`202.1 tok/s`** (`9.05 GiB`, `36.90` vs `78.4` Naive PPL) | **`195.2 tok/s`** (`12.53 GiB`, `23.03` PPL) | **`539.8 tok/s` @ `B=32x4K`** (**`777 MiB` vs `3,072 MiB` 32K KV**) |
 
-### 2. Dual-Node `80 Gbps` Thunderbolt 5 Hardware RDMA (`jaccl` vs. TCP `ring`, `256 GiB` UMA)
+### 2. Dual-Node `3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Lock-Free RDMA (`Silicon3RailRDMA` + C++20 `TP=2`, `256 GiB` UMA)
 
-| Workload / Collective | `1x` M5 Max (`128 GiB`) | `2x` M5 Max TCP (`ring`) | **`2x` M5 Max TB5 RDMA (`jaccl`)** | Architectural Takeaway |
+| Workload / Collective | `1x` M5 Max (`128 GiB`) | `2x` `1x TB5` Baseline | **`2x` `3x TB5` `Silicon3RailRDMA` + C++20 TP (`L=1` / `L=8`)** | Architectural Takeaway |
 |---|---:|---:|---:|---|
-| **`4 KB` `all_sum` Latency** / **`64 MB` Bandwidth** | Local UMA | `154.2 µs` / `4.95 GB/s` | **`22.4 µs` (`6.87x`)** / **`8.82 GB/s` (`70.6 Gbps`)** | Hardware RDMA eliminates kernel TCP socket overhead |
-| **`Qwen2.5-7B` Full `BF16` (`14.2 GiB`, TP)** | `33.4 tok/s` | `38.7 tok/s` | **`53.2 tok/s` (`1.59x` speedup)** | Pools `1.23 TB/s` combined DRAM bandwidth |
-| **`Qwen3-30B-A3B` `4-Bit` (`B=1` vs `B=64` Fleet)** | **`192.3 tok/s` (`B=1`)** / `766` (`B=32`) | `51.9 tok/s` (TP) | **`1,427.8 tok/s` (`B=64` DP, `127.3 mJ/tok`)** | Run sparse MoEs **Data-Parallel (`1.86x` fleet)**, not TP |
-| **`Llama-3.3-70B` `4-Bit` (`37.0 GiB`, TP)** | `13.7 tok/s` | `14.0 tok/s` | **`20.2 tok/s` (`+47%` speedup)** | TCP stalls on `160` syncs/tok; RDMA scales cleanly |
-| **`Llama-3.3-70B` Full `BF16` (`135.3 GiB`, TP)** | `OOM` (`>128 GiB`) | — | **`6.33 tok/s`** (`67.7 GiB`/node, wired Metal) | Unlocks `>128 GiB` sovereign models on desk-quiet Macs |
+| **`4 KB` `all_sum` / `256 MB` Bandwidth** | Local UMA | `24.2 µs` / `9.28 GB/s` (`1x jaccl`) | **`14.83 µs` (`1.63x`)** / **`27.71 GB/s` (`221.7 Gbps`, `2.98x`)** | Lock-free 4-regime RDMA eliminates `JACCL` `ThreadPool` regression (`37–43 µs`) |
+| **`Qwen2.5-7B` `BF16` (`14.2 GiB`) / `4-Bit`** | `30.8` / `117.4 tok/s` | `53.2` / `182.6 tok/s` | **`51.7` / `74.6 tok/s`** (`BF16`) · **`182.0` / `351.1 tok/s`** (`4-Bit`) | `4K` prefill `1.59–1.64x` faster (`6,117–6,457 tok/s`); `3-Bit` `L=1` `200.9 tok/s` |
+| **`Qwen3-30B-A3B` `4-Bit` / `3-Bit` MoE** | `192.3` (`B=1`) / `766` (`B=32`) | `94.5 tok/s` (Py TP) | **`207.0` (`4b L=1`)** / **`272.3` (`3b L=8`)** · **`1,484.3` (`B=64` DP)** | C++20 `TP=2` beats 1N (`2.19x` vs Py TP); DP fleet hits `121.8 mJ/tok` |
+| **`Llama-3.3-70B` `4-Bit` / `3-Bit` / `2-Bit`** | `13.0` / `16.3` / `22.3 tok/s` | `20.2 tok/s` (`4b` Py TP) | **`23.8` / `49.7` (`4b`)** · **`29.2` / `112.0` (`3b`)** · **`38.3` / `73.9` (`2b`)** | `B=32` TP hits **`396–430 tok/s`** (`1.75–1.90x` vs 1N) |
+| **`Llama-3.3-70B` Full `BF16` (`133.4 GiB`)** | `OOM` (`>128 GiB`) | `6.33 tok/s` (Py TP) | **`5.70 tok/s` (`L=1`, `32 W`)** / **`20.43 tok/s` (`L=8`)** | `11.5–16.1 tok/s` @ `2.5–3.5 tok/sw` on desk-quiet Macs |
+| **`180B` Dense (`4-Bit` `96.6` / `3-Bit` `75.7 GiB`)** | `OOM` (`>128 GiB`) | — | **`9.88` / `33.81 tok/s` (`4b`)** · **`12.39` / `25.34 tok/s` (`3b`)** | Sustains **`938–955 GB/s`** combined effective DRAM bandwidth |
+| **`Qwen3-235B-A22B` MoE (`4-Bit` `123.5 GiB`)** | `OOM` (`>128 GiB`) | — | **`52.96` / `81.70 tok/s` (`4b`)** · **`53.58` / `76.19 tok/s` (`3b`)** | Frontier `235B` MoE interactive above `52–81 tok/s` (`84 ms` TTFT) |
 
 ### 3. Apple Silicon Compute Placement (`Core ML ANE` vs. `Core ML GPU` vs. `Metal 4 NAX`)
 
@@ -154,11 +155,11 @@ swift run silicon-hybrid-demo
 
 - **[RESULTS.md](RESULTS.md)** — Full `0.5B–1.5B` dense single-stream, `B = 1..32` batched, 4K long-context, and ablation tables (`results/report.json`).
 - **[SCALE_MOE_RESULTS.md](SCALE_MOE_RESULTS.md)** — `7.6B` dense (`Qwen2.5-7B`), `6.9B` 64-expert MoE (`OLMoE-1B-7B`), and `30.5B` 128-expert frontier MoE (`Qwen3-30B-A3B`) benchmarks (`results/scale_moe_report.json`).
-- **[CLUSTER_SIZING.md](CLUSTER_SIZING.md)** — Single-Node (`128 GiB`) vs. Dual-Node Thunderbolt 5 Hardware RDMA (`jaccl`) vs. TCP (`ring`) sovereign cluster benchmarks up to `135.3 GiB` `70B` `BF16` (`results/cluster_report.json`).
+- **[CLUSTER_SIZING.md](CLUSTER_SIZING.md)** — Single-Node (`128 GiB`) vs. Dual-Node `1x/2x/3x` (`240 Gbps`) Thunderbolt 5 Lock-Free RDMA (`Silicon3RailRDMA`) + C++20 `TP=2` sovereign cluster benchmarks up to `133.4 GiB` `70B` `BF16`, `180B` Dense, and `235B-A22B` MoE (`results/cluster_3xtb5_report.json`, `results/cluster_report.json`).
 - **[ENTERPRISE_BENCHMARKS.md](ENTERPRISE_BENCHMARKS.md)** — Programmatically verified HIPAA JSON, `sqlite3` Financial SQL, Python `exec`, Governance RAG, and Core ML `ANE` vs. Metal 4 `NAX` compute-placement benchmarks (`results/enterprise_report.json`).
 - **[PROFILING.md](PROFILING.md)** — 5-Layer M5 Max hardware observability audit (`libIOReport` joules/DVFS, `.gputrace`, `xctrace`, CPU flamegraphs).
-- **[docs/ENTERPRISE_SIZING_AND_TCO.md](docs/ENTERPRISE_SIZING_AND_TCO.md)** — 3-Tier Apple Enterprise Reference Architecture, SLA Hardware Sizing Matrix, Regulated Industry Playbooks (`HIPAA` / `FINRA` / `FERPA` / `FedRAMP`), and 3-Year `$0.070 / 1M` Token TCO Model.
-- **[HILLCLIMB.md](HILLCLIMB.md)** — Chronological engineering log across 15 hardware-profiled optimization climbs.
+- **[docs/ENTERPRISE_SIZING_AND_TCO.md](docs/ENTERPRISE_SIZING_AND_TCO.md)** — 3-Tier Apple Enterprise Reference Architecture, SLA Hardware Sizing Matrix, Regulated Industry Playbooks (`HIPAA` / `FINRA` / `FERPA` / `FedRAMP`), and 3-Year `\$0.070 / 1M` Token TCO Model.
+- **[HILLCLIMB.md](HILLCLIMB.md)** — Chronological engineering log across 19 hardware-profiled single-node & `3x TB5` cluster optimization climbs.
 
 ---
 
@@ -170,6 +171,11 @@ python -m unittest test_pillars.py -v
 
 # 2. End-to-end enterprise stack tests (.safetensors <0.5s reload, OpenAI HTTP server, MCP stdio server, Swift 6 XCTest)
 python -m unittest test_enterprise_stack.py -v
+
+# 3. 3x TB5 (240 Gbps) RDMA C ABI, TP=2 mathematical equivalence (BF16/3-Bit/MoE/GatedDeltaNet/Vocab-Parallel), & 1x/2x/3x TB5 sizing
+python -m unittest test_3xtb5_tp.py -v
+# Optional live 2-node 3-rail RDMA bit-exact collective parity (port 32700):
+SILICON_RUN_2NODE_RDMA_TESTS=1 python -m unittest test_3xtb5_tp.py -v
 ```
 
 ## License

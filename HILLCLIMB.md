@@ -1,6 +1,6 @@
 # `SiliconLLM` v3 — Apple M5 Max End-to-End Hill-Climbing Engineering Log
 
-- **Hardware Target:** Dual Apple M5 Max (`applegpu_g17s`, 128 GiB Unified Memory, `614 GB/s` DRAM bandwidth, 40-core Metal 4 GPU with hardware `NAX` Neural Accelerators + 18-core ARMv9 CPU; headless peer Mac Studio benchmark & profiling node connected via `80 Gbps` Thunderbolt 5)
+- **Hardware Target:** Dual Apple M5 Max (`applegpu_g17s`, 128 GiB Unified Memory each = `256 GiB` combined UMA, `1,228 GB/s` aggregate DRAM, 40-core Metal 4 GPU with hardware `NAX` Neural Accelerators + 18-core ARMv9 CPU; `node1` + `node2` bonded via **3x `80 Gbps` Thunderbolt 5 RDMA cables = `240 Gbps` fabric**)
 - **Toolchain:** macOS `27.2.1`, `clang++ -O3 -std=c++20 -mcpu=apple-m5`, Apple Accelerate `cblas_sgemm`, Grand Central Dispatch, Metal 4 MSL (`simd_shuffle_xor`, `affine_qmm_t_nax`, `gather_qmm_rhs`), `xcrun xctrace`, and zero-`sudo` `20 ms`-threaded `libIOReport.dylib`
 - **Scientific Integrity Protocol:** All GPTQ Hessians, `(scale, bias)` search, `GatedDeltaNet` gate distillation, and `StateCell128` n-gram priors strictly use `data/books.train`. All perplexity and throughput benchmarks strictly use held-out `data/transfer.test` (*The Time Machine*) with fresh per-run state and 100% target-model speculative verification.
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. Iteration-by-Iteration Hill-Climb Record (`Climbs 1–15`)
+## 2. Iteration-by-Iteration Hill-Climb Record (`Climbs 1–19`)
 
 ### Climb 1 — Multi-Core C++20 Hadamard-Space Block-Cholesky GPTQ (`native/fast_gptq.cpp`)
 - **Bottleneck:** Calibration-free Gaussian clipping (`z_clip`) in rotated Hadamard space left correlated quantization errors across `256`-wide Walsh-Hadamard blocks (`3,692.53` 2-bit PPL, `78.61` 3-bit PPL).
@@ -59,21 +59,50 @@
 ### Climbs 10 & 11 — Large-Dense (`7.6B`) & Sparse MoE (`64`-Expert `7B` + `128`-Expert `30.5B`) Support
 - **Intervention:** Fused Per-Head (`QK_NORM_MODE=1`) and Full-Vector (`QK_NORM_MODE=2`) QK-RMSNorm into `cpp_qkv_rope_split`; built multi-core C++20 `fast_gptq_quantize_experts_pack` with Shared-Rotation exact `bf16` router + Ledoit-Wolf shrinkage (`gate_up` toward $H_{\text{global}}$, `down` toward $\text{diag}(H_{e,\text{routed}})$); and derived the Apple M5 Max SLC-vs-DRAM MoE speculation policy (`Tree-5` for `<= 2.1 GiB` 2-bit 64-expert MoE; `L = 1` for `>= 2.9 GiB` / `128`-expert MoE).
 
-### Climbs 12, 13 & 14 — Headless Thunderbolt 5 Peer Offload + Deep Residual/Router/Counting-Sort/Combine Metal 4 Fusions
+### Climbs 12, 13 & 14 — Headless Thunderbolt 5 `node2` Offload + Deep Residual/Router/Counting-Sort/Combine Metal 4 Fusions
 - **Bottleneck:** Across `48`-layer `128`-expert `Qwen3-30B-A3B` and `16`-layer `64`-expert `OLMoE-1B-7B`, unfused residual adds, MoE router softmax + `argpartition` + `take_along_axis` + top-$k$ renormalization (`8` dispatches/layer), `2 x mx::argsort` + `2 x mx::take` (`6` dispatches + `2` `[B*8, D]` copies/layer at `B >= 8`), post-SDPA `[B, H, L, D] -> [B, L, H*D]` `copy_g_nd` transposes, and final-layer `RMSNorm` generated `~1,150` extra small Metal dispatches per token.
 - **Interventions (`native/silicon_engine.cpp`):**
   1. **`cpp_residual_rmsnorm_fwht_multi`:** Fuses `h + attn_out` + `post_norm` (+ optional `FWHT`) and `h + mlp_out` + next-layer `in_norm` (or final-layer `*final_norm_w` with `WRITE_H=0, DO_FWHT=0`, eliminating `readout_argmax`'s standalone `rms_norm`).
   2. **`cpp_moe_router_topk`:** Single zero-barrier register simdgroup kernel fusing optional router bias + FP32 `simd_max`/`simd_sum` Softmax + iterative `simd_max`/`simd_min` Top-$k$ + optional Top-$k$ renormalization (`8 -> 1` kernel/layer).
   3. **`cpp_moe_counting_sort` + Exact NAX `gather_qmm_rhs` Crossover + `cpp_moe_combine_residual_rmsnorm_fwht`:** Replaces `2 x mx::argsort` + `floor_divide` + post-down `mx::take` with one `256`-thread shared-memory counting sort (`O(N + E)`), dispatches block-grouped `gather_qmm_rhs` NAX when routed density `total_assign / E >= 3` (`566.4 µs` vs `732.7 µs`, `+29.4%`) and zero-copy `lhs_indices = tok_gather` when `< 3`, and gathers directly via `inv_order` inside fused Top-$k$ weighted combine + residual + next-layer `RMSNorm` + `FWHT`.
   4. **`cpp_transpose_bhld_fwht_multi`:** Fuses `[B, H_Q, L, D] -> [B, L, H_Q*D]` SDPA transpose directly into Rademacher sign + `FWHT` for `L > 1` sweeps.
-- **Result on Dedicated Headless Peer Node:**
+- **Result on Dedicated Headless `node2`:**
   - **`Qwen2.5-7B-Instruct` (`7.6B` Dense):** `SiliconLLM-Fast` 3-Bit (`30.40` PPL) surged to **`349.4 tok/s` (`10.46x` over BF16 `33.4 tok/s`, `312.4 tok/s` @ 4K, `198.20 mJ/tok`)**; `UltraFast` 2-Bit (`39.72` PPL) hit **`285.5 tok/s` (`B=1`) / `2,297.0 tok/s` (`B=32`)**; `SiliconLLM-O1` 7B hit **`1,405.3 tok/s` @ `B=32` $\times$ 4K (`+40.5%` over Stock 4-Bit)**.
   - **`OLMoE-1B-7B` (`64` Experts):** `UltraFast` 2-Bit (`2.1 GiB`, `52.72` PPL) jumped `476.8` $\to$ **`772.9 tok/s` (`B=1`, `+62.1%`)** and `2,470.3` $\to$ **`3,380.3 tok/s` (`B=32`)**; `Fast` 3-Bit (**`46.75` PPL beating Stock 4-Bit `48.01`!**) jumped `356.2` $\to$ **`544.4 tok/s` (`73.78 mJ/tok`)** and **`2,952.7 tok/s` (`B=32`)**; `SiliconLLM-O1` MoE hit **`476.7 tok/s` (`B=1`, `408.3 tok/s` @ 4K)** and **`939.2 tok/s` @ `B=16` $\times$ 4K (`+50.4%` over Stock 4-Bit)**.
 
 ### Climb 15 — Frontier `30.5B` `Qwen3-30B-A3B` Full 2-Bit / 3-Bit Per-Expert Hadamard-GPTQ & `36/48` O(1) `GatedDeltaNet` Rearchitecture
-- **Intervention:** Added `O(1)`-RAM layer-by-layer donor dequantization + Ledoit-Wolf Per-Expert Hadamard-GPTQ across all `48 x 128 = 6,144` experts (`18,432` expert matrices) and `36/48` streaming `GatedDeltaNet` gate distillations on `mlx-community/Qwen3-30B-A3B-8bit` (`~168s` full `30.5B` GPTQ conversion on the headless peer node).
+- **Intervention:** Added `O(1)`-RAM layer-by-layer donor dequantization + Ledoit-Wolf Per-Expert Hadamard-GPTQ across all `48 x 128 = 6,144` experts (`18,432` expert matrices) and `36/48` streaming `GatedDeltaNet` gate distillations on `mlx-community/Qwen3-30B-A3B-8bit` (`~168s` full `30.5B` GPTQ conversion on `node2`).
 - **Measured `30.5B` Results (`SCALE_MOE_RESULTS.md`):**
   - **Stock 4-Bit (`16,379 MiB`, `21.60` PPL):** Stock Python `mlx-lm` `157.4 tok/s` $\to$ **C++20 Fused `L=1` = `192.3 tok/s` (`+22.2%`, `341 GB/s` = `55.5%` of physical DRAM roofline, `187.30 mJ/tok`)**, **`766.0 tok/s` (`B=32`)**.
   - **`SiliconLLM-UltraFast 30B-A3B` (`2-Bit` Per-Expert GPTQ, `9,269.3 MiB` = `9.05 GiB`):** Rescued 2-bit PPL from `78.43` (Naive 2-Bit) $\to$ **`36.90` PPL (`2.13x` lower)** and crossed **`202.1 tok/s` (`B=1`, `164.3 tok/s` @ 4K, `133.86 mJ/tok` @ `B=32`)** — running a `30.5B` frontier MoE above `200 tok/s` in `9.05 GiB` (fitting a `16 GB` MacBook Air!).
   - **`SiliconLLM-Fast 30B-A3B` (`3-Bit` Per-Expert GPTQ, `12,833.3 MiB` = `12.53 GiB`):** **`23.03` PPL** (within `1.43` of 4-Bit while `3.46 GiB` smaller) at **`195.2 tok/s` (`B=1`)** and **`735.7 tok/s` (`B=32`)**.
   - **`SiliconLLM-O1 30B-A3B` (`3-Bit` Per-Expert GPTQ + `36/48` O(1) `GatedDeltaNet`, `12,838.8 MiB`):** **`27.57` PPL**, cut `32K` KV cache `3.95x` from `3,072.0` $\to$ **`777.0 MiB`/user (`73.4 GiB` saved @ `B=32`)**, and reached **`539.8 tok/s` @ `B=32` $\times$ 4K (`131K` active tokens — `+26.7%` faster than Stock 4-Bit `425.9 tok/s` in `3,371` vs `12,333 MiB` KV)**.
+
+### Climb 16 — Lock-Free 4-Regime Adaptive C++20 `3x TB5` (`240 Gbps`) RDMA Engine (`native/silicon_rdma.cpp`, `silicon_rdma.py`)
+- **Bottleneck:** Stock Apple `JACCL` scales `256 MB` bandwidth across 3 bonded Thunderbolt 5 cables (`rdma_en9`, `rdma_en3`, `rdma_en4`) to `25.35 GB/s` (`3x_jaccl`) / `27.28 GB/s` (`3x_jaccl_ring`), but **regresses small-message `4 KB` `all_sum` latency from `24.2 µs` (`1x_jaccl`) $\to$ `37.0 µs` (`3x_jaccl`) / `43.0 µs` (`3x_jaccl_ring`)** due to `jaccl::ThreadPool` mutex/condvar `ulock_wake` transitions, `local_staging` triple copies, and 2-hop rings.
+- **Intervention:** Built `Silicon3RailGroupImpl : public mlx::core::distributed::detail::GroupImpl` (`libsilicon_rdma.dylib`) with persistent pre-posted receive rings (respecting Apple `librdma.dylib`'s exact `recv_sge.length == send_sge.length` rule and `2 MiB`/QP posted-recv budget), ARMv8.6-a native `__bf16`/NEON SIMD reductions, optional zero-copy UMA `ibv_reg_mr`, and 4 payload-adaptive regimes: `<=16 KB` 1-rail zero-staging fast path, `16–256 KB` lock-free single-thread 3-rail 1-hop full-duplex striping overlapping SIMD reduction with peer DMA, `256 KB–64 MB` GCD 3-core `PIPELINE=4` x `64 KB`, and `>64 MB` GCD 3-core `PIPELINE=4` x `256 KB`.
+- **Measured Result (`studio1 <-> studio2`, bit-exact BF16/FP32 `all_sum` & `all_gather`, `4 KB .. 256 MB`):**
+  - **`4 KB`:** **`14.83 µs`** C++ wire (`32.5 µs` MLX stream) — **`1.63x` faster** than `1x_jaccl`, **`2.50x` faster** than `3x_jaccl`, **`2.90x` faster** than `3x_jaccl_ring`.
+  - **`16 KB` / `64 KB` / `128 KB` (`L=8` 70B TreeSpec) / `256 KB`:** **`17.67` / `20.96` / `27.17` / `35.38 µs`** C++ wire (`30.1` / `40.0 µs` MLX stream at `16`/`128 KB`).
+  - **`1 MB` / `64 MB` / `256 MB`:** **`65.58 µs` (`15.99 GB/s`, `2.71x`)** / **`26.75–27.43 GB/s`** / **`27.69–27.71 GB/s` (`221.7 Gbps`, `99.4%` of 3x wire speed, `2.98x` vs `1x_jaccl`, `4.51x` vs `1x_ring`)**.
+
+### Climb 17 — Zero-Python C++20 `TP=2` Engine + Block-Diagonal FWHT Commutativity + `64`-Byte Vocab-Parallel Argmax (`tp_sharding.py`, `native/silicon_engine.cpp`)
+- **Bottleneck:** Previous 2-node Tensor Parallelism fell back to Python `mlx_lm` TP, losing C++20 command-buffer fusion, 2/3-bit Hadamard-GPTQ, `3:1 O(1)` `GatedDeltaNet`, and transferring full `[L, 152064]` logits.
+- **Intervention:** Implemented `shard_model_tp()` across Dense BF16/4-bit, 2/3-bit Hadamard-GPTQ (zero-math block-boundary slicing when `B_full == B_local`, automatic `FWHT-256 -> FWHT-128` re-rotation when e.g. `768 -> 384`), `SwitchGLU` / `HadamardMoEMLP` (replicated router + intermediate-sharded experts with `DO_RESIDUAL=0` fused combine so every layer needs only **`2` `all_sum`s**), `GatedDeltaNetAttention`, and **Vocab-Parallel Argmax** (row-sharded `lm_head` + single `8*B*L`-byte `all_gather`: `8 B` at `L=1`, `64 B` at `L=8`, cutting `lm_head` DRAM read `2x`). Wired directly to `SiliconRDMAGroup.handle` (`void*`) in `NativeSiliconEngine`.
+- **Measured Result (`48/48` bit-exact `TP=1 == TP=2`):**
+  - **`Qwen2.5-7B` (`BF16` / `4-Bit` / `3-Bit` Hadamard):** `L=1` scaled to **`51.67` (`1.68x`) / `181.97` (`1.55x`) / `200.90 tok/s` (`1.46x`)**; `4K` prefill accelerated **`1.59–1.64x`** (`6,117–6,457 tok/s`).
+  - **`Qwen3-30B-A3B` (`128`-Expert MoE):** `4-Bit` `TP=2` `L=1` hit **`207.02 tok/s`** (**beating 1-node `192.3 tok/s`** and **`2.19x` faster** than Python TP `94.5 tok/s`, `4K` prefill `7,003 tok/s`); `B=64` Data-Parallel fleet hit **`1,484.3 tok/s` (`121.8 mJ/tok` @ `160.9 W`)**.
+
+### Climb 18 — Synchronized Zero-Communication `L = 8` Distributed Tree Speculation over `3x TB5`
+- **Intervention:** Executed deterministic ARMv9 L1d `SessionTreeDrafter` identically on Rank 0 and Rank 1 (`0` bytes draft sync), verified all `8` tree nodes in one parallel `NAX` + `3x TB5` `all_sum` sweep (`[1, 8, H]` = `56–128 KB` hitting Regime 2 `20.96–27.17 µs` 3-rail striping!), and committed identical global argmax tokens via `64`-byte Vocab-Parallel `all_gather`.
+- **Measured Result (`data/transfer.test`, `48/48` bit-exact `L=1 == L=8`):**
+  - **`Qwen2.5-7B`:** `BF16` **`74.56 tok/s`** (`2.42x` vs 1N, `464 mJ/tok`); `4-Bit` **`351.11 tok/s`** (`295 mJ/tok`, `+33.6%` over `1x jaccl` `268.65 tok/s`); `3-Bit` **`213.53 tok/s`**.
+  - **`Qwen3-30B-A3B` `3-Bit` Hadamard:** **`272.33 tok/s`** (`2.67 tok/sw`, `283 mJ/tok`).
+  - **`Llama-3.3-70B`:** Full `BF16` (`133.4 GiB`) **`20.43 tok/s`** (`5.70 tok/s` `L=1`, `11.5–16.1 tok/s` @ `2.5–3.5 tok/sw`); `4-Bit` (`37.0 GiB`) **`23.81 tok/s` (`L=1`, `1.83x`) / `49.69 tok/s` (`L=8`) / `396.18 tok/s` (`B=32`)**; `3-Bit` (`29.0 GiB`) **`29.23 tok/s` (`L=1`) / `111.97 tok/s` (`L=8`; `59–82 tok/s` @ `2.5–3.5`) / `412.89 tok/s` (`B=32`)**; `2-Bit` (`21.0 GiB`) **`38.33` / `73.89` / `430.08 tok/s` (`B=32`)**.
+
+### Climb 19 — Frontier `180B` Dense & `235B-A22B` MoE (`256 GiB` UMA) + Resolving `newBufferWithBytesNoCopy` Wired-Residency Double-Counting
+- **Bottleneck:** Above `58 GiB`/node (`Qwen3-235B-A22B` `4-Bit` `123.5 GiB` = `61.8 GiB`/rank), wrapping MLX `mx.array` buffers with `newBufferWithBytesNoCopy` double-counted Metal wired residency (`2 x 61.8 = 123.6 GiB > 115.2 GiB` wired limit), throttling GPU power to `8–11 W` (`2.20 tok/s`).
+- **Intervention:** Host-backed `wrap_uma_ptr` via `cpu_pin=True` to restore exact `1x` wired Metal residency across `>58 GiB`/rank checkpoints.
+- **Measured Result:**
+  - **`Qwen3-235B-A22B` MoE (`94L, 128E, Top-8`):** `4-Bit` (`123.5 GiB`, OOM on 1N) jumped **`24.1x`** from `2.20` $\to$ **`52.96 tok/s` (`L=1`, `71.1 W`, `1,598 mJ/tok`)** and **`81.70 tok/s` (`L=8`)**; `3-Bit` Hadamard (`96.4 GiB`) reached **`53.58 tok/s` (`L=1`) / `76.19 tok/s` (`L=8`, `84.3 ms` TTFT)**.
+  - **`180B` Dense (`84L, H=12288`):** `4-Bit` (`96.6 GiB`) hit **`9.88 tok/s` (`L=1`, `955 GB/s` eff. DRAM) / `33.81 tok/s` (`L=8`)**; `3-Bit` (`75.7 GiB`) hit **`12.39 tok/s` (`L=1`, `938 GB/s` eff. DRAM) / `25.34 tok/s` (`L=8`)**.

@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **Executive Summary for IT, Security & Finance Leaders**
-> Every throughput, latency, memory, and energy figure in this guide is grounded in hardware-counter measurements (`libIOReport` GPU/SoC joules + `mlx.distributed` Thunderbolt 5 RDMA collectives) captured on Apple Silicon (`M5 Max`, `128 GiB` `614 GB/s` Unified Memory, single-node and 2-node `256 GiB` Thunderbolt 5 `jaccl` RDMA cluster).
+> Every throughput, latency, memory, and energy figure in this guide is grounded in hardware-counter measurements (`libIOReport` GPU/SoC joules + `Silicon3RailRDMA` `3x 80 Gbps` / `240 Gbps` Thunderbolt 5 RDMA collectives) captured on Apple Silicon (`M5 Max`, `128 GiB` `614 GB/s` Unified Memory, single-node and 2-node `256 GiB` `3x TB5` RDMA cluster).
 
 ---
 
@@ -36,15 +36,25 @@ A central responsibility in enterprise architecture discovery is advising **when
 |---|---|---:|---|---:|---:|---:|
 | **Developer / Clinician Endpoint** | `1x` MacBook Pro `16"` (`M5 Max`, `48 GB` UMA) | `~40 GiB` | `Qwen2.5-7B` `Fast` (`3-bit`, `3.14 GiB`) or `Qwen3-30B-A3B` `Fast` (`3-bit`, `12.53 GiB`) | **`195–349 tok/s`** | `1–4` local agent streams | `\$3,999` |
 | **Departmental Sovereign Node** | `1x` Mac Studio (`M5 Max`, `128 GB` UMA) | `~115 GiB` | `Qwen3-30B-A3B` (`30.5B` MoE, `3/4-bit`) or `Llama-3.3-70B` (`3/4-bit`, `37 GiB`) | **`192–202 tok/s` (`30.5B`)** / `13.8 tok/s` (`70B` 4-bit) | **`32` concurrent users @ `766 tok/s`** (`30.5B`) | `\$4,499` |
-| **2-Node Sovereign Cluster (Data-Parallel Fleet)** | `2x` Mac Studio (`M5 Max`, `256 GB` Combined UMA) + TB5 / 10GbE | `~230 GiB` | `2x` independent `Qwen3-30B-A3B` replicas behind stateless router | **`195–202 tok/s`** | **`64` concurrent users @ `1,427.8 tok/s` (`127.3 mJ/tok` @ `161 W`)** | `\$9,150` |
-| **2-Node Sovereign Cluster (TB5 RDMA Tensor-Parallel)** | `2x` Mac Studio (`M5 Max`, `256 GB` Combined UMA) + **`80 Gbps` TB5 `jaccl` RDMA** | `~230 GiB` | `Llama-3.3-70B` `4-bit` (`37 GiB`) or **Full `BF16` (`135.3 GiB`)** | **`20.2 tok/s` (`70B` 4-bit, `+47%`)** / **`6.33 tok/s` (`70B` BF16)** | `8–16` concurrent users on `70B–120B` models | `\$9,150` |
-| **4-Node Sovereign Pod (TB5 Full-Mesh RDMA)** | `4x` Mac Studio (`M5 Max`, `512 GB` Combined UMA) + `6` TB5 cables (ring-free mesh) | `~460 GiB` | `70B` BF16 (`~12+ tok/s`) or `235B–405B` `3/4-bit` Frontier MoE/Dense | `12–45 tok/s` (projected from `22.4 µs` RDMA roofline) | **`128` concurrent users** (`4x 30.5B` DP) or `16–32` (`235B+` TP) | `\$18,500` |
+| **2-Node Sovereign Cluster (Data-Parallel Fleet)** | `2x` Mac Studio (`M5 Max`, `256 GB` Combined UMA) + TB5 / 10GbE | `~230 GiB` | `2x` independent `Qwen3-30B-A3B` replicas behind stateless router | **`195–202 tok/s`** | **`64` concurrent users @ `1,484.3 tok/s` (`121.8 mJ/tok` @ `161 W`)** | `\$9,150` |
+| **2-Node Sovereign Cluster (`3x TB5` `240 Gbps` RDMA TP)** | `2x` Mac Studio (`M5 Max`, `256 GB` Combined UMA) + **`3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`** | `~230 GiB` | `Llama-3.3-70B` (`4b/3b/BF16`), `180B` Dense, or **`Qwen3-235B-A22B` MoE (`123.5 GiB`)** | **`23.8–112.0 tok/s` (`70B`)** / **`53.0–81.7 tok/s` (`235B`)** | **`32` concurrent users @ `396–430 tok/s`** (`70B`) | `\$9,205` |
+| **4-Node Sovereign Pod (`240 Gbps` / Full-Mesh TB5 RDMA)** | `4x` Mac Studio (`M5 Max`, `512 GB` Combined UMA) + `6–12` TB5 cables (full mesh or dual-pair `240 Gbps` pod) | `~460 GiB` | `70B` BF16 (`~35+ tok/s` `L=8`) or `235B–405B` `3/4-bit` Frontier MoE/Dense | `25–110+ tok/s` (projected from `14.83 µs` / `27.71 GB/s` RDMA roofline) | **`128` concurrent users** (`4x 30.5B` DP) or `32–64` (`235B+` TP) | `\$18,600` |
+
+### Thunderbolt 5 Multi-Cable Bonding Guidance (`1x` vs. `2x` vs. `3x` Cables — `--tb5-cables {1,2,3}`)
+
+Each Apple M5 Max Mac Studio exposes **3 rear Thunderbolt 5 (`80 Gbps`) controllers** (`rdma_en9`, `rdma_en3`, `rdma_en4` on a direct 2-node pair). Adding two extra `$69` Apple Thunderbolt 5 Pro cables (`+$138` total = `<1.5%` of cluster CapEx) triples fabric bandwidth to **`240 Gbps` (`27.71 GB/s` measured payload)** and—with **`Silicon3RailRDMA`**'s lock-free adaptive dispatcher—*reduces* small-message latency instead of regressing it:
+
+| TB5 Cable Topology | Nominal Fabric | Measured `4 KB` / `128 KB` (`L=8`) `all_sum` | Measured `256 MB` Bulk BW | Recommended Workloads & Pod Topology |
+|---|---:|---:|---:|---|
+| **`1x` TB5 (`--tb5-cables 1`)** | `80 Gbps` | `24.2 µs` / `52.7 µs` (`1x jaccl`) | `9.28 GB/s` (`74.2 Gbps`) | Data-Parallel fleets (`2x 30.5B`), light `B=1` `L=1` `70B` TP (`20.2 tok/s`), or 4-node full-mesh ring (`6` cables total) |
+| **`2x` TB5 (`--tb5-cables 2`)** | `160 Gbps` | `24–35 µs` / `52.2 µs` (`2x jaccl`) | `18.4 GB/s` (`147 Gbps`) | Intermediate `4K` prefill & `B=16` TP when 1 rear TB5 port is reserved for external NVMe / 10GbE / display |
+| **`3x` TB5 (`--tb5-cables 3`, Recommended)** | **`240 Gbps`** | **`14.83 µs` / `27.17 µs`** (`Silicon3RailRDMA`) | **`27.71 GB/s` (`221.7 Gbps`, `99.4%` wire)** | **`70B–235B` C++20 `TP=2` + `L=8` TreeSpec (`49.7–112.0 tok/s` on `70B`, `53.0–81.7 tok/s` on `235B-A22B`), `B=32` TP (`396–430 tok/s`), and `4K–32K` prefill (`6,117–7,003 tok/s`)** |
 
 ### Empirical Physics Rules for Customer Sizing
 
-1. **Do NOT Tensor-Parallelize Sparse MoEs (`<= 30.5B`) for Single-Stream Latency:** `Qwen3-30B-A3B` reads only `1.75 GiB` of active expert weights per token (`192.3–202.1 tok/s` = `5.0 ms/token` on one M5 Max). Splitting `B=1` across 2 nodes introduces `96` `all_sum` collectives (`~2.1 ms` even over `22.4 µs` Thunderbolt 5 RDMA), yielding `94.5 tok/s`. Instead, run **Data-Parallel (`1` replica per Mac Studio)** to scale throughput linearly to **`1,427.8 tok/s` across `64` concurrent users**.
-2. **Enable Hardware RDMA (`rdma_ctl` / `jaccl`), Never TCP (`ring`), for `70B+` Tensor Parallelism:** Over Thunderbolt 5, `jaccl` Hardware RDMA delivers **`22.4 µs`** small-message latency (`6.87x` faster than TCP `ring`'s `154.2 µs`) and **`8.82 GB/s` (`70.6 Gbps`)** bulk throughput, boosting `Llama-3.3-70B` 4-bit `B=1` speed by **`+47%` (`13.7 -> 20.2 tok/s`)** while TCP `ring` stalls at `14.0 tok/s`.
-3. **Pin Metal Wired Residency (`mx.set_wired_limit`) Above `64 GiB`/Node:** Without explicit Metal wired residency, a `135.3 GiB` `70B` BF16 model (`67.7 GiB`/node) thrashes macOS pageable `IOGPU` memory at `0.7 tok/s`; enabling `mx.set_wired_limit` restores **`6.33 tok/s` (`9.0x` speedup)**.
+1. **Use C++20 `TP=2` + `Silicon3RailRDMA` for Single-Stream `30.5B–235B` Latency, and Data-Parallel for `B=64+` Fleet Concurrency:** Unlike Python `mlx_lm` TP (which stalls `Qwen3-30B-A3B` at `94.5 tok/s`), our fused C++20 `TP=2` engine (`2` `all_sum`s/layer + `64 B` Vocab-Parallel Argmax) over `3x TB5` reaches **`207.0 tok/s` (`4-bit L=1`)** and **`272.3 tok/s` (`3-bit L=8`)**—beating single-node `192.3 tok/s`. For `64+` concurrent users on `<=30.5B`, **Data-Parallel (`1` replica per Mac Studio)** still maximizes fleet throughput at **`1,484.3 tok/s` (`121.8 mJ/tok`)**.
+2. **Use `3x TB5` `Silicon3RailRDMA`, Never Stock `3x jaccl` or TCP `ring`, for `70B–235B` Tensor Parallelism:** Stock `3x jaccl` regresses `4 KB` latency to `37.0–43.0 µs`, whereas `Silicon3RailRDMA` delivers **`14.83 µs`** @ `4 KB`, **`27.17 µs`** @ `128 KB` (`L=8` 70B TreeSpec), and **`27.71 GB/s`** @ `256 MB` (`2.98x` vs `1x jaccl`, `4.51x` vs `1x ring`), unlocking **`52.96–81.70 tok/s`** on `123.5 GiB` `Qwen3-235B-A22B` and **`396–430 tok/s`** at `B=32` on `Llama-3.3-70B`.
+3. **Pin Metal Wired Residency (`mx.set_wired_limit`) & Avoid `newBufferWithBytesNoCopy` Double-Counting Above `58 GiB`/Node:** Without `mx.set_wired_limit`, `>60 GiB`/rank models thrash pageable `IOGPU` memory (`0.7 tok/s`). In addition, host-backing zero-copy C++ UMA wrappers (`cpu_pin=True`) prevents Metal from double-counting wired residency (`2x 61.8 = 123.6 GiB > 115.2 GiB`), rescuing `Qwen3-235B-A22B 4-Bit` by **`24.1x` (`2.20 -> 52.96 tok/s`)**.
 
 ---
 

@@ -61,17 +61,23 @@ public struct RecommendAppleSiliconHardwareIntent: AppIntent {
     @Parameter(title: "Concurrent Users", default: 16)
     public var concurrentUsers: Int
 
+    @Parameter(title: "Thunderbolt 5 RDMA Cables per Pair (1-3)", default: 3)
+    public var tb5CablesPerPair: Int
+
     public init() {}
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let weightGiB = modelParamsBillions * (Double(quantizationBits) + 0.35) / 8.0
+        let cables = max(1, min(3, tb5CablesPerPair))
+        let fabricGbps = cables * 80
+        let rdmaEngine = cables == 3 ? "Silicon3RailRDMA" : "jaccl"
         let recommendation: String
         if weightGiB <= 22.0 && concurrentUsers <= 4 {
             recommendation = "Single Node: MacBook Pro M5 Max (36–64 GB UMA) — fits \(String(format: "%.1f", weightGiB)) GiB weights on-device."
         } else if weightGiB <= 92.0 && concurrentUsers <= 32 {
             recommendation = "Single Node: Mac Studio M5 Max (128 GB UMA) — zero-cable sovereign node (195–349 tok/s single-user, up to B=32)."
         } else {
-            recommendation = "Cluster: 2–4x Mac Studio M5 Max (256–512 GB UMA) over 80 Gbps Thunderbolt 5 Hardware RDMA (`jaccl`)."
+            recommendation = "Cluster: 2–4x Mac Studio M5 Max (256–512 GB UMA) over \(cables)x 80 Gbps (\(fabricGbps) Gbps bonded) Thunderbolt 5 Hardware RDMA (`\(rdmaEngine)`)."
         }
         return .result(value: recommendation)
     }
