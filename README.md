@@ -1,6 +1,11 @@
-# `SiliconLLM` — Sovereign Open-Weight LLM Architecture & Hybrid Enterprise Reference Stack for Apple Silicon
+# `SiliconLLM` — Local Open-Weight LLM Runtime & Hybrid Enterprise Reference Stack for Apple Silicon
 
-Zero-Python C++20 + Custom Metal 4 + Hardware `NAX` inference engine, `.safetensors` post-training rearchitecture pipeline, 2-node **Thunderbolt 5 Hardware RDMA (`jaccl`)** cluster benchmark suite, and native **Swift 6 (`FoundationModels` + `PrivateCloudCompute` + `AppIntents` + `MCP`)** enterprise integration stack built from first principles for Apple Silicon Unified Memory (`M1–M5`).
+> **Architecture Split (2026 Release):**
+> - **Zero-Python Inference Runtime (`native/libsilicon_engine.dylib`, `native/libfast_gptq.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
+> - **Python Tooling & Evaluation Layer (top-level `.py` files):** Offline `.safetensors` quantization/conversion, reproducible benchmark harnesses, OpenAI-compatible HTTP (`server.py`), and JSON-RPC 2.0 `stdio` MCP (`mcp_server.py`) servers.
+> - **Native Swift 6 Integration (`integrations/swift/SiliconLLMKit`):** `FoundationModels` + `PrivateCloudCompute` + `AppIntents` hybrid router and PII/PHI redaction kit.
+>
+> **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE, macOS 27.2) & Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA) over `80 Gbps` Thunderbolt 5 Hardware RDMA (`jaccl`). Portable build supports `M1–M5` Macs on macOS 15+.
 
 ---
 
@@ -13,7 +18,7 @@ Zero-Python C++20 + Custom Metal 4 + Hardware `NAX` inference engine, `.safetens
   - **Instant `<0.2s` `.safetensors` Checkpoint Reload** (`191 ms` cold load on `7.6B` 3-bit) & portable `M1–M5` C++20/Metal build (`silicon-llm convert | chat | serve | mcp | sizing`).
   - **OpenAI-Compatible HTTP Server (`server.py`) & JSON-RPC 2.0 `stdio` MCP Server (`mcp_server.py`)** streaming live `X-Apple-Silicon-Tok-Per-Sec`, `GPU Watts`, and `mJ/token` headers to Xcode Agentic Coding, Claude Desktop, and enterprise apps.
   - **Native Swift 6 Package (`integrations/swift/SiliconLLMKit`)** uniting **Tier 1 On-Device Apple Foundation Models (`SystemLanguageModel.default`)**, **Tier 2 Sovereign `SiliconLLM`**, and **Tier 3 Apple Private Cloud Compute (`PrivateCloudComputeLanguageModel()`)** with zero-latency HIPAA/FINRA PII/PHI redaction and Siri / Shortcuts **`AppIntents`**.
-  - **3-Year Sovereign TCO of `\$0.070 / 1M` Tokens (`33-Day` Payback vs. Frontier Cloud APIs, `<\$0.009 / 1M` Tokens Electricity).**
+  - **3-Year Local TCO of `$0.070 / 1M` Tokens (`33-Day` Payback vs. Frontier Cloud APIs, `<$0.009 / 1M` Tokens Electricity; break-even crossover vs. tier-matched `$0.21/1M` APIs explicitly mapped below `~12–15%` utilization).**
 
 ---
 
@@ -64,12 +69,22 @@ flowchart TB
 
 ## Quickstart (`M1 / M2 / M3 / M4 / M5` Mac, macOS 15+)
 
-### 1. Build Native C++20 / Metal / `libIOReport` Libraries & Install CLI
+### 1. Build Native C++20 / Metal / `libIOReport` Libraries, Install CLI & Reproduce Main Benchmarks
 ```sh
 git clone https://github.com/DevinWatson/silicon-llm.git
 cd silicon-llm
 sh native/build.sh          # Auto-detects M1..M5 -mcpu & builds native/*.dylib
-pip install -e .            # Installs `silicon-llm` CLI
+pip install -e .            # Installs `silicon-llm` CLI & Python tooling
+
+# Reproduce single-node 0.5B-1.5B headline throughput & energy numbers (-> results/report.json & RESULTS.md)
+python benchmark_all.py
+
+# Reproduce 7.6B dense, 6.9B 64-expert MoE, and 30.5B 128-expert MoE benchmarks (-> results/scale_moe_report.json)
+python benchmark_scale_moe.py
+
+# Optional: 4-domain enterprise eval & Core ML ANE vs. Metal 4 placement benchmarks
+python enterprise_eval.py
+python coreml_placement_bench.py
 ```
 
 ### 2. Convert Any Open-Weight Donor Once $\to$ Reload in `<0.2s` Forever
@@ -142,7 +157,7 @@ swift run silicon-hybrid-demo
 - **[CLUSTER_SIZING.md](CLUSTER_SIZING.md)** — Single-Node (`128 GiB`) vs. Dual-Node Thunderbolt 5 Hardware RDMA (`jaccl`) vs. TCP (`ring`) sovereign cluster benchmarks up to `135.3 GiB` `70B` `BF16` (`results/cluster_report.json`).
 - **[ENTERPRISE_BENCHMARKS.md](ENTERPRISE_BENCHMARKS.md)** — Programmatically verified HIPAA JSON, `sqlite3` Financial SQL, Python `exec`, Governance RAG, and Core ML `ANE` vs. Metal 4 `NAX` compute-placement benchmarks (`results/enterprise_report.json`).
 - **[PROFILING.md](PROFILING.md)** — 5-Layer M5 Max hardware observability audit (`libIOReport` joules/DVFS, `.gputrace`, `xctrace`, CPU flamegraphs).
-- **[docs/ENTERPRISE_SIZING_AND_TCO.md](docs/ENTERPRISE_SIZING_AND_TCO.md)** — 3-Tier Apple Enterprise Reference Architecture, SLA Hardware Sizing Matrix, Regulated Industry Playbooks (`HIPAA` / `FINRA` / `FERPA` / `FedRAMP`), and 3-Year `\$0.070 / 1M` Token TCO Model.
+- **[docs/ENTERPRISE_SIZING_AND_TCO.md](docs/ENTERPRISE_SIZING_AND_TCO.md)** — 3-Tier Apple Enterprise Reference Architecture, SLA Hardware Sizing Matrix, Regulated Industry Playbooks (`HIPAA` / `FINRA` / `FERPA` / `FedRAMP`), and 3-Year `$0.070 / 1M` Token TCO Model.
 - **[HILLCLIMB.md](HILLCLIMB.md)** — Chronological engineering log across 15 hardware-profiled optimization climbs.
 
 ---
