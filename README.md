@@ -7,6 +7,8 @@
 >
 > **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE, macOS 27.2) & Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA) over **`3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Hardware RDMA (`Silicon3RailRDMA` / `jaccl`)**. Portable build supports `M1–M5` Macs on macOS 15+.
 
+![SiliconLLM Apple Enterprise Sovereign AI Briefing Cockpit](docs/assets/sovereign_ai_cockpit.jpg)
+
 ---
 
 ## Executive Highlights (Empirically Verified on Apple M5 Max & Dual-Node TB5 RDMA Cluster)
@@ -110,11 +112,12 @@ silicon-llm mcp --model ./checkpoints/qwen2.5-7b-silicon-fast-3bit
 silicon-llm sizing --params-b 70.6 --users 16 --context 32768 --preset fast --tb5-cables 3
 ```
 
-### 4. Build & Test Native Swift 6 `FoundationModels` + `AppIntents` Package
+### 4. Build, Test & Launch Native Swift 6 `FoundationModels` + `AppIntents` + SwiftUI Briefing Cockpit
 ```sh
 cd integrations/swift/SiliconLLMKit
 swift test
 swift run silicon-hybrid-demo
+swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Briefing Cockpit
 ```
 
 ---

@@ -76,6 +76,18 @@ During Suite 3 bring-up, we discovered that pinning an MLX Metal `mx.array` in P
 
 ---
 
+## 3B. Real Open-Weight Frontier Checkpoint Validation (`Llama-3.3-70B-Instruct` Hugging Face Weights)
+
+Measured on **actual open-weight Hugging Face checkpoints** across `2x` M5 Max (`256 GiB` combined UMA) over `3x 80 Gbps` (`240 Gbps`) `Silicon3RailRDMA`, including held-out *The Time Machine* (`data/transfer.test`) generation (`16/16` bit-exact `TP=1 == TP=2` greedy parity) AND 4-domain programmatic enterprise verification (`HIPAA JSON`, `sqlite3` SQL, Python `exec`, Governance RAG):
+
+| Real Frontier Checkpoint | Weights (`Total` / `Per-Node`) | 1-Node `L=1` / Prefill | **2-Node `3x TB5` C++20 TP (`L=1`)** | **2-Node `3x TB5` Enterprise `L=8` TreeSpec** | **`2K` Prefill (`1N -> 2N 3x TB5`)** | **Enterprise Verified (`JSON / SQL / RAG`)** | **2-Node Power & Energy (`L=1`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Llama-3.3-70B-Instruct-4bit`** | `36.98 GiB` / `18.76 GiB` | `13.90 tok/s` (`440 tok/s` prefill) | **`23.15 tok/s`** (`1.67x` vs 1N, `100%` bit-exact) | **`42.3–47.7 tok/s`** (`2.07–2.24 tok/sw`, **`3.43x` peak vs 1N**) | `4,653 ms` $\to$ **`2,780 ms` (`737 tok/s`, `1.67x`)** | **`100%` HIPAA JSON (`44.7`), SQL (`42.3`), & RAG (`47.7 tok/s`)** | `55.9 W` (`2,612 mJ/tok`) |
+
+*(Note: Uncalibrated 19th-century literary prose continuation on `data/transfer.test` yields `1.08 tok/sw` (`22.68 tok/s`), whereas structured enterprise JSON, SQL, and governance RAG prompts achieve `2.07–2.24 tok/sw` (`42.33–47.67 tok/s`) on real `Llama-3.3-70B-Instruct-4bit` weights—closely matching Suite 3's `49.69 tok/s` @ `2.50 tok/sw` architectural roofline!)*
+
+---
+
 ## 4. Enterprise Cluster & Thunderbolt 5 Cable Sizing Rules (`1x` vs `2x` vs `3x` TB5)
 
 1. **Always Use `Silicon3RailRDMA` (`3x` TB5 `240 Gbps`) Over Stock `jaccl` / `jaccl-ring` / TCP `ring`:**

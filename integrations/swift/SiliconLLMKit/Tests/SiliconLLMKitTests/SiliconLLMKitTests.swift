@@ -196,4 +196,25 @@ final class SiliconLLMKitTests: XCTestCase {
         XCTAssertTrue(res1x.value?.contains("1x 80 Gbps (80 Gbps bonded)") == true)
         XCTAssertTrue(res1x.value?.contains("jaccl") == true)
     }
+
+    func testEnterpriseTCOCalculator3xTB5SavingsAndPayback() {
+        let calc = EnterpriseTCOCalculator()
+        let proj = calc.evaluate(
+            EnterpriseTCOInputs(
+                dailyMillionsOfTokens: 150.0,
+                modelParamsBillions: 30.5,
+                quantizationBits: 4,
+                concurrentUsers: 64,
+                contextLength: 32768,
+                tb5CablesPerPair: 3,
+                useO1DeltaNet: true
+            )
+        )
+        XCTAssertEqual(proj.nodeCount, 2)
+        XCTAssertEqual(proj.tb5FabricGbps, 240)
+        XCTAssertEqual(proj.tb5PeakBandwidthGBps, 27.71, accuracy: 0.01)
+        XCTAssertLessThan(proj.applePerMillionTokensUSD, 0.12)
+        XCTAssertGreaterThan(proj.threeYearSavingsVsCloudUSD, 300_000.0)
+        XCTAssertLessThan(proj.paybackDaysVsCloudAPI, 60)
+    }
 }

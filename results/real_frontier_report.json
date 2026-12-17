@@ -1,0 +1,155 @@
+{
+  "timestamp": "2026-12-17T06:16:55Z",
+  "fabric": "3x 80 Gbps Thunderbolt 5 Lock-Free Silicon3RailRDMA (240 Gbps)",
+  "models": [
+    {
+      "model": "Llama-3.3-70B-Instruct-4bit",
+      "disk_gib": 36.98,
+      "single_node": {
+        "rank": 0,
+        "mode": "single",
+        "model": "Llama-3.3-70B-Instruct-4bit",
+        "full_or_pre_mib": 37849.8,
+        "per_node_mib": 37849.8,
+        "cpu_pin_1x_residency": false,
+        "load_and_shard_sec": 2.3,
+        "l1_decode_tps": 13.9,
+        "l8_treespec_tps": 13.9,
+        "l8_tokens_per_sweep": 1.08,
+        "l1_vs_l8_prefix_match_tokens": 96,
+        "prefill_2k_ms": 4653.2,
+        "prefill_2k_tps": 440.1,
+        "node_l1_gpu_watts": 28.08,
+        "node_l1_gpu_mj_per_tok": 2178.61,
+        "node_l8_gpu_watts": 52.06,
+        "node_l8_gpu_mj_per_tok": 4046.65,
+        "enterprise_passed": "3/4",
+        "enterprise_mean_pct": 75.0,
+        "enterprise_mean_tps": 26.39,
+        "enterprise_tasks": [
+          {
+            "id": "healthcare_hipaa_json",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 27.64,
+            "tokens_per_sweep": 2.17
+          },
+          {
+            "id": "finance_sql_warehouse",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 26.3,
+            "tokens_per_sweep": 2.07
+          },
+          {
+            "id": "engineering_python_algo",
+            "passed": false,
+            "score": 0.0,
+            "decode_tps": 16.91,
+            "tokens_per_sweep": 1.32
+          },
+          {
+            "id": "regulated_policy_rag",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 34.69,
+            "tokens_per_sweep": 2.69
+          }
+        ],
+        "sample_l1_token_head": [
+          61528,
+          11928,
+          279,
+          17484,
+          814,
+          15972,
+          499,
+          520,
+          2978,
+          374,
+          18538,
+          389,
+          264,
+          98431,
+          304,
+          420
+        ]
+      },
+      "tp2_3xtb5": {
+        "rank": 0,
+        "mode": "tp2",
+        "model": "Llama-3.3-70B-Instruct-4bit",
+        "full_or_pre_mib": 37849.8,
+        "per_node_mib": 19208.0,
+        "cpu_pin_1x_residency": false,
+        "load_and_shard_sec": 2.17,
+        "l1_decode_tps": 23.15,
+        "l8_treespec_tps": 22.68,
+        "l8_tokens_per_sweep": 1.08,
+        "l1_vs_l8_prefix_match_tokens": 39,
+        "prefill_2k_ms": 2779.5,
+        "prefill_2k_tps": 736.8,
+        "node_l1_gpu_watts": 28.25,
+        "node_l1_gpu_mj_per_tok": 1315.94,
+        "node_l8_gpu_watts": 48.37,
+        "node_l8_gpu_mj_per_tok": 2305.22,
+        "enterprise_passed": "3/4",
+        "enterprise_mean_pct": 75.0,
+        "enterprise_mean_tps": 40.54,
+        "enterprise_tasks": [
+          {
+            "id": "healthcare_hipaa_json",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 44.69,
+            "tokens_per_sweep": 2.17
+          },
+          {
+            "id": "finance_sql_warehouse",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 42.33,
+            "tokens_per_sweep": 2.07
+          },
+          {
+            "id": "engineering_python_algo",
+            "passed": false,
+            "score": 0.0,
+            "decode_tps": 27.45,
+            "tokens_per_sweep": 1.32
+          },
+          {
+            "id": "regulated_policy_rag",
+            "passed": true,
+            "score": 1.0,
+            "decode_tps": 47.67,
+            "tokens_per_sweep": 2.24
+          }
+        ],
+        "sample_l1_token_head": [
+          61528,
+          11928,
+          279,
+          17484,
+          814,
+          15972,
+          499,
+          520,
+          2978,
+          374,
+          18538,
+          389,
+          264,
+          98431,
+          304,
+          420
+        ],
+        "cluster_l1_gpu_watts": 55.92,
+        "cluster_l1_gpu_mj_per_tok": 2612.1,
+        "cluster_l8_gpu_watts": 93.58,
+        "cluster_l8_gpu_mj_per_tok": 4457.9,
+        "tp1_vs_tp2_head16_exact": true
+      }
+    }
+  ]
+}

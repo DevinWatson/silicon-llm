@@ -14,6 +14,10 @@ let package = Package(
         .executable(
             name: "silicon-hybrid-demo",
             targets: ["SiliconHybridDemo"]
+        ),
+        .executable(
+            name: "silicon-cockpit",
+            targets: ["SiliconBriefingCockpit"]
         )
     ],
     targets: [
@@ -22,6 +26,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "SiliconHybridDemo",
+            dependencies: ["SiliconLLMKit"]
+        ),
+        .executableTarget(
+            name: "SiliconBriefingCockpit",
             dependencies: ["SiliconLLMKit"]
         ),
         .testTarget(
