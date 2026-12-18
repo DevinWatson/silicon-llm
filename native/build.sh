@@ -69,5 +69,10 @@ clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -framework Foundation -framework CoreML \
   ane_bridge.mm -o libane_eagle.dylib
 
-echo "Built all 6 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
-ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libmetal4_v4.dylib \
+  -framework Foundation -framework Metal \
+  metal4_v4_runtime.mm -o libmetal4_v4.dylib
+
+echo "Built all 7 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib

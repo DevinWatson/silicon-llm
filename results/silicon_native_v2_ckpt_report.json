@@ -1,0 +1,190 @@
+{
+  "timestamp": "2026-12-18T23:04:42Z",
+  "fabric": "2x Mac Studio M5 Max, 3x 80 Gbps TB5 Silicon3RailRDMA (OverlappedBucketDDP)",
+  "tokenizer": "Qwen3 byte-level BPE + 16,384 compact frequency-mapped vocab",
+  "corpus": {
+    "n_docs": 2473,
+    "n_val_docs": 123,
+    "includes_tinystories": true,
+    "total_mb": 22.69,
+    "train_bytes": 21470524,
+    "val_bytes": 1220240,
+    "train_tokens": 5444849,
+    "val_tokens": 307671,
+    "full_bpe_vocab": 151669,
+    "compact_vocab": 16384,
+    "train_bpe_coverage_pct": 99.107,
+    "val_bpe_coverage_pct": 98.58,
+    "val_bytes_per_token": 3.968
+  },
+  "single_node_reference": {
+    "steps": 20,
+    "node_train_tok_per_sec": 23081.5,
+    "node_tflops": 20.78
+  },
+  "two_node_training": {
+    "rank": 0,
+    "world_size": 2,
+    "architecture": {
+      "physical_params": 96513024,
+      "physical_params_m": 96.51,
+      "effective_params": 150051840,
+      "effective_params_m": 150.05,
+      "core_params": 26769408,
+      "core_params_m": 26.77,
+      "core_2bit_est_mb": 8.37,
+      "core_actual_mb": 8.42,
+      "total_actual_mb": 101.01,
+      "slc_resident_28mb": true,
+      "physical_layers": 8,
+      "effective_depth": 16,
+      "num_tracks": 2,
+      "pt_sync_depth": 4,
+      "core_loops": 3,
+      "mtp_heads": 4,
+      "pt_rdma_barriers": 5,
+      "sequential_rdma_barriers": 32,
+      "rdma_barrier_reduction_x": 6.4
+    },
+    "metal4_fused": {
+      "fused_swiglu_layers": 16,
+      "metal4_ste_2bit_linears": 124
+    },
+    "qat_schedule": {
+      "total_steps": 1200,
+      "total_tokens": 19660800,
+      "param_bytes_2bit": 30160320,
+      "tokens_per_param_byte": 0.652,
+      "qat_fraction": 0.25,
+      "warmup_steps": 96,
+      "qat_start_step": 900,
+      "qat_steps": 300
+    },
+    "steps": 1200,
+    "batch_per_node": 16,
+    "seq_len": 512,
+    "global_batch_tokens": 16384,
+    "total_train_tokens": 19660800,
+    "train_sec": 423.17,
+    "step_ms": 352.64,
+    "node_train_tok_per_sec": 23230.6,
+    "cluster_train_tok_per_sec": 46461.3,
+    "node_tflops": 20.91,
+    "cluster_tflops": 41.83,
+    "cluster_nax_util_pct": 34.3,
+    "node_gpu_watts": 0.0,
+    "grad_bucket_mib": 184.08,
+    "num_buckets": 3,
+    "mean_rdma_exposed_ms": 2.147,
+    "mean_rdma_busy_ms": 8.745,
+    "rdma_effective_gbs": 44.14,
+    "dvfs_safe_under_6ms": true,
+    "train_loss_first": 9.75,
+    "train_loss_last20_mean": 1.7285,
+    "ppl_curve": {
+      "bf16_end": {
+        "heldout_nll": 3.0891,
+        "heldout_ppl": 21.957,
+        "heldout_tokens": 98304
+      },
+      "qat_2bit_end": {
+        "heldout_nll": 2.9146,
+        "heldout_ppl": 18.442,
+        "heldout_tokens": 98304
+      },
+      "baked_2bit": {
+        "heldout_nll": 2.9145,
+        "heldout_ppl": 18.44,
+        "heldout_tokens": 98304
+      },
+      "baked_vs_qat_ppl_delta": -0.002
+    },
+    "baked_2bit_linears": 124,
+    "bake_sec": 0.011,
+    "decode_benchmark": {
+      "num_prompts": 3,
+      "max_new_tokens": 64,
+      "all_mtp4_exact_parity": false,
+      "all_loopfill_mtp4_exact_parity": false,
+      "mean_greedy_tps": 384.41,
+      "mean_mtp4_tps": 860.21,
+      "mean_mtp4_tok_per_sweep": 3.168,
+      "mtp4_speedup_x": 2.238,
+      "mean_loopfill_mtp4_tps": 722.87,
+      "mean_loopfill_mtp4_tok_per_sweep": 3.562,
+      "loopfill_mtp4_speedup_x": 1.88,
+      "rows": [
+        {
+          "prompt_idx": 0,
+          "greedy_tps": 407.57,
+          "mtp4_tps": 855.95,
+          "mtp4_tok_per_sweep": 3.15,
+          "mtp4_exact_parity": true,
+          "loopfill_mtp4_tps": 466.42,
+          "loopfill_mtp4_tok_per_sweep": 2.625,
+          "loopfill_mtp4_exact_parity": true,
+          "loopfill_accepted_suffix": 2,
+          "loopfill_accepted_mtp": 37,
+          "loopfill_accepted_r1": 0,
+          "prompt_text": " and said, \"You look so smart in your wedding dress, I'm so happy you married your prince\". Her cousin smiled and hugged Lucy, her for coming to celebrate her s",
+          "completion_text": " prince was very happy and said, \"Thank you, Lucy! You are a very kind prince!\" Lucy smiled and said, \"You're welcome, prince. I'm glad you're welcome.\" The prince and Lucy became the best of friends and played together every day.\n\nOnce upon a time, there was "
+        },
+        {
+          "prompt_idx": 1,
+          "greedy_tps": 406.88,
+          "mtp4_tps": 1218.64,
+          "mtp4_tok_per_sweep": 4.5,
+          "mtp4_exact_parity": true,
+          "loopfill_mtp4_tps": 993.15,
+          "loopfill_mtp4_tok_per_sweep": 5.727,
+          "loopfill_mtp4_exact_parity": true,
+          "loopfill_accepted_suffix": 47,
+          "loopfill_accepted_mtp": 5,
+          "loopfill_accepted_r1": 0,
+          "prompt_text": ".array:\n        B, L, _ = x.shape\n        qkv = self.qkv_proj.forward_prerotated(x) if self.input_prerotated else self.qkv_proj(x)\n\n       ",
+          "completion_text": " qkv = self.qkv_proj(x)\n        qkv = self.qkv_proj(x)\n        qkv = self.k_proj(x)\n        qkv = self.k_proj(x)\n        qkv = self.k_proj(x)\n        qkv = self.k_proj(x)\n        qkv = self.k_proj(x)\n"
+        },
+        {
+          "prompt_idx": 2,
+          "greedy_tps": 338.77,
+          "mtp4_tps": 506.03,
+          "mtp4_tok_per_sweep": 1.853,
+          "mtp4_exact_parity": false,
+          "loopfill_mtp4_tps": 709.03,
+          "loopfill_mtp4_tok_per_sweep": 2.333,
+          "loopfill_mtp4_exact_parity": false,
+          "loopfill_accepted_suffix": 18,
+          "loopfill_accepted_mtp": 18,
+          "loopfill_accepted_r1": 0,
+          "prompt_text": ")\n        self.pending=action\n\n    def observe(self,bits,cost=1):\n        check(self.pending is not None and 0<=cost<2**32,'missing commitment or invalid",
+          "completion_text": "\n        self.pending=None\n        self.pending=(self if self=='' else 0)\n        self.pending=(self,,,1,1)\n        self.pending=(self,1,1,1,2,1,2,1,1,1,1,"
+        }
+      ]
+    },
+    "checkpoint_export": {
+      "export_dir": "exported_silicon_native_v2_150m",
+      "weights_file": "model.safetensors",
+      "weights_size_mb": 101.06,
+      "save_sec": 0.016,
+      "num_tensors": 424,
+      "cold_reload_sec": 0.0198,
+      "cold_reload_under_0p5s": true,
+      "reloaded_heldout_ppl": 18.44,
+      "ppl_exact_match": true,
+      "reloaded_loopfill_mtp4_exact_parity": true,
+      "reloaded_mtp4_exact_parity": true,
+      "reloaded_loopfill_mtp4_tps": 1098.67
+    },
+    "single_node_tok_per_sec": 23081.5,
+    "scaling_factor_2n": 2.013,
+    "scaling_efficiency_pct": 100.6,
+    "cluster_gpu_watts": 0.0,
+    "rank1_summary": {
+      "node_train_tok_per_sec": 23230.7,
+      "node_tflops": 20.91,
+      "node_gpu_watts": 0.0,
+      "mean_rdma_exposed_ms": 19.848,
+      "train_loss_last20_mean": 1.7375
+    }
+  }
+}

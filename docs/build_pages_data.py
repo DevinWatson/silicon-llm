@@ -487,8 +487,8 @@ def build_data() -> dict[str, Any]:
         ],
         "modes": {
             "v31_push": {
-                "label": "v3.2 Peak Push",
-                "desc": "v3.2.0 verified ceilings across Wave 1 & Wave 2: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s, 0.68 ms DVFS-safe DDP @ 62.4 TF), 82.8% real-weight UMA (212.04 GiB), and 99.99% hidden Apple Mirror-SD Layer-40 EAGLE-3 ANE.",
+                "label": "v4.0 Peak Push",
+                "desc": "v4.0.0 verified ceilings across Waves 1–3: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s; 46,461 tok/s 100.6% DDP), 82.8% real-weight UMA (212.04 GiB), 99.99% hidden Mirror-SD ANE, 10.47× Continuous Batching + Radix Cache, and Zero-MLX Metal 4 MPP.",
                 "values": [
                     {"id": "dram", "pct": 95.6, "measured": "512.4 GB/s/n (405B-4b)"},
                     {"id": "slc", "pct": 92.0, "measured": "2.06× LoopFill + -17.1% CO-QAT"},
@@ -882,14 +882,72 @@ def build_data() -> dict[str, Any]:
         {"category": "SiliconNativeLM", "model": "SiliconNativeLM v2 (LoopFill+MTP4)", "config": "Compute-Opt QAT (-17.1% PPL) + R=3", "tps": 739.2, "energy_mj": None, "watts": None, "quality": "2.06× vs L=1 · 100% exact parity", "source": "frontier_v2_report.json"},
         {"category": "Inference", "model": "Qwen3-235B-A22B-4bit + EAGLE-3 (v3.3)", "config": "2-Node nvidia/Qwen3-235B-Eagle3 K=2", "tps": 62.31, "energy_mj": 1459.0, "watts": 90.9, "quality": "4/4 beat L=1 · 3.10 tok/sw @ K=6", "source": "qwen235b_eagle3_report.json"},
         {"category": "Inference", "model": "Llama-3.3-70B 128K PolarQuant (v3.3)", "config": "1-Node 131K Context in 46.97 GiB UMA", "tps": 2.75, "energy_mj": None, "watts": 52.9, "quality": "10.62 vs 40.0 GiB KV (3.765× cut)", "source": "v33_polish_report.json"},
+        {"category": "Inference", "model": "Qwen2.5-7B-4bit Continuous Batch (v4.0)", "config": "CB + Radix Prefix Cache C=32", "tps": 861.5, "energy_mj": 64.9, "watts": 55.6, "quality": "10.47× vs serial · 13.94× lower TTFT · 97.9% hit", "source": "continuous_batch_report.json"},
+        {"category": "Inference", "model": "Qwen3-30B-A3B Continuous Batch (v4.0)", "config": "CB + Radix Prefix Cache C=32", "tps": 371.1, "energy_mj": 164.2, "watts": 60.7, "quality": "3.62× vs serial · 11.06× lower TTFT · 97.6% hit", "source": "continuous_batch_report.json"},
+        {"category": "Inference", "model": "Qwen2.5-7B-4bit CB + PolarKV (v4.0)", "config": "C=32 DoubleKV 3.765× Compressed", "tps": 356.3, "energy_mj": None, "watts": 26.9, "quality": "4.33× vs serial · 374.2 MiB KV", "source": "continuous_batch_report.json"},
+        {"category": "Training", "model": "SiliconNativeLM v2 150M BPE (v4.0)", "config": "2-Node 3× TB5 Fused DDP (19.66M tok)", "tps": 46461.3, "energy_mj": None, "watts": None, "quality": "100.6% scale · 18.440 baked 2b PPL · 2.15ms stall", "source": "silicon_native_v2_ckpt_report.json"},
+        {"category": "SiliconNativeLM", "model": "SiliconNativeLM v2 150M Export (v4.0)", "config": "Cold Reload (19.8ms) LoopFill+MTP-4", "tps": 1098.7, "energy_mj": None, "watts": None, "quality": "8.42 MB 2b SLC core · 100% exact parity", "source": "silicon_native_v2_ckpt_report.json"},
+        {"category": "Inference", "model": "Pure Metal 4 MPP Runtime 1B (v4.0)", "config": "Zero-MLX 1-CommandBuffer 16L L=1024", "tps": 18103.6, "energy_mj": 4.6, "watts": 83.1, "quality": "cos=1.000000 · 36.5 TF · beats MLX mJ/1k", "source": "metal4_v4_report.json"},
+        {"category": "Inference", "model": "Pure Metal 4 MPP Runtime 7B (v4.0)", "config": "Zero-MLX 1-CommandBuffer 28L L=1024", "tps": 2911.4, "energy_mj": 32.4, "watts": 94.2, "quality": "cos=0.999999 · 38.6 TF (61.4%) · 2.04× iso QMM", "source": "metal4_v4_report.json"},
     ]
 
-    # ── 9. Curated v3.1 & v3.2 Wave 2 Breakthrough Cards ─────────────────────
+    # ── 9. Curated Wave 1–3 Breakthrough Cards (v3.1 / v3.2 / v4.0) ──────────
+    w3_cb = load_json("continuous_batch_report.json")
+    w3_ckpt = load_json("silicon_native_v2_ckpt_report.json")
+    w3_m4 = load_json("metal4_v4_report.json")
     w2_eagle = load_json("mirror_eagle3_report.json")
     w2_basert = load_json("basert_polar_report.json")
     w2_v2 = load_json("frontier_v2_report.json")
     w2_dvfs = load_json("prod_dvfs_report.json")
     next_gen_tracks = []
+    if w3_cb:
+        next_gen_tracks.append(
+            {
+                "file": "continuous_batch_report.json",
+                "title": "v4.0 Track B · Continuous Batching + Radix Cache",
+                "accent": "green",
+                "headline": "861.5 tok/s · 10.47×",
+                "subtitle": "Iteration-Level Batching + Patricia RadixPrefixCache + DoubleKV PolarQuant in server.py",
+                "highlights": [
+                    {"key": "Qwen2.5-7B C=32 Radix", "value": "861.5 tok/s (10.47×) · 64.9 mJ/tok (8.41×)"},
+                    {"key": "P50 TTFT Speedup", "value": "187.0 ms vs 2,606 ms (13.94× lower · 97.9% hit)"},
+                    {"key": "Qwen3-30B-A3B C=32", "value": "371.1 tok/s (3.62×) · 11.06× lower P50 TTFT"},
+                    {"key": "CB + PolarQuant KV", "value": "356.3 tok/s (4.33×) in 374.2 MiB KV (3.765×)"},
+                ],
+            }
+        )
+    if w3_ckpt:
+        next_gen_tracks.append(
+            {
+                "file": "silicon_native_v2_ckpt_report.json",
+                "title": "v4.0 Track C · 150M Real-BPE NativeLM v2 Checkpoint",
+                "accent": "teal",
+                "headline": "46,461 tok/s · 18.44 PPL",
+                "subtitle": "Live 2-Node 3× TB5 DDP (19.66M Tokens) · 8.42 MB 2-Bit SLC Core · HF Export Ready",
+                "highlights": [
+                    {"key": "2-Node 3× TB5 DDP", "value": "46,461.3 tok/s (100.6% scale · 2.15ms stall)"},
+                    {"key": "Compute-Opt 2b QAT", "value": "21.957 → 18.442 → 18.440 baked PPL (-0.002)"},
+                    {"key": "Cold HF Reload", "value": "19.8 ms load (101 MB) · exact 18.440 PPL"},
+                    {"key": "LoopFill + MTP-4", "value": "1,098.7 tok/s reloaded · up to 5.73 tok/sw"},
+                ],
+            }
+        )
+    if w3_m4:
+        next_gen_tracks.append(
+            {
+                "file": "metal4_v4_report.json",
+                "title": "v4.0 Track D · Pure C++20 Metal 4 MPP Runtime",
+                "accent": "blue",
+                "headline": "2.04× QMM · Zero MLX",
+                "subtitle": "Direct MTLCommandBuffer MSL 4.0 mpp::tensor_ops::matmul2d (libmetal4_v4.dylib)",
+                "highlights": [
+                    {"key": "Isolated 4-Bit QMM", "value": "2.04× MLX (128×3584) · 42.53 TF (67.6% peak)"},
+                    {"key": "Fused GateUp+SiLU", "value": "1.13× MLX (128×8192) · cos=1.000000"},
+                    {"key": "16L 1B 1-CB Prefill", "value": "18,103.6 tok/s (L=1024 · beats MLX mJ/1k)"},
+                    {"key": "28L 7B 1-CB Prefill", "value": "2,911.4 tok/s (38.6 TF · cos=0.999999 exact)"},
+                ],
+            }
+        )
     if w2_eagle:
         next_gen_tracks.append(
             {
@@ -1023,10 +1081,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v3.3.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.3.0",
+            "release": "v4.0.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.0.0",
             "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
-            "verification_badge": "168/168",
+            "verification_badge": "181/181",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

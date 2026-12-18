@@ -29,11 +29,13 @@ import numpy as np
 try:
     from checkpoint import load_silicon_checkpoint
     from cli import recommend_apple_silicon_sizing
+    from continuous_batcher import ContinuousBatchScheduler
     from cpp_engine import NativeSiliconEngine
     from profile_silicon_llm import SiliconTelemetryMonitor
 except ImportError:
     from silicon_llm.checkpoint import load_silicon_checkpoint
     from silicon_llm.cli import recommend_apple_silicon_sizing
+    from silicon_llm.continuous_batcher import ContinuousBatchScheduler
     from silicon_llm.cpp_engine import NativeSiliconEngine
     from silicon_llm.profile_silicon_llm import SiliconTelemetryMonitor
 
@@ -247,6 +249,9 @@ class SiliconInferenceRuntime:
         dvfs_keepalive: bool = True,
         dvfs_interval_ms: float = 4.0,
         dvfs_idle_timeout_s: float = 30.0,
+        continuous_batching: bool = False,
+        max_batch_size: int = 32,
+        prefix_cache_mb: float = 2048.0,
     ):
         if spec_mode not in ("linear", "tree"):
             raise ValueError(f"spec_mode must be 'linear' or 'tree' (got {spec_mode!r})")
@@ -259,6 +264,9 @@ class SiliconInferenceRuntime:
         self.spec_mode = str(spec_mode)
         self.kv_quant = str(kv_quant)
         self.kv_compression_ratio = 1.0
+        self.continuous_batching = bool(continuous_batching)
+        self.max_batch_size = max(1, int(max_batch_size))
+        self.prefix_cache_mb = max(0.0, float(prefix_cache_mb))
         self.tp_world_size = 1
         self.rdma_fabric = "Single-Node UMA"
         self.rdma_mode = "single-node-uma"
@@ -292,6 +300,7 @@ class SiliconInferenceRuntime:
             )
         )
         self._lock = threading.Lock()
+        self._stats_lock = threading.Lock()
         self._monitor = SiliconTelemetryMonitor()
         self._monitor.__enter__()
         self._dvfs = MiniMeshDVFSKeepalive(
@@ -319,13 +328,29 @@ class SiliconInferenceRuntime:
             except Exception:
                 pass
 
+        self.batch_scheduler: ContinuousBatchScheduler | None = None
+        if self.continuous_batching:
+            self.batch_scheduler = ContinuousBatchScheduler(
+                self.model,
+                eos_ids=self.eos_ids,
+                max_batch_size=self.max_batch_size,
+                prefix_cache_mb=self.prefix_cache_mb,
+                kv_quant=self.kv_quant,
+                gpu_lock=self._lock,
+                dvfs_keepalive=self._dvfs,
+                telemetry_monitor=self._monitor,
+            )
+
         self.stats = {
-            "version": "3.3.0",
+            "version": "4.0.0",
             "spec_mode": self.spec_mode,
             "kv_quant": self.kv_quant,
             "kv_compression_ratio": round(self.kv_compression_ratio, 3),
             "draft_engine": self.draft_engine_kind,
             "rdma_mode": self.rdma_mode,
+            "continuous_batching": self.continuous_batching,
+            "max_batch_size": self.max_batch_size,
+            "prefix_cache_mb": self.prefix_cache_mb,
             "requests_served": 0,
             "cumulative_prompt_tokens": 0,
             "cumulative_completion_tokens": 0,
@@ -342,7 +367,32 @@ class SiliconInferenceRuntime:
     def dvfs_snapshot(self) -> dict[str, Any]:
         return self._dvfs.snapshot()
 
+    def continuous_batch_snapshot(self) -> dict[str, Any]:
+        if self.batch_scheduler is not None:
+            return self.batch_scheduler.snapshot()
+        return {
+            "enabled": False,
+            "max_batch_size": self.max_batch_size,
+            "active_batch_size": 0,
+            "waiting_queue_size": 0,
+            "peak_batch_size": 0,
+            "total_requests": 0,
+            "total_decode_steps": 0,
+            "total_generated_tokens": 0,
+            "aggregate_decode_tps": 0.0,
+            "prefix_cache": {
+                "enabled": False,
+                "kv_quant": self.kv_quant,
+                "max_mb": round(self.prefix_cache_mb, 2),
+                "current_mb": 0.0,
+                "hit_rate_pct": 0.0,
+            },
+        }
+
     def close(self) -> None:
+        if getattr(self, "batch_scheduler", None) is not None:
+            self.batch_scheduler.close()
+            self.batch_scheduler = None
         if getattr(self, "_dvfs", None) is not None:
             self._dvfs.close()
         if self._monitor is not None:
@@ -415,6 +465,98 @@ class SiliconInferenceRuntime:
 
         max_new = max(1, min(int(max_tokens), 2048))
         dvfs_snap_pre = self._dvfs.snapshot()
+
+        if self.batch_scheduler is not None:
+            res = self.batch_scheduler.submit(prompt_ids, max_tokens=max_new).result()
+            clean_ids: list[int] = []
+            finish_reason = res.finish_reason
+            for tid in res.generated_ids:
+                if tid in self.eos_ids:
+                    finish_reason = "stop"
+                    break
+                clean_ids.append(tid)
+            text = self.tokenizer.decode(clean_ids)
+            active_mem_mib = float(mx.get_active_memory()) / (1024.0 * 1024.0)
+            uma_active_gib = active_mem_mib / 1024.0
+            swap_mib = _query_swap_used_mib()
+            nax_avail = bool(mx.metal.is_nax_available())
+            nax_util_pct = _estimate_nax_util_pct(
+                {"tokens_per_deep_sweep": float(res.active_batch_size)},
+                prompt_len=len(prompt_ids),
+                spec_mode=effective_spec_mode,
+                nax_available=nax_avail,
+            )
+            with self._stats_lock:
+                self.stats["requests_served"] += 1
+                self.stats["cumulative_prompt_tokens"] += len(prompt_ids)
+                self.stats["cumulative_completion_tokens"] += len(clean_ids)
+                self.stats["cumulative_gpu_joules"] += res.gpu_joules
+                self.stats["last_decode_tps"] = round(res.decode_tok_per_sec, 2)
+                self.stats["last_gpu_watts"] = round(res.gpu_watts, 2)
+                self.stats["last_gpu_mj_per_tok"] = round(res.gpu_mj_per_token, 2)
+                self.stats["last_active_kv_mib"] = round(res.active_kv_mib, 2)
+                self.stats["last_nax_util_pct"] = nax_util_pct
+                self.stats["last_uma_active_gib"] = round(uma_active_gib, 3)
+                self.stats["last_cluster_swap_mib"] = round(swap_mib, 2)
+
+            engine_label = (
+                "SiliconLLM ContinuousBatch + RadixCache + PolarQuant (3.765x)"
+                if res.kv_quant == "polar"
+                else "SiliconLLM ContinuousBatch + RadixCache + Metal 4 NAX"
+            )
+            return {
+                "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": self.model_id,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": text},
+                        "finish_reason": finish_reason,
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": len(prompt_ids),
+                    "completion_tokens": len(clean_ids),
+                    "total_tokens": len(prompt_ids) + len(clean_ids),
+                },
+                "apple_silicon_telemetry": {
+                    "engine": engine_label,
+                    "version": "4.0.0",
+                    "preset": self.meta.get("preset", "stock"),
+                    "spec_mode": effective_spec_mode,
+                    "kv_quant": res.kv_quant,
+                    "kv_compression_ratio": round(res.kv_compression_ratio, 3),
+                    "draft_engine": self.draft_engine_kind,
+                    "continuous_batching": True,
+                    "active_batch_size": int(res.active_batch_size),
+                    "peak_batch_size": int(res.peak_batch_size),
+                    "prefix_matched_tokens": int(res.prefix_matched_tokens),
+                    "prefix_cache_hit_pct": round(res.prefix_cache_hit_pct, 2),
+                    "decode_tok_per_sec": round(res.decode_tok_per_sec, 2),
+                    "decode_tok_s": round(res.decode_tok_per_sec, 2),
+                    "tokens_per_sweep": float(res.active_batch_size),
+                    "prefill_ms": round(res.prefill_seconds * 1000.0, 2),
+                    "ttft_ms": round(res.ttft_seconds * 1000.0, 2),
+                    "prefill_tok_s": round(len(prompt_ids) / max(1e-6, res.prefill_seconds), 1),
+                    "gpu_watts": round(res.gpu_watts, 2),
+                    "gpu_mj_per_token": round(res.gpu_mj_per_token, 2),
+                    "mj_per_token": round(res.gpu_mj_per_token, 2),
+                    "active_kv_mib": round(res.active_kv_mib, 2),
+                    "kv_cache_mib": round(res.active_kv_mib, 2),
+                    "active_mem_mib": round(active_mem_mib, 2),
+                    "uma_active_gib": round(uma_active_gib, 3),
+                    "cluster_swap_mib": round(swap_mib, 2),
+                    "nax_util_pct": nax_util_pct,
+                    "dvfs_protected": bool(dvfs_snap_pre["protected"]),
+                    "dvfs_state": str(dvfs_snap_pre["state"]),
+                    "dvfs_interval_ms": float(dvfs_snap_pre["interval_ms"]),
+                    "rdma_mode": self.rdma_mode,
+                    "zero_cloud_egress": True,
+                },
+            }
+
         self._dvfs.notify_request_start()
         try:
             with self._lock:
@@ -513,12 +655,17 @@ class SiliconInferenceRuntime:
                     if effective_kv_quant == "polar" and self._polar_patched
                     else "SiliconLLM Native C++20 + Metal 4 NAX"
                 ),
-                "version": "3.3.0",
+                "version": "4.0.0",
                 "preset": self.meta.get("preset", "stock"),
                 "spec_mode": effective_spec_mode,
                 "kv_quant": effective_kv_quant if self._polar_patched else "none",
                 "kv_compression_ratio": round(float(st.get("kv_compression_ratio", 1.0)), 3),
                 "draft_engine": self.draft_engine_kind,
+                "continuous_batching": False,
+                "active_batch_size": 1,
+                "peak_batch_size": 1,
+                "prefix_matched_tokens": 0,
+                "prefix_cache_hit_pct": 0.0,
                 "decode_tok_per_sec": round(tps, 2),
                 "decode_tok_s": round(tps, 2),
                 "tokens_per_sweep": round(float(st["tokens_per_deep_sweep"]), 2),
@@ -561,19 +708,26 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
 
         def do_GET(self) -> None:
             dvfs_snap = runtime.dvfs_snapshot() if hasattr(runtime, "dvfs_snapshot") else {"enabled": False, "protected": False, "state": "disabled"}
+            cb_snap = (
+                runtime.continuous_batch_snapshot()
+                if hasattr(runtime, "continuous_batch_snapshot")
+                else {"enabled": False, "active_batch_size": 0, "prefix_cache": {"enabled": False, "hit_rate_pct": 0.0}}
+            )
             uma_active_gib = round(float(mx.get_active_memory()) / (1024.0 ** 3), 3)
             swap_mib = round(_query_swap_used_mib(), 2)
             rdma_mode = str(getattr(runtime, "rdma_mode", "single-node-uma"))
             if self.path in ("/health", "/v1/health"):
                 self._send_json(200, {
                     "status": "ok",
-                    "version": "3.3.0",
+                    "version": "4.0.0",
                     "model": runtime.model_id,
                     "meta": runtime.meta,
                     "spec_mode": str(getattr(runtime, "spec_mode", "linear")),
                     "kv_quant": str(getattr(runtime, "kv_quant", "none")),
                     "kv_compression_ratio": round(float(getattr(runtime, "kv_compression_ratio", 1.0)), 3),
                     "draft_engine": str(getattr(runtime, "draft_engine_kind", "uma_tree")),
+                    "continuous_batching": bool(getattr(runtime, "continuous_batching", False)),
+                    "continuous_batcher": cb_snap,
                     "tp_world_size": int(getattr(runtime, "tp_world_size", 1)),
                     "rdma_fabric": getattr(runtime, "rdma_fabric", "Single-Node UMA"),
                     "rdma_mode": rdma_mode,
@@ -590,7 +744,7 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                 })
             elif self.path in ("/v1/telemetry", "/v1/silicon/telemetry"):
                 self._send_json(200, {
-                    "version": "3.3.0",
+                    "version": "4.0.0",
                     "device": mx.device_info(),
                     "nax_available": bool(mx.metal.is_nax_available()),
                     "nax_util_pct": float(runtime.stats.get("last_nax_util_pct", 0.0)),
@@ -598,6 +752,8 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     "kv_quant": str(getattr(runtime, "kv_quant", "none")),
                     "kv_compression_ratio": round(float(getattr(runtime, "kv_compression_ratio", 1.0)), 3),
                     "draft_engine": str(getattr(runtime, "draft_engine_kind", "uma_tree")),
+                    "continuous_batching": bool(getattr(runtime, "continuous_batching", False)),
+                    "continuous_batcher": cb_snap,
                     "uma_active_gib": uma_active_gib,
                     "cluster_swap_mib": swap_mib,
                     "rdma_mode": rdma_mode,
@@ -670,13 +826,21 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     "X-Apple-Silicon-UMA-Active-GiB": str(tel.get("uma_active_gib", 0.0)),
                     "X-Apple-Silicon-Cluster-Swap-MiB": str(tel.get("cluster_swap_mib", 0.0)),
                     "X-Apple-Silicon-RDMA-Mode": str(tel.get("rdma_mode", "single-node-uma")),
+                    "X-Apple-Silicon-Continuous-Batch": "true" if tel.get("continuous_batching", False) else "false",
+                    "X-Apple-Silicon-Active-Batch": str(tel.get("active_batch_size", 1)),
+                    "X-Apple-Silicon-Prefix-Cache-Hit-Pct": str(tel.get("prefix_cache_hit_pct", 0.0)),
                 }
                 self._send_json(200, resp, extra_headers=headers)
                 return
 
             self._send_json(404, {"error": f"Unknown endpoint {self.path}"})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
+        request_queue_size = 128
+        daemon_threads = True
+        allow_reuse_address = True
+
+    return _HighConcurrencyHTTPServer((host, port), Handler)
 
 
 def run_http_server(
@@ -693,6 +857,9 @@ def run_http_server(
     dvfs_keepalive: bool = True,
     dvfs_interval_ms: float = 4.0,
     dvfs_idle_timeout_s: float = 30.0,
+    continuous_batching: bool = False,
+    max_batch_size: int = 32,
+    prefix_cache_mb: float = 2048.0,
 ) -> None:
     runtime = SiliconInferenceRuntime(
         model_path_or_repo,
@@ -705,13 +872,17 @@ def run_http_server(
         dvfs_keepalive=dvfs_keepalive,
         dvfs_interval_ms=dvfs_interval_ms,
         dvfs_idle_timeout_s=dvfs_idle_timeout_s,
+        continuous_batching=continuous_batching,
+        max_batch_size=max_batch_size,
+        prefix_cache_mb=prefix_cache_mb,
     )
     srv = create_http_server(runtime, host=host, port=port)
     actual_port = srv.server_address[1]
     dvfs_tag = f"dvfs-guard={dvfs_interval_ms:.1f}ms (idle-pause={dvfs_idle_timeout_s:.0f}s)" if dvfs_keepalive else "dvfs-guard=off"
+    cb_tag = f", continuous_batch=on(max_B={max_batch_size}, prefix_cache={prefix_cache_mb:.0f}MiB)" if continuous_batching else ""
     print(
         f"SiliconLLM v3.3.0 Local OpenAI Server listening on http://{host}:{actual_port}/v1 "
-        f"(model={model_path_or_repo}, spec_mode={spec_mode}, kv_quant={kv_quant}, draft={runtime.draft_engine_kind}, {dvfs_tag})",
+        f"(model={model_path_or_repo}, spec_mode={spec_mode}, kv_quant={kv_quant}, draft={runtime.draft_engine_kind}, {dvfs_tag}{cb_tag})",
         flush=True,
     )
     try:
@@ -834,7 +1005,7 @@ class DistributedTP2Runtime:
                 pass
 
         self.stats = {
-            "version": "3.3.0",
+            "version": "4.0.0",
             "spec_mode": self.spec_mode,
             "kv_quant": self.kv_quant,
             "kv_compression_ratio": round(self.kv_compression_ratio, 3),
@@ -905,6 +1076,98 @@ class DistributedTP2Runtime:
 
         max_new = max(1, min(int(max_tokens), 2048))
         dvfs_snap_pre = self._dvfs.snapshot()
+
+        if self.batch_scheduler is not None:
+            res = self.batch_scheduler.submit(prompt_ids, max_tokens=max_new).result()
+            clean_ids: list[int] = []
+            finish_reason = res.finish_reason
+            for tid in res.generated_ids:
+                if tid in self.eos_ids:
+                    finish_reason = "stop"
+                    break
+                clean_ids.append(tid)
+            text = self.tokenizer.decode(clean_ids)
+            active_mem_mib = float(mx.get_active_memory()) / (1024.0 * 1024.0)
+            uma_active_gib = active_mem_mib / 1024.0
+            swap_mib = _query_swap_used_mib()
+            nax_avail = bool(mx.metal.is_nax_available())
+            nax_util_pct = _estimate_nax_util_pct(
+                {"tokens_per_deep_sweep": float(res.active_batch_size)},
+                prompt_len=len(prompt_ids),
+                spec_mode=effective_spec_mode,
+                nax_available=nax_avail,
+            )
+            with self._stats_lock:
+                self.stats["requests_served"] += 1
+                self.stats["cumulative_prompt_tokens"] += len(prompt_ids)
+                self.stats["cumulative_completion_tokens"] += len(clean_ids)
+                self.stats["cumulative_gpu_joules"] += res.gpu_joules
+                self.stats["last_decode_tps"] = round(res.decode_tok_per_sec, 2)
+                self.stats["last_gpu_watts"] = round(res.gpu_watts, 2)
+                self.stats["last_gpu_mj_per_tok"] = round(res.gpu_mj_per_token, 2)
+                self.stats["last_active_kv_mib"] = round(res.active_kv_mib, 2)
+                self.stats["last_nax_util_pct"] = nax_util_pct
+                self.stats["last_uma_active_gib"] = round(uma_active_gib, 3)
+                self.stats["last_cluster_swap_mib"] = round(swap_mib, 2)
+
+            engine_label = (
+                "SiliconLLM ContinuousBatch + RadixCache + PolarQuant (3.765x)"
+                if res.kv_quant == "polar"
+                else "SiliconLLM ContinuousBatch + RadixCache + Metal 4 NAX"
+            )
+            return {
+                "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": self.model_id,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": text},
+                        "finish_reason": finish_reason,
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": len(prompt_ids),
+                    "completion_tokens": len(clean_ids),
+                    "total_tokens": len(prompt_ids) + len(clean_ids),
+                },
+                "apple_silicon_telemetry": {
+                    "engine": engine_label,
+                    "version": "4.0.0",
+                    "preset": self.meta.get("preset", "stock"),
+                    "spec_mode": effective_spec_mode,
+                    "kv_quant": res.kv_quant,
+                    "kv_compression_ratio": round(res.kv_compression_ratio, 3),
+                    "draft_engine": self.draft_engine_kind,
+                    "continuous_batching": True,
+                    "active_batch_size": int(res.active_batch_size),
+                    "peak_batch_size": int(res.peak_batch_size),
+                    "prefix_matched_tokens": int(res.prefix_matched_tokens),
+                    "prefix_cache_hit_pct": round(res.prefix_cache_hit_pct, 2),
+                    "decode_tok_per_sec": round(res.decode_tok_per_sec, 2),
+                    "decode_tok_s": round(res.decode_tok_per_sec, 2),
+                    "tokens_per_sweep": float(res.active_batch_size),
+                    "prefill_ms": round(res.prefill_seconds * 1000.0, 2),
+                    "ttft_ms": round(res.ttft_seconds * 1000.0, 2),
+                    "prefill_tok_s": round(len(prompt_ids) / max(1e-6, res.prefill_seconds), 1),
+                    "gpu_watts": round(res.gpu_watts, 2),
+                    "gpu_mj_per_token": round(res.gpu_mj_per_token, 2),
+                    "mj_per_token": round(res.gpu_mj_per_token, 2),
+                    "active_kv_mib": round(res.active_kv_mib, 2),
+                    "kv_cache_mib": round(res.active_kv_mib, 2),
+                    "active_mem_mib": round(active_mem_mib, 2),
+                    "uma_active_gib": round(uma_active_gib, 3),
+                    "cluster_swap_mib": round(swap_mib, 2),
+                    "nax_util_pct": nax_util_pct,
+                    "dvfs_protected": bool(dvfs_snap_pre["protected"]),
+                    "dvfs_state": str(dvfs_snap_pre["state"]),
+                    "dvfs_interval_ms": float(dvfs_snap_pre["interval_ms"]),
+                    "rdma_mode": self.rdma_mode,
+                    "zero_cloud_egress": True,
+                },
+            }
+
         self._dvfs.notify_request_start()
         try:
             with self._lock:
@@ -998,7 +1261,7 @@ class DistributedTP2Runtime:
             },
             "apple_silicon_telemetry": {
                 "engine": "SiliconLLM C++20 TP=2 + 3x TB5 Silicon3RailRDMA (240 Gbps)",
-                "version": "3.1.0",
+                "version": "4.0.0",
                 "preset": self.meta.get("preset", "tp2-3xtb5"),
                 "spec_mode": effective_spec_mode,
                 "tp_world_size": 2,
@@ -1268,6 +1531,9 @@ if __name__ == "__main__":
     ap.add_argument("--dvfs-keepalive", action=argparse.BooleanOptionalAction, default=True, help="Enable MiniMesh <6ms GPU DVFS keepalive guard (default: enabled)")
     ap.add_argument("--dvfs-interval-ms", type=float, default=4.0, help="DVFS keepalive pulse interval in ms (must be <6 ms, default: 4.0)")
     ap.add_argument("--dvfs-idle-timeout-s", type=float, default=30.0, help="Auto-pause DVFS keepalive after N idle seconds for ~0W standby (default: 30.0)")
+    ap.add_argument("--continuous-batching", action="store_true", help="Enable iteration-level continuous batching + Radix Prefix Cache scheduler")
+    ap.add_argument("--max-batch-size", type=int, default=32, help="Max concurrent decode sequences in continuous batching mode (default: 32)")
+    ap.add_argument("--prefix-cache-mb", type=float, default=2048.0, help="Radix Prefix Cache memory budget in MiB (default: 2048)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--tp2", action="store_true", help="Launch across 2 Mac Studios via 3x TB5 Silicon3RailRDMA")
@@ -1290,6 +1556,9 @@ if __name__ == "__main__":
             dvfs_keepalive=ns.dvfs_keepalive,
             dvfs_interval_ms=ns.dvfs_interval_ms,
             dvfs_idle_timeout_s=ns.dvfs_idle_timeout_s,
+            continuous_batching=ns.continuous_batching,
+            max_batch_size=ns.max_batch_size,
+            prefix_cache_mb=ns.prefix_cache_mb,
         )
     elif ns.tp2:
         launch_tp2_http_server(
@@ -1303,6 +1572,9 @@ if __name__ == "__main__":
             dvfs_keepalive=ns.dvfs_keepalive,
             dvfs_interval_ms=ns.dvfs_interval_ms,
             dvfs_idle_timeout_s=ns.dvfs_idle_timeout_s,
+            continuous_batching=ns.continuous_batching,
+            max_batch_size=ns.max_batch_size,
+            prefix_cache_mb=ns.prefix_cache_mb,
         )
     else:
         run_http_server(
@@ -1318,4 +1590,7 @@ if __name__ == "__main__":
             dvfs_keepalive=ns.dvfs_keepalive,
             dvfs_interval_ms=ns.dvfs_interval_ms,
             dvfs_idle_timeout_s=ns.dvfs_idle_timeout_s,
+            continuous_batching=ns.continuous_batching,
+            max_batch_size=ns.max_batch_size,
+            prefix_cache_mb=ns.prefix_cache_mb,
         )
