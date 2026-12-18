@@ -59,3 +59,18 @@ Standard NVIDIA-designed LLMs leave **`97–98%` of M5 Max `NAX` compute, `100%`
 | **Level 2: `SiliconNativeLM-235B` (`229.5B/25.7B` Coarse `32E` `L=1`)** | **`33.4 GiB`** (`3.74` act) | **`30` (`6.3x` fewer)** | **`92.51 tok/s`** | `371.1 GB/s` (`69.4%`) | `4.8 TFLOPS` (`3.9%`) | `89.2 W` (**`964.3 mJ/tok`**) |
 | **Level 2: `SiliconNativeLM-235B` (`MTP-12` `L=13` Block-Coherent)** | **`33.4 GiB`** | **`30`** | **`163.71 tok/s`** | `77.2 GB/s` (`14.4%`) | **`12.9 TFLOPS` (`10.6%` — `5.3x`!)** | `163.1 W` (**`996.0 mJ/tok`**) |
 | **Level 2: `SiliconNativeLM-235B` (`B=32` Batched Fleet)** | **`33.4 GiB`** | **`30`** | **`234.10 tok/s`** | `262.3 GB/s` (`49.0%`) | `12.0 TFLOPS` (`9.9%`) | `147.8 W` (**`631.5 mJ/tok`**) |
+
+---
+
+## 3. Sovereign `2-Node 3x TB5` Distributed Training, Live `16-Core ANE` EAGLE Bridge, & Real BPE `SiliconNativeLM-Chat`
+
+1. **2-Node `3x 80 Gbps` (`240 Gbps`) Thunderbolt 5 Sovereign Distributed Trainer ([distributed_trainer.py](distributed_trainer.py), [results/distributed_training_report.json](results/distributed_training_report.json)):**
+   - Uses contiguous flat-buffer bucketed BF16 gradient `all_sum` over live `Silicon3RailRDMA`:
+     - **Enterprise LoRA Fine-Tuning (`Qwen2.5-7B-4bit`, `rank=64`, `308.0 MiB` gradient bucket):** `820.5` (1N) → **`1,644.4 tok/s` (`2.00x` = `100.2%` linear scaling!)**, **`51.3 TFLOPS` cluster `NAX`**, **`18.87 GB/s`** sustained `3x TB5` sync (`17.11 ms` = **`0.7%`** of step time) at `132.2 W`.
+     - **Full-Parameter `SiliconNativeLM` (`2-Bit` QAT + `R=2` Looped Core + `MTP-4`, `451.3 MiB` bucket):** `13,754.5` (1N) → **`24,625.0 tok/s` (`1.79x` = `89.5%` scaling)**, **`46.9 TFLOPS`**, **`17.45 GB/s`** sustained `3x TB5` sync (`27.11 ms`) at `128.3 W`.
+2. **Native Objective-C++ Core ML `16-Core ANE` Bridge & Trained EAGLE Draft Heads ([native/ane_bridge.mm](native/ane_bridge.mm), [eagle_ane_drafter.py](eagle_ane_drafter.py), [results/eagle_ane_report.json](results/eagle_ane_report.json)):**
+   - Compiles trained bias-free FP16-normalized EAGLE hidden-state draft heads directly via `coremlcompiler` onto `<MLNeuralEngineComputeDevice>` (`MLComputeUnitsCPUAndNeuralEngine`, respecting 32/64B ANE DMA channel strides):
+     - **`Qwen2.5-7B-Instruct-4bit` (`H=3584`):** **`0.396 ms/step` (`2,528 draft tok/s` on ANE!)**, ANE-vs-GPU `mean_err = 0.000075` (`max_err = 0.01562`), live `16-Core ANE + Metal 4 GPU` `exact_lossless_parity = True` (`1.12 tok/sw`, `42.6 W`).
+     - **`Llama-3.3-70B-Instruct-4bit` (`H=8192`):** **`0.692 ms/step` (`1,445 draft tok/s` on ANE!)**, ANE-vs-GPU `mean_err = 0.000067` (`max_err = 0.01562`), live `16-Core ANE + Metal 4 GPU` `exact_lossless_parity = True` (`1.12 tok/sw`, `60.8 W`).
+3. **Real BPE Chat-Ready Self-Speculative `SiliconNativeLM-Chat` ([distill_silicon_native_chat.py](distill_silicon_native_chat.py), [results/silicon_native_chat_report.json](results/silicon_native_chat_report.json)):**
+   - Attaches a 1-Layer Context-Aware Parallel Attn+SwiGLU EAGLE/MTP-4 head to `Qwen3-0.6B-4bit` (`0.00` PPL degradation, `31.9%` Top-3 held-out agreement in `10.1s` of training), generating fluent English, Python (`def is_prime(n)`), and JSON at **`209.5 tok/s`** with `exact_lossless_parity = True` and zero external draft model.

@@ -1,0 +1,43 @@
+{
+  "timestamp": "2026-12-18T04:55:49Z",
+  "models": {
+    "Qwen2.5-7B-Instruct-4bit": {
+      "model": "Qwen2.5-7B-Instruct-4bit",
+      "hidden_size": 3584,
+      "ane_bottleneck": 1536,
+      "train_samples": 18336,
+      "extract_sec": 5.35,
+      "train_sec": 10.59,
+      "final_loss": 9.1795,
+      "ane_step_ms": 0.396,
+      "ane_draft_tok_per_sec": 2528.3,
+      "ane_vs_gpu_max_err": 0.01562,
+      "ane_vs_gpu_mean_err": 7.5e-05,
+      "heldout_top1_pct": 12.99,
+      "heldout_top3_pct": 22.44,
+      "heldout_top5_pct": 27.56,
+      "live_ane_gpu_exact_parity": true,
+      "live_ane_gpu_tok_per_sweep": 1.12,
+      "gpu_watts": 42.62
+    },
+    "Llama-3.3-70B-Instruct-4bit": {
+      "model": "Llama-3.3-70B-Instruct-4bit",
+      "hidden_size": 8192,
+      "ane_bottleneck": 1536,
+      "train_samples": 7640,
+      "extract_sec": 19.22,
+      "train_sec": 14.14,
+      "final_loss": 8.675,
+      "ane_step_ms": 0.692,
+      "ane_draft_tok_per_sec": 1445.2,
+      "ane_vs_gpu_max_err": 0.01562,
+      "ane_vs_gpu_mean_err": 6.7e-05,
+      "heldout_top1_pct": 5.12,
+      "heldout_top3_pct": 11.81,
+      "heldout_top5_pct": 20.08,
+      "live_ane_gpu_exact_parity": true,
+      "live_ane_gpu_tok_per_sweep": 1.12,
+      "gpu_watts": 60.77
+    }
+  }
+}

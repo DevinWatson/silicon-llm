@@ -64,5 +64,10 @@ clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
   -lmlx -ljaccl \
   silicon_rdma.cpp -o libsilicon_rdma.dylib
 
-echo "Built all 5 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
-ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libane_eagle.dylib \
+  -framework Foundation -framework CoreML \
+  ane_bridge.mm -o libane_eagle.dylib
+
+echo "Built all 6 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib

@@ -106,7 +106,7 @@ final class CockpitViewModel: ObservableObject {
                     self.liveTelemetryBadge = "LIVE • Sovereign Response Received"
                 }
             } catch {
-                self.liveTelemetryBadge = "Server offline — run: silicon-llm serve --model Llama-3.3-70B-Instruct-4bit --tp2"
+                self.liveTelemetryBadge = "Server offline — run: python server.py --model Llama-3.3-70B-Instruct-4bit --draft-model Llama-3.2-1B-Instruct-4bit --draft-k 14 --tp2"
             }
             self.isExecutingLive = false
         }
@@ -426,6 +426,32 @@ struct CockpitDashboardView: View {
                             rdmaRailBar(name: "rdma_en9 (Bus 1)", active: proj.nodeCount >= 2 && vm.tcoInputs.tb5CablesPerPair >= 1, gbps: "9.24 GB/s")
                             rdmaRailBar(name: "rdma_en3 (Bus 2)", active: proj.nodeCount >= 2 && vm.tcoInputs.tb5CablesPerPair >= 2, gbps: "9.23 GB/s")
                             rdmaRailBar(name: "rdma_en4 (Bus 3)", active: proj.nodeCount >= 2 && vm.tcoInputs.tb5CablesPerPair >= 3, gbps: "9.24 GB/s")
+                        }
+                        HStack(spacing: 8) {
+                            metricTile(
+                                label: "REAL 70B-4BIT TP=2",
+                                value: "152.2 tok/s",
+                                detail: "K=14 Async • 726 mJ/tok",
+                                tint: .cyan
+                            )
+                            metricTile(
+                                label: "GPU + 16C ANE OVERLAP",
+                                value: "137.6 TFLOPS",
+                                detail: "2.03x • 98% GPU Retain",
+                                tint: .green
+                            )
+                            metricTile(
+                                label: "3X TB5 DDP TRAINING",
+                                value: "100.2% Scale",
+                                detail: "18.9 GB/s • 51.3 TFLOPS",
+                                tint: .mint
+                            )
+                            metricTile(
+                                label: "SILICONNATIVELM 70B",
+                                value: "236.2 tok/s",
+                                detail: "36.9% NAX • 559 mJ/tok",
+                                tint: .purple
+                            )
                         }
                     }
                 }

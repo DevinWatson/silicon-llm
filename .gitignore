@@ -22,6 +22,9 @@ profiles/*.gputrace/
 profiles/*.trace/
 profiles/timeline_perfetto.json
 profiles/*.html
+results/ane_eagle_*/
+*.mlmodel
+*.mlmodelc/
 *.part
 tmp_*/
 exported_*/

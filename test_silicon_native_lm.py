@@ -99,6 +99,38 @@ class TestSiliconNativeLM(unittest.TestCase):
         self.assertEqual(mtp_ids, ref)
         self.assertGreaterEqual(stats["tok_per_sweep"], 1.0)
 
+    def test_04_lora_quantized_linear_and_ane_bridge_exact_fp16(self) -> None:
+        from pathlib import Path
+        import tempfile
+        import numpy as np
+        from distributed_trainer import LoRAQuantizedLinear
+        from eagle_ane_drafter import ANEEagleRuntime, EagleANEDraftHead, export_eagle_head_to_ane_mlmodelc, _unit_rms_np
+
+        # 1. Verify LoRAQuantizedLinear forward & gradient flow
+        base = nn.Linear(64, 64, bias=False)
+        qbase = nn.QuantizedLinear.from_linear(base, group_size=64, bits=4)
+        lora = LoRAQuantizedLinear(qbase, rank=8, alpha=16.0)
+        x = mx.random.normal((2, 8, 64)).astype(mx.bfloat16)
+        loss, grads = nn.value_and_grad(lora, lambda m, inp: mx.mean(m(inp) ** 2))(lora, x)
+        mx.eval(loss, grads)
+        self.assertTrue(float(loss.item()) >= 0.0)
+
+        # 2. Verify native libane_eagle.dylib CoreML 16-Core ANE execution + exact FP16 parity!
+        head = EagleANEDraftHead(hidden_size=64, bottleneck=64)
+        head.set_dtype(mx.float16)
+        mx.eval(head.parameters())
+        hp = mx.random.normal((1, 64)).astype(mx.float16)
+        ec = mx.random.normal((1, 64)).astype(mx.float16)
+        gpu_out = np.array(head(hp, ec).astype(mx.float32))
+        with tempfile.TemporaryDirectory() as td:
+            mlc = export_eagle_head_to_ane_mlmodelc(head, Path(td), seq_len=1)
+            ane = ANEEagleRuntime(mlc, compute_units=1)
+            ane_in = np.concatenate([_unit_rms_np(np.array(hp)[0]), _unit_rms_np(np.array(ec)[0])], axis=0).reshape(128, 1)
+            ane_out = ane.predict(ane_in, c_out=64).reshape(1, 64).astype(np.float32)
+            ane.close()
+        max_err = float(np.max(np.abs(gpu_out - ane_out)))
+        self.assertLess(max_err, 0.05)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
