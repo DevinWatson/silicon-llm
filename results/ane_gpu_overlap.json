@@ -1,0 +1,14 @@
+{
+  "ane_concurrent_ms" : 0.60099999999999998,
+  "ane_concurrent_tflops" : 7.1399999999999997,
+  "ane_retention_pct" : 112.3,
+  "ane_solo_ms" : 0.67500000000000004,
+  "ane_solo_tflops" : 6.3600000000000003,
+  "combined_concurrent_tflops" : 68.780000000000001,
+  "gpu_concurrent_ms" : 2.23,
+  "gpu_concurrent_tflops" : 61.640000000000001,
+  "gpu_retention_pct" : 98,
+  "gpu_solo_ms" : 2.1850000000000001,
+  "gpu_solo_tflops" : 62.909999999999997,
+  "wall_overlap_speedup" : 2.0299999999999998
+}

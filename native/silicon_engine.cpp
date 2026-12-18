@@ -146,6 +146,8 @@ struct MetalKernels {
     mx::fast::CustomKernelFunction moe_router_topk;
     mx::fast::CustomKernelFunction moe_counting_sort;
     mx::fast::CustomKernelFunction moe_combine_residual_rmsnorm_fwht;
+    mx::fast::CustomKernelFunction moe_gu_swiglu_qmv4;
+    mx::fast::CustomKernelFunction moe_down_combine_qmv4;
     mx::fast::CustomKernelFunction transpose_bhld_fwht_multi;
 
     MetalKernels()
@@ -1058,6 +1060,148 @@ struct MetalKernels {
                     }
                 }
               )")),
+          moe_gu_swiglu_qmv4(mx::fast::metal_kernel(
+              "cpp_moe_gu_swiglu_qmv4",
+              {"x_in", "w_q", "scales", "biases", "inds"},
+              {"out"},
+              R"(
+                uint sg_id = thread_position_in_grid.x >> 5;
+                uint lane  = thread_position_in_grid.x & 31u;
+                uint e     = thread_position_in_grid.y;
+                constexpr uint RPT   = uint(ROWS_PER_SG);
+                constexpr uint K_DIM = uint(HIDDEN_DIM);
+                constexpr uint K_U32 = K_DIM >> 3;
+                constexpr uint K_GRP = K_DIM >> 6;
+                constexpr uint INTER = uint(INTER_DIM);
+
+                uint row0 = sg_id * RPT;
+                if (row0 >= INTER) return;
+
+                uint exp_id = inds[e];
+                uint exp_base_g = (exp_id * (2u * INTER)) + row0;
+                uint exp_base_u = exp_base_g + INTER;
+
+                float g_acc[RPT];
+                float u_acc[RPT];
+                #pragma unroll
+                for (uint r = 0u; r < RPT; ++r) { g_acc[r] = 0.0f; u_acc[r] = 0.0f; }
+
+                for (uint u = lane; u < K_U32; u += 32u) {
+                    uint g = u >> 3;
+                    uint k0 = u << 3;
+                    float x0 = float(x_in[k0 + 0u]), x1 = float(x_in[k0 + 1u]);
+                    float x2 = float(x_in[k0 + 2u]), x3 = float(x_in[k0 + 3u]);
+                    float x4 = float(x_in[k0 + 4u]), x5 = float(x_in[k0 + 5u]);
+                    float x6 = float(x_in[k0 + 6u]), x7 = float(x_in[k0 + 7u]);
+                    float sum_x = (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+
+                    #pragma unroll
+                    for (uint r = 0u; r < RPT; ++r) {
+                        uint rg = exp_base_g + r;
+                        uint wg = w_q[rg * K_U32 + u];
+                        float sg = float(scales[rg * K_GRP + g]);
+                        float bg = float(biases[rg * K_GRP + g]);
+                        float dotg =
+                            fma(x0, float(wg & 15u), fma(x1, float((wg >> 4) & 15u),
+                            fma(x2, float((wg >> 8) & 15u), fma(x3, float((wg >> 12) & 15u),
+                            fma(x4, float((wg >> 16) & 15u), fma(x5, float((wg >> 20) & 15u),
+                            fma(x6, float((wg >> 24) & 15u), x7 * float((wg >> 28) & 15u))))))));
+                        g_acc[r] = fma(sg, dotg, fma(bg, sum_x, g_acc[r]));
+
+                        uint ru = exp_base_u + r;
+                        uint wu = w_q[ru * K_U32 + u];
+                        float su = float(scales[ru * K_GRP + g]);
+                        float bu = float(biases[ru * K_GRP + g]);
+                        float dotu =
+                            fma(x0, float(wu & 15u), fma(x1, float((wu >> 4) & 15u),
+                            fma(x2, float((wu >> 8) & 15u), fma(x3, float((wu >> 12) & 15u),
+                            fma(x4, float((wu >> 16) & 15u), fma(x5, float((wu >> 20) & 15u),
+                            fma(x6, float((wu >> 24) & 15u), x7 * float((wu >> 28) & 15u))))))));
+                        u_acc[r] = fma(su, dotu, fma(bu, sum_x, u_acc[r]));
+                    }
+                }
+
+                #pragma unroll
+                for (uint r = 0u; r < RPT; ++r) {
+                    float gv = simd_sum(g_acc[r]);
+                    float uv = simd_sum(u_acc[r]);
+                    if (lane == 0u) {
+                        float silu = gv / (1.0f + metal::exp(-gv));
+                        out[e * INTER + row0 + r] = T(silu * uv);
+                    }
+                }
+              )")),
+          moe_down_combine_qmv4(mx::fast::metal_kernel(
+              "cpp_moe_down_combine_qmv4",
+              {"x_in", "w_q", "scales", "biases", "inds", "scores"},
+              {"out"},
+              R"(
+                uint sg_id = thread_position_in_grid.x >> 5;
+                uint lane  = thread_position_in_grid.x & 31u;
+                constexpr uint RPT   = uint(ROWS_PER_SG);
+                constexpr uint K_DIM = uint(INTER_DIM);
+                constexpr uint K_U32 = K_DIM >> 3;
+                constexpr uint K_GRP = K_DIM >> 6;
+                constexpr uint D_OUT = uint(HIDDEN_DIM);
+                constexpr uint TOPK  = uint(TOP_K);
+
+                uint row0 = sg_id * RPT;
+                if (row0 >= D_OUT) return;
+
+                uint  e_idx[TOPK];
+                float e_sc[TOPK];
+                #pragma unroll
+                for (uint e = 0u; e < TOPK; ++e) {
+                    e_idx[e] = inds[e];
+                    e_sc[e]  = float(scores[e]);
+                }
+
+                float total[RPT];
+                #pragma unroll
+                for (uint r = 0u; r < RPT; ++r) total[r] = 0.0f;
+
+                for (uint e = 0u; e < TOPK; ++e) {
+                    uint exp_base = e_idx[e] * D_OUT + row0;
+                    float sc_e = e_sc[e];
+                    const device T* xe = x_in + e * K_DIM;
+
+                    float acc[RPT];
+                    #pragma unroll
+                    for (uint r = 0u; r < RPT; ++r) acc[r] = 0.0f;
+
+                    for (uint u = lane; u < K_U32; u += 32u) {
+                        uint g = u >> 3;
+                        uint k0 = u << 3;
+                        float x0 = float(xe[k0 + 0u]), x1 = float(xe[k0 + 1u]);
+                        float x2 = float(xe[k0 + 2u]), x3 = float(xe[k0 + 3u]);
+                        float x4 = float(xe[k0 + 4u]), x5 = float(xe[k0 + 5u]);
+                        float x6 = float(xe[k0 + 6u]), x7 = float(xe[k0 + 7u]);
+                        float sum_x = (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+
+                        #pragma unroll
+                        for (uint r = 0u; r < RPT; ++r) {
+                            uint row_idx = exp_base + r;
+                            uint w = w_q[row_idx * K_U32 + u];
+                            float s = float(scales[row_idx * K_GRP + g]);
+                            float b = float(biases[row_idx * K_GRP + g]);
+                            float dot =
+                                fma(x0, float(w & 15u), fma(x1, float((w >> 4) & 15u),
+                                fma(x2, float((w >> 8) & 15u), fma(x3, float((w >> 12) & 15u),
+                                fma(x4, float((w >> 16) & 15u), fma(x5, float((w >> 20) & 15u),
+                                fma(x6, float((w >> 24) & 15u), x7 * float((w >> 28) & 15u))))))));
+                            acc[r] = fma(s, dot, fma(b, sum_x, acc[r]));
+                        }
+                    }
+                    #pragma unroll
+                    for (uint r = 0u; r < RPT; ++r) total[r] = fma(sc_e, acc[r], total[r]);
+                }
+
+                #pragma unroll
+                for (uint r = 0u; r < RPT; ++r) {
+                    float rs = simd_sum(total[r]);
+                    if (lane == 0u) out[row0 + r] = T(rs);
+                }
+              )")),
           transpose_bhld_fwht_multi(mx::fast::metal_kernel(
               "cpp_transpose_bhld_fwht_multi",
               {"sdpa", "signs", "l_arr"},
@@ -1712,6 +1856,55 @@ struct CppSiliconEngine {
         const auto& scores = *scores_opt;
 
         const int total_assign = N_tok * k;
+
+        // Pure M5 Max Metal 4 Fused 4-Bit MoE Fast Path (B*L == 1):
+        // Fuses gate_up+SwiGLU (1.17x) and down+weighted_combine (1.70x), eliminating
+        // 2 intermediate DRAM activation tensors and 2 kernel dispatches per layer!
+        static const bool fused_moe_qmv4_en = []() {
+            if (const char* v = std::getenv("SILICON_FUSED_MOE_QMV4")) {
+                return std::atoi(v) != 0;
+            }
+            return true;
+        }();
+        if (fused_moe_qmv4_en && N_tok == 1 && cfg.quant_mode == 1 && cfg.trunk_bits == 4 &&
+            cfg.group_size == 64 && !lw.s_mid.has_value() && lw.down_exp_b.has_value() &&
+            (inter % 64 == 0) && (D % 64 == 0) && k <= 16) {
+            constexpr int dn_rps = 4;
+            if (D % dn_rps == 0) {
+                // Keep MLX's 552 GB/s gather_qmm + SwiGLU for wide K=4096 gate_up,
+                // and use our 1.70x faster 128B-coalesced Metal 4 kernel for narrow-K down_proj + combine!
+                auto x_exp = mx::reshape(x_flat, {N_tok, 1, 1, D});
+                mx::array gu = mx::gather_qmm(
+                    x_exp, *lw.gu_exp_w, *lw.gu_exp_s, lw.gu_exp_b,
+                    std::nullopt, inds, true, cfg.group_size, cfg.trunk_bits,
+                    "affine", std::nullopt, false
+                );
+                auto gu_3d = mx::reshape(gu, {N_tok, k, 2 * inter});
+                auto inter_act = mx::reshape(run_swiglu_mid(gu_3d, lw.s_mid), {k, inter});
+                auto flat_inds = mx::reshape(inds, {k});
+                auto flat_scores = mx::reshape(scores, {k});
+                auto moe_partial = mx::reshape(
+                    get_kernels().moe_down_combine_qmv4(
+                        {inter_act, *lw.down_exp_w, *lw.down_exp_s, *lw.down_exp_b, flat_inds, flat_scores},
+                        {{D}},
+                        {dtype},
+                        {(D / dn_rps) * 32, 1, 1},
+                        {128, 1, 1},
+                        {{"T", dtype}, {"INTER_DIM", inter}, {"HIDDEN_DIM", D}, {"TOP_K", k}, {"ROWS_PER_SG", dn_rps}},
+                        std::nullopt,
+                        false,
+                        {}
+                    )[0],
+                    {B, L, D}
+                );
+                if (cfg.tp_world_size > 1) {
+                    auto moe_full = tp_all_sum(moe_partial);
+                    return run_residual_rmsnorm_or_fwht(h_in, moe_full, next_norm_w, is_final_layer, !is_final_layer);
+                }
+                return run_residual_rmsnorm_or_fwht(h_in, moe_partial, next_norm_w, is_final_layer, !is_final_layer);
+            }
+        }
+
         const bool do_sort = (total_assign >= 64);
         std::optional<mx::array> dn_buf_opt;
         std::optional<mx::array> inv_order_opt;
@@ -3279,57 +3472,101 @@ int silicon_engine_generate_neural_spec_b1(
         }
 
         // 2. Local Replicated Neural Draft Phase (0 RDMA syncs!)
-        cand[0] = next_tok;
-        for (int s = 0; s < cur_k; ++s) {
-            if (s == 0 && draft_has_pending_prev) {
-                int32_t pair_toks[2] = {draft_pending_prev, next_tok};
-                mx::array xd(pair_toks, {1, 2}, mx::int32);
-                auto h = draft->forward_layers(
-                    draft->embed(xd), d_caches, 0, draft->get_pos_lin_meta(2, draft_offset),
-                    "causal", std::nullopt, std::nullopt, false, false
-                );
-                auto p = draft->readout_argmax(h);
-                p.eval();
-                cand[1] = static_cast<int32_t>(p.data<uint32_t>()[1]);
-                draft_offset += 2;
-                draft_has_pending_prev = false;
-            } else {
-                mx::array xd(&cand[s], {1, 1}, mx::int32);
-                auto h = draft->forward_layers(
-                    draft->embed(xd), d_caches, 0, draft->get_pos_lin_meta(1, draft_offset),
-                    "", std::nullopt, std::nullopt, false, false
-                );
-                auto p = draft->readout_argmax(h);
-                p.eval();
-                cand[s + 1] = static_cast<int32_t>(p.data<uint32_t>()[0]);
-                draft_offset += 1;
-            }
-        }
-
-        // Optional Rank-0 draft synchronization (32B RDMA all_sum) for heterogeneous safety
-        if (sync_draft_rdma && target_is_tp) {
-            int32_t sync_in[16];
+        // Zero-sync GPU-chained mode (default): chains all cur_k draft steps + target verification
+        // into ONE continuous Metal graph (1 CPU-GPU sync per sweep instead of cur_k + 1!).
+        const int L = cur_k + 1;
+        std::optional<mx::array> x_batch_opt;
+        if (!sync_draft_rdma) {
+            std::vector<mx::array> gpu_toks;
+            gpu_toks.reserve(L);
+            mx::array cur_tok_gpu(&next_tok, {1, 1}, mx::int32);
+            gpu_toks.push_back(cur_tok_gpu);
             for (int s = 0; s < cur_k; ++s) {
-                sync_in[s] = (target->cfg.tp_rank == 0) ? cand[s + 1] : 0;
+                if (s == 0 && draft_has_pending_prev) {
+                    int32_t pair_toks[2] = {draft_pending_prev, next_tok};
+                    mx::array xd(pair_toks, {1, 2}, mx::int32);
+                    auto h = draft->forward_layers(
+                        draft->embed(xd), d_caches, 0, draft->get_pos_lin_meta(2, draft_offset),
+                        "causal", std::nullopt, std::nullopt, false, false
+                    );
+                    auto p = draft->readout_argmax(h);
+                    cur_tok_gpu = mx::astype(mx::slice(p, {0, 1}, {1, 2}), mx::int32);
+                    draft_offset += 2;
+                    draft_has_pending_prev = false;
+                } else {
+                    auto h = draft->forward_layers(
+                        draft->embed(cur_tok_gpu), d_caches, 0, draft->get_pos_lin_meta(1, draft_offset),
+                        "", std::nullopt, std::nullopt, false, false
+                    );
+                    auto p = draft->readout_argmax(h);
+                    cur_tok_gpu = mx::astype(p, mx::int32);
+                    draft_offset += 1;
+                }
+                mx::async_eval({cur_tok_gpu});
+                gpu_toks.push_back(cur_tok_gpu);
             }
-            mx::array s_arr(sync_in, {cur_k}, mx::int32);
-            auto s_out = mx::distributed::all_sum(s_arr, *target->tp_group);
-            s_out.eval();
-            const int32_t* sp = s_out.data<int32_t>();
+            mx::array x_gpu = mx::concatenate(gpu_toks, 1);
+            if (target_is_tp) {
+                // 17 us GPU-graph Rank-0 broadcast (56B) -> 100% deadlock-free across any drafter/quant!
+                mx::array z_or_x = (target->cfg.tp_rank == 0) ? x_gpu : mx::zeros({1, L}, mx::int32);
+                x_gpu = mx::distributed::all_sum(z_or_x, *target->tp_group);
+            }
+            x_batch_opt = std::move(x_gpu);
+        } else {
+            cand[0] = next_tok;
             for (int s = 0; s < cur_k; ++s) {
-                cand[s + 1] = sp[s];
+                if (s == 0 && draft_has_pending_prev) {
+                    int32_t pair_toks[2] = {draft_pending_prev, next_tok};
+                    mx::array xd(pair_toks, {1, 2}, mx::int32);
+                    auto h = draft->forward_layers(
+                        draft->embed(xd), d_caches, 0, draft->get_pos_lin_meta(2, draft_offset),
+                        "causal", std::nullopt, std::nullopt, false, false
+                    );
+                    auto p = draft->readout_argmax(h);
+                    p.eval();
+                    cand[1] = static_cast<int32_t>(p.data<uint32_t>()[1]);
+                    draft_offset += 2;
+                    draft_has_pending_prev = false;
+                } else {
+                    mx::array xd(&cand[s], {1, 1}, mx::int32);
+                    auto h = draft->forward_layers(
+                        draft->embed(xd), d_caches, 0, draft->get_pos_lin_meta(1, draft_offset),
+                        "", std::nullopt, std::nullopt, false, false
+                    );
+                    auto p = draft->readout_argmax(h);
+                    p.eval();
+                    cand[s + 1] = static_cast<int32_t>(p.data<uint32_t>()[0]);
+                    draft_offset += 1;
+                }
             }
+            if (target_is_tp) {
+                int32_t sync_in[24];
+                for (int s = 0; s < cur_k; ++s) {
+                    sync_in[s] = (target->cfg.tp_rank == 0) ? cand[s + 1] : 0;
+                }
+                mx::array s_arr(sync_in, {cur_k}, mx::int32);
+                auto s_out = mx::distributed::all_sum(s_arr, *target->tp_group);
+                s_out.eval();
+                const int32_t* sp = s_out.data<int32_t>();
+                for (int s = 0; s < cur_k; ++s) {
+                    cand[s + 1] = sp[s];
+                }
+            }
+            x_batch_opt = mx::array(cand, {1, L}, mx::int32);
         }
 
         // 3. Target Parallel Causal Verification Sweep (L = cur_k + 1)
-        const int L = cur_k + 1;
-        mx::array x_batch(cand, {1, L}, mx::int32);
+        const mx::array& x_batch = *x_batch_opt;
         auto hf = target->forward_layers(
             target->embed(x_batch), t_caches, 0, target->get_pos_lin_meta(L, offset),
             "causal", std::nullopt, std::nullopt, false, true
         );
         auto pr = target->readout_argmax(hf);
-        pr.eval();
+        mx::eval({x_batch, pr});
+        if (!sync_draft_rdma) {
+            const int32_t* xb_ptr = x_batch.data<int32_t>();
+            for (int j = 0; j < L; ++j) cand[j] = xb_ptr[j];
+        }
         const uint32_t* preds = pr.data<uint32_t>();
         ++deep_sweeps;
 

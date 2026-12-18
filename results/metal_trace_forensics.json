@@ -1,0 +1,163 @@
+{
+  "qwen235b_l1": {
+    "model": "Qwen3-235B-A22B-4bit",
+    "mode": "l1",
+    "draft": null,
+    "rank0_pid": 67779,
+    "decode_stats": {
+      "prefill_seconds": 0.521421167,
+      "decode_seconds": 1.038178292,
+      "decode_tok_per_sec": 45.2716073550881,
+      "aggregate_tok_per_sec": 45.2716073550881,
+      "per_user_tok_per_sec": 45.2716073550881,
+      "tokens_per_deep_sweep": 1.0,
+      "active_kv_mib": 27.814453125,
+      "total_generated_tokens": 48,
+      "deep_sweeps": 47,
+      "batch_size": 1,
+      "draft_k": 1
+    },
+    "metal_trace": {
+      "total_raw_intervals": 13466,
+      "decode_window_ms": 513.89,
+      "gpu_active_ms": 481.74,
+      "gpu_idle_ms": 32.15,
+      "gpu_active_pct": 93.74,
+      "gpu_idle_pct": 6.26,
+      "merged_gpu_bursts": 13455,
+      "burst_us_p50": 36.04,
+      "burst_us_mean": 35.8,
+      "burst_us_p95": 77.67,
+      "gap_count": 13454,
+      "gap_us_p50": 0.54,
+      "gap_us_mean": 2.39,
+      "gap_us_p95": 0.71,
+      "gap_us_max": 2250.5,
+      "gap_buckets": {
+        "lt_5us_cb_switch": {
+          "count": 13378,
+          "total_ms": 7.35
+        },
+        "5_to_15us_dispatch": {
+          "count": 7,
+          "total_ms": 0.07
+        },
+        "15_to_80us_rdma_sync": {
+          "count": 34,
+          "total_ms": 1.57
+        },
+        "ge_80us_major_stall": {
+          "count": 35,
+          "total_ms": 23.16
+        }
+      }
+    }
+  },
+  "llama70b_l1": {
+    "model": "Llama-3.3-70B-Instruct-4bit",
+    "mode": "l1",
+    "draft": null,
+    "rank0_pid": 67818,
+    "decode_stats": {
+      "prefill_seconds": 0.364722,
+      "decode_seconds": 1.463060666,
+      "decode_tok_per_sec": 21.188458360208557,
+      "aggregate_tok_per_sec": 21.188458360208557,
+      "per_user_tok_per_sec": 21.188458360208557,
+      "tokens_per_deep_sweep": 1.0,
+      "active_kv_mib": 44.84375,
+      "total_generated_tokens": 32,
+      "deep_sweeps": 31,
+      "batch_size": 1,
+      "draft_k": 1
+    },
+    "metal_trace": {
+      "total_raw_intervals": 11900,
+      "decode_window_ms": 1363.3,
+      "gpu_active_ms": 1344.49,
+      "gpu_idle_ms": 18.82,
+      "gpu_active_pct": 98.62,
+      "gpu_idle_pct": 1.38,
+      "merged_gpu_bursts": 11886,
+      "burst_us_p50": 6.46,
+      "burst_us_mean": 113.12,
+      "burst_us_p95": 412.79,
+      "gap_count": 11885,
+      "gap_us_p50": 0.62,
+      "gap_us_mean": 1.58,
+      "gap_us_p95": 0.88,
+      "gap_us_max": 386.79,
+      "gap_buckets": {
+        "lt_5us_cb_switch": {
+          "count": 11675,
+          "total_ms": 7.46
+        },
+        "5_to_15us_dispatch": {
+          "count": 50,
+          "total_ms": 0.54
+        },
+        "15_to_80us_rdma_sync": {
+          "count": 129,
+          "total_ms": 6.0
+        },
+        "ge_80us_major_stall": {
+          "count": 31,
+          "total_ms": 4.82
+        }
+      }
+    }
+  },
+  "llama70b_neuralspec_k12": {
+    "model": "Llama-3.3-70B-Instruct-4bit",
+    "mode": "neural_spec",
+    "draft": "Llama-3.2-1B-Instruct-4bit",
+    "rank0_pid": 67852,
+    "decode_stats": {
+      "prefill_seconds": 0.347668792,
+      "decode_seconds": 1.170489458,
+      "decode_tok_per_sec": 135.84060831413314,
+      "aggregate_tok_per_sec": 135.84060831413314,
+      "per_user_tok_per_sec": 135.84060831413314,
+      "tokens_per_deep_sweep": 12.23076923076923,
+      "active_kv_mib": 55.78125,
+      "total_generated_tokens": 160,
+      "deep_sweeps": 13,
+      "draft_k": 12
+    },
+    "metal_trace": {
+      "total_raw_intervals": 5672,
+      "decode_window_ms": 1082.63,
+      "gpu_active_ms": 976.99,
+      "gpu_idle_ms": 105.64,
+      "gpu_active_pct": 90.24,
+      "gpu_idle_pct": 9.76,
+      "merged_gpu_bursts": 5665,
+      "burst_us_p50": 34.38,
+      "burst_us_mean": 172.46,
+      "burst_us_p95": 488.0,
+      "gap_count": 5664,
+      "gap_us_p50": 0.58,
+      "gap_us_mean": 18.65,
+      "gap_us_p95": 1.42,
+      "gap_us_max": 14419.83,
+      "gap_buckets": {
+        "lt_5us_cb_switch": {
+          "count": 5384,
+          "total_ms": 3.37
+        },
+        "5_to_15us_dispatch": {
+          "count": 19,
+          "total_ms": 0.22
+        },
+        "15_to_80us_rdma_sync": {
+          "count": 81,
+          "total_ms": 3.41
+        },
+        "ge_80us_major_stall": {
+          "count": 180,
+          "total_ms": 98.65
+        }
+      }
+    }
+  }
+}
