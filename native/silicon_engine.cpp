@@ -163,6 +163,7 @@ struct MetalKernels {
     mx::fast::CustomKernelFunction moe_gu_swiglu_qmv4;
     mx::fast::CustomKernelFunction moe_down_combine_qmv4;
     mx::fast::CustomKernelFunction transpose_bhld_fwht_multi;
+    mx::fast::CustomKernelFunction tree_causal_sdpa;
 
     MetalKernels()
         : fwht_multi(mx::fast::metal_kernel(
@@ -1282,6 +1283,164 @@ struct MetalKernels {
                 for (uint i = 0u; i < VEC; ++i) {
                     out[out_base + i] = T(v[i] * SCALE);
                 }
+              )")),
+          tree_causal_sdpa(mx::fast::metal_kernel(
+              "cpp_tree_causal_sdpa",
+              {"q", "k", "v", "tree_masks", "meta"},
+              {"out"},
+              R"(
+                // Single-Dispatch In-Threadgroup Split-K + 2x-GQA-Fused Tree-Causal FlashAttention (M <= 64, ZERO float mask!)
+                // NSG=4 simdgroups (128 threads) per (h_grp, u) split the KV sequence in parallel and share each
+                // K/V load across GBLK (=2) GQA heads -> 2x lower KV traffic, 24 regs/thread, 100% M5 Max occupancy!
+                constexpr uint D_U   = uint(HEAD_DIM);
+                constexpr uint VEC   = D_U >> 5;
+                constexpr uint REP   = uint(H_Q) / uint(H_KV);
+                constexpr uint GBLK  = (REP >= 2u) ? 2u : 1u;
+                constexpr uint GRPS_PER_KV = REP / GBLK;
+                constexpr uint NSG   = 4u;
+                constexpr float SCALE_LOG2 = float(SCALE_NANO) * 1e-9f * 1.4426950408889634f;
+
+                const uint tid   = thread_position_in_threadgroup.x;
+                const uint sg    = tid >> 5;
+                const uint lane  = tid & 31u;
+                const uint u     = threadgroup_position_in_grid.x;
+                const uint h_grp = threadgroup_position_in_grid.y;
+
+                const uint PAST   = uint(meta[0]);
+                const uint M_U    = uint(meta[1]);
+                const uint KV_CAP = uint(meta[2]);
+                if (u >= M_U) return;
+
+                const uint hkv = h_grp / GRPS_PER_KV;
+                const uint hq0 = h_grp * GBLK;
+                const uint kv_head_base = hkv * KV_CAP * D_U + lane * VEC;
+
+                float qv[GBLK][VEC];
+                float acc[GBLK][VEC];
+                float m_val[GBLK];
+                float l_val[GBLK];
+                #pragma unroll
+                for (uint g = 0u; g < GBLK; ++g) {
+                    uint qb = ((hq0 + g) * M_U + u) * D_U + lane * VEC;
+                    #pragma unroll
+                    for (uint i = 0u; i < VEC; ++i) {
+                        qv[g][i] = float(q[qb + i]) * SCALE_LOG2;
+                        acc[g][i] = 0.0f;
+                    }
+                    m_val[g] = -3.402823466e+38f;
+                    l_val[g] = 0.0f;
+                }
+
+                // Phase 1: Split-K Past KV prefix [0 .. PAST - 1] — 100% visible, 2x GQA KV reuse, ZERO mask reads!
+                for (uint t = sg; t < PAST; t += NSG) {
+                    uint kv_off = kv_head_base + t * D_U;
+                    float kv[VEC];
+                    float vv[VEC];
+                    #pragma unroll
+                    for (uint i = 0u; i < VEC; ++i) {
+                        kv[i] = float(k[kv_off + i]);
+                        vv[i] = float(v[kv_off + i]);
+                    }
+                    #pragma unroll
+                    for (uint g = 0u; g < GBLK; ++g) {
+                        float dot = 0.0f;
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) {
+                            dot = fma(qv[g][i], kv[i], dot);
+                        }
+                        float score = simd_sum(dot);
+                        float m_new = metal::max(m_val[g], score);
+                        float alpha = (l_val[g] > 0.0f) ? metal::fast::exp2(m_val[g] - m_new) : 0.0f;
+                        float p     = metal::fast::exp2(score - m_new);
+                        l_val[g] = fma(l_val[g], alpha, p);
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) {
+                            acc[g][i] = fma(acc[g][i], alpha, p * vv[i]);
+                        }
+                        m_val[g] = m_new;
+                    }
+                }
+
+                // Phase 2: Split-K Tree region [PAST .. PAST + M_U - 1] — 64-bit register bitmask, SKIP non-ancestors!
+                const uint mask_lo = tree_masks[u * 2u + 0u];
+                const uint mask_hi = tree_masks[u * 2u + 1u];
+                for (uint j = sg; j < M_U; j += NSG) {
+                    bool vis = (j < 32u) ? (((mask_lo >> j) & 1u) != 0u) : (((mask_hi >> (j - 32u)) & 1u) != 0u);
+                    if (!vis) continue;
+                    uint kv_off = kv_head_base + (PAST + j) * D_U;
+                    float kv[VEC];
+                    float vv[VEC];
+                    #pragma unroll
+                    for (uint i = 0u; i < VEC; ++i) {
+                        kv[i] = float(k[kv_off + i]);
+                        vv[i] = float(v[kv_off + i]);
+                    }
+                    #pragma unroll
+                    for (uint g = 0u; g < GBLK; ++g) {
+                        float dot = 0.0f;
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) {
+                            dot = fma(qv[g][i], kv[i], dot);
+                        }
+                        float score = simd_sum(dot);
+                        float m_new = metal::max(m_val[g], score);
+                        float alpha = (l_val[g] > 0.0f) ? metal::fast::exp2(m_val[g] - m_new) : 0.0f;
+                        float p     = metal::fast::exp2(score - m_new);
+                        l_val[g] = fma(l_val[g], alpha, p);
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) {
+                            acc[g][i] = fma(acc[g][i], alpha, p * vv[i]);
+                        }
+                        m_val[g] = m_new;
+                    }
+                }
+
+                // Final in-threadgroup log-sum-exp reduction across NSG=4 simdgroups (only 2 KB shared mem!)
+                threadgroup float tg_m[NSG];
+                threadgroup float tg_l[NSG];
+                threadgroup float tg_o[NSG * D_U];
+
+                #pragma unroll
+                for (uint g = 0u; g < GBLK; ++g) {
+                    if (lane == 0u) {
+                        tg_m[sg] = m_val[g];
+                        tg_l[sg] = l_val[g];
+                    }
+                    #pragma unroll
+                    for (uint i = 0u; i < VEC; ++i) {
+                        tg_o[sg * D_U + lane * VEC + i] = acc[g][i];
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                    if (sg == 0u) {
+                        float gm = tg_m[0];
+                        #pragma unroll
+                        for (uint s = 1u; s < NSG; ++s) gm = metal::max(gm, tg_m[s]);
+                        float gl = 0.0f;
+                        float out_v[VEC];
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) out_v[i] = 0.0f;
+                        #pragma unroll
+                        for (uint s = 0u; s < NSG; ++s) {
+                            float ls = tg_l[s];
+                            if (ls > 0.0f) {
+                                float w = metal::fast::exp2(tg_m[s] - gm);
+                                gl = fma(ls, w, gl);
+                                #pragma unroll
+                                for (uint i = 0u; i < VEC; ++i) {
+                                    out_v[i] = fma(tg_o[s * D_U + lane * VEC + i], w, out_v[i]);
+                                }
+                            }
+                        }
+                        float inv_l = 1.0f / metal::max(gl, 1e-30f);
+                        uint qb = ((hq0 + g) * M_U + u) * D_U + lane * VEC;
+                        #pragma unroll
+                        for (uint i = 0u; i < VEC; ++i) {
+                            out[qb + i] = T(out_v[i] * inv_l);
+                        }
+                    }
+                    if (g + 1u < GBLK) threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
               )")) {}
 };
 
@@ -2209,7 +2368,8 @@ struct CppSiliconEngine {
         return {it_a->second, it_d->second};
     }
 
-    // Core N-layer forward pass supporting B>=1 prefill, B>=1 linear decode/spec, and B==1 tree verify!
+    // Core N-layer forward pass supporting B>=1 prefill, B>=1 linear decode/spec, B==1 tree verify,
+    // custom bitmask Tree-Causal FlashAttention (M<=64), EAGLE-3 aux layer capture, and Mirror-SD split!
     mx::array forward_layers(
         mx::array h,
         std::vector<LayerCache>& caches,
@@ -2219,15 +2379,36 @@ struct CppSiliconEngine {
         const std::optional<mx::array>& full_kv_mask_arr,
         const std::optional<std::pair<mx::array, mx::array>>& dn_tree_info,
         bool is_prefill_chunk,
-        bool stage_speculative
+        bool stage_speculative,
+        const std::optional<mx::array>& tree_bitmask_arr = std::nullopt,
+        int start_layer = 0,
+        int end_layer = -1,
+        const std::vector<int>* capture_layers = nullptr,
+        std::vector<std::optional<mx::array>>* captured_h = nullptr,
+        std::optional<mx::array>* out_raw_h = nullptr,
+        const std::optional<mx::array>& init_nx = std::nullopt
     ) {
         const int B = h.shape(0);
         const int L = h.shape(1);
         const int rep = cfg.n_heads / cfg.n_kv_heads;
         const int n_sgs = cfg.n_kv_heads * cfg.head_dim;
+        const int lay_start = std::max(0, start_layer);
+        const int lay_end = (end_layer < 0 || end_layer > cfg.n_layers) ? cfg.n_layers : end_layer;
+        if (lay_start >= lay_end) {
+            if (out_raw_h) *out_raw_h = h;
+            return init_nx.has_value() ? *init_nx : h;
+        }
 
-        auto nx = run_rmsnorm_or_fwht(h, *layers[0].in_norm_w);
-        for (int idx = 0; idx < cfg.n_layers; ++idx) {
+        const bool use_tree_flash = (
+            tree_bitmask_arr.has_value() && B == 1 && L <= 64 &&
+            (cfg.head_dim == 64 || cfg.head_dim == 128 || cfg.head_dim == 256)
+        );
+        const int scale_nano = static_cast<int>(std::llround(double(cfg.attn_scale) * 1e9));
+
+        mx::array nx = init_nx.has_value()
+            ? *init_nx
+            : run_rmsnorm_or_fwht(h, *layers[lay_start].in_norm_w);
+        for (int idx = lay_start; idx < lay_end; ++idx) {
             const auto& lw = layers[idx];
             auto& lc = caches[idx];
             auto qkv = run_proj(nx, *lw.qkv_w, lw.qkv_s, lw.qkv_b, lw.qkv_bias);
@@ -2250,12 +2431,37 @@ struct CppSiliconEngine {
                 lc.vals_buf = mx::slice_update(*lc.vals_buf, v_raw,  {0, 0, prev, 0}, {B, cfg.n_kv_heads, prev + L, cfg.head_dim});
                 lc.slot_cursor = prev + L;
 
-                auto k_view = mx::slice(*lc.keys_buf, {0, 0, 0, 0}, {B, cfg.n_kv_heads, lc.slot_cursor, cfg.head_dim});
-                auto v_view = mx::slice(*lc.vals_buf, {0, 0, 0, 0}, {B, cfg.n_kv_heads, lc.slot_cursor, cfg.head_dim});
-                auto sdpa = mx::fast::scaled_dot_product_attention(
-                    q_rope, k_view, v_view, cfg.attn_scale, -1, full_kv_mask_mode, full_kv_mask_arr
-                );
-                auto o_in = run_transpose_bhld_or_fwht(sdpa, lw);
+                std::optional<mx::array> sdpa;
+                if (use_tree_flash) {
+                    const int kv_cap = lc.keys_buf->shape(2);
+                    int32_t meta_vals[3] = {prev, L, kv_cap};
+                    mx::array meta_arr(meta_vals, {3}, mx::int32);
+                    const int gblk = (rep >= 2) ? 2 : 1;
+                    sdpa = get_kernels().tree_causal_sdpa(
+                        {q_rope, *lc.keys_buf, *lc.vals_buf, *tree_bitmask_arr, meta_arr},
+                        {{1, cfg.n_heads, L, cfg.head_dim}},
+                        {dtype},
+                        {L * 128, cfg.n_heads / gblk, 1},
+                        {128, 1, 1},
+                        {
+                            {"T", dtype},
+                            {"H_Q", cfg.n_heads},
+                            {"H_KV", cfg.n_kv_heads},
+                            {"HEAD_DIM", cfg.head_dim},
+                            {"SCALE_NANO", scale_nano},
+                        },
+                        std::nullopt,
+                        false,
+                        {}
+                    )[0];
+                } else {
+                    auto k_view = mx::slice(*lc.keys_buf, {0, 0, 0, 0}, {B, cfg.n_kv_heads, lc.slot_cursor, cfg.head_dim});
+                    auto v_view = mx::slice(*lc.vals_buf, {0, 0, 0, 0}, {B, cfg.n_kv_heads, lc.slot_cursor, cfg.head_dim});
+                    sdpa = mx::fast::scaled_dot_product_attention(
+                        q_rope, k_view, v_view, cfg.attn_scale, -1, full_kv_mask_mode, full_kv_mask_arr
+                    );
+                }
+                auto o_in = run_transpose_bhld_or_fwht(*sdpa, lw);
                 attn_out = run_proj(o_in, *lw.o_w, lw.o_s, lw.o_b, lw.o_bias);
             } else {
                 auto gate_logits = mx::add(mx::matmul(nx, *lw.gates_w_t), *lw.gates_b);
@@ -2427,7 +2633,15 @@ struct CppSiliconEngine {
                 h = std::move(h_next);
                 nx = std::move(nx_next);
             }
+            if (capture_layers && captured_h) {
+                for (size_t ci = 0; ci < capture_layers->size(); ++ci) {
+                    if ((*capture_layers)[ci] == idx) {
+                        (*captured_h)[ci] = h;
+                    }
+                }
+            }
         }
+        if (out_raw_h) *out_raw_h = h;
         return nx;
     }
 
@@ -2474,7 +2688,30 @@ struct PendingTreeVerify {
     std::vector<int32_t> toks, pars, deps;
     std::optional<mx::array> nx;  // [1, M, H] final-normed hidden
     std::optional<mx::array> pr;  // [1, M] uint32 greedy target predictions
+    std::vector<std::optional<mx::array>> captured_h;  // optional EAGLE-3 aux layer hidden states [1, M, H]
 };
+
+inline bool use_tree_flash_sdpa_env() {
+    if (const char* v = std::getenv("SILICON_TREE_FLASH_SDPA")) {
+        return std::atoi(v) != 0;
+    }
+    return true;
+}
+
+inline mx::array build_tree_bitmasks(const int32_t* pars, int M) {
+    std::vector<uint64_t> bits(M, 0ULL);
+    for (int u = 0; u < M; ++u) {
+        bits[u] = (1ULL << u);
+        const int p = pars[u];
+        if (p >= 0) bits[u] |= bits[p];
+    }
+    std::vector<uint32_t> packed(size_t(M) * 2u, 0u);
+    for (int u = 0; u < M; ++u) {
+        packed[size_t(u) * 2u + 0u] = static_cast<uint32_t>(bits[u] & 0xFFFFFFFFULL);
+        packed[size_t(u) * 2u + 1u] = static_cast<uint32_t>((bits[u] >> 32) & 0xFFFFFFFFULL);
+    }
+    return mx::array(packed.data(), {M, 2}, mx::uint32);
+}
 
 inline mx::array zeros_prefix_cols(CppSiliconEngine* eng, int rows, int past) {
     if (!eng->tree_zero_buf.has_value() || eng->tree_zero_buf->shape(1) < past) {
@@ -2499,6 +2736,8 @@ inline void copy_vec_f32(const mx::array& v, float* out) {
 }
 
 // Launch (async) one target verification sweep over an M-node tree rooted at toks[0] (the pending next token).
+// If split_layer > 0 (< n_layers), runs Layers [0..split_layer-1], copies root mid-layer hidden state to
+// out_mid_h (float32 [H]) for Apple Mirror-SD early-exit ANE handoff, then launches Layers [split_layer..N-1] async!
 int tree_verify_submit(
     CppSiliconEngine* eng,
     std::vector<LayerCache>& caches,
@@ -2506,7 +2745,10 @@ int tree_verify_submit(
     const int32_t* toks,
     const int32_t* pars,
     int M,
-    PendingTreeVerify& pv
+    PendingTreeVerify& pv,
+    const std::vector<int>* capture_layers = nullptr,
+    int split_layer = 0,
+    float* out_mid_h = nullptr
 ) {
     if (M < 1 || M > kMaxTreeNodes || !toks || !pars || pars[0] != -1) return -1;
     pv.toks.assign(toks, toks + M);
@@ -2519,32 +2761,75 @@ int tree_verify_submit(
         if (pars[u] != u - 1) chain = false;
     }
     pv.M = M;
+    pv.captured_h.clear();
+    if (capture_layers && !capture_layers->empty()) {
+        pv.captured_h.resize(capture_layers->size());
+    }
+    auto* cap_ptr = (capture_layers && !capture_layers->empty()) ? &pv.captured_h : nullptr;
+
     mx::array x(pv.toks.data(), {1, M}, mx::int32);
+    mx::array h_in = eng->embed(x);
+
+    int pos_mode = 0;
+    std::optional<mx::array> pm_opt;
+    std::string mask_mode;
+    std::optional<mx::array> float_mask;
+    std::optional<mx::array> bit_mask;
+    bool stage_spec = (M > 1);
+
     if (M == 1) {
-        pv.nx = eng->forward_layers(
-            eng->embed(x), caches, 0, eng->get_pos_lin_meta(1, offset), "", std::nullopt, std::nullopt, false, false
-        );
+        pos_mode = 0;
+        pm_opt = eng->get_pos_lin_meta(1, offset);
+        mask_mode = "";
     } else if (chain) {
-        pv.nx = eng->forward_layers(
-            eng->embed(x), caches, 0, eng->get_pos_lin_meta(M, offset), "causal", std::nullopt, std::nullopt, false, true
-        );
+        pos_mode = 0;
+        pm_opt = eng->get_pos_lin_meta(M, offset);
+        mask_mode = "causal";
     } else {
-        std::vector<float> blk(size_t(M) * M, -1e4f);
-        for (int u = 0; u < M; ++u) {
-            blk[size_t(u) * M + u] = 0.0f;
-            const int p = pars[u];
-            if (p >= 0) {
-                for (int v = 0; v <= p; ++v) {
-                    if (blk[size_t(p) * M + v] == 0.0f) blk[size_t(u) * M + v] = 0.0f;
-                }
-            }
-        }
-        auto mask = assemble_tree_mask(eng, blk, M, M, offset);
+        pos_mode = 1;
         std::vector<int32_t> pos(1 + M);
         pos[0] = M;
         for (int u = 0; u < M; ++u) pos[1 + u] = offset + pv.deps[u];
-        mx::array pm(pos.begin(), {1 + M}, mx::int32);
-        pv.nx = eng->forward_layers(eng->embed(x), caches, 1, pm, "", mask, std::nullopt, false, true);
+        pm_opt = mx::array(pos.begin(), {1 + M}, mx::int32);
+        mask_mode = "";
+        if (M <= 64 && use_tree_flash_sdpa_env()) {
+            bit_mask = build_tree_bitmasks(pars, M);
+        } else {
+            std::vector<float> blk(size_t(M) * M, -1e4f);
+            for (int u = 0; u < M; ++u) {
+                blk[size_t(u) * M + u] = 0.0f;
+                const int p = pars[u];
+                if (p >= 0) {
+                    for (int v = 0; v <= p; ++v) {
+                        if (blk[size_t(p) * M + v] == 0.0f) blk[size_t(u) * M + v] = 0.0f;
+                    }
+                }
+            }
+            float_mask = assemble_tree_mask(eng, blk, M, M, offset);
+        }
+    }
+
+    if (split_layer > 0 && split_layer < eng->cfg.n_layers) {
+        std::optional<mx::array> h_mid_raw;
+        auto nx_mid = eng->forward_layers(
+            std::move(h_in), caches, pos_mode, *pm_opt, mask_mode, float_mask, std::nullopt,
+            false, stage_spec, bit_mask, 0, split_layer, capture_layers, cap_ptr, &h_mid_raw, std::nullopt
+        );
+        mx::eval({*h_mid_raw, nx_mid});
+        if (out_mid_h) {
+            const int H = eng->cfg.hidden_size;
+            auto root_h = mx::reshape(mx::slice(*h_mid_raw, {0, 0, 0}, {1, 1, H}), {H});
+            copy_vec_f32(root_h, out_mid_h);
+        }
+        pv.nx = eng->forward_layers(
+            std::move(*h_mid_raw), caches, pos_mode, *pm_opt, mask_mode, float_mask, std::nullopt,
+            false, stage_spec, bit_mask, split_layer, eng->cfg.n_layers, capture_layers, cap_ptr, nullptr, nx_mid
+        );
+    } else {
+        pv.nx = eng->forward_layers(
+            std::move(h_in), caches, pos_mode, *pm_opt, mask_mode, float_mask, std::nullopt,
+            false, stage_spec, bit_mask, 0, eng->cfg.n_layers, capture_layers, cap_ptr, nullptr, std::nullopt
+        );
     }
     pv.pr = eng->readout_argmax(*pv.nx);
     mx::async_eval({*pv.pr});
@@ -2851,6 +3136,9 @@ struct TreeSession {
     std::vector<LayerCache> caches;
     int offset = 0;
     PendingTreeVerify pv;
+    std::vector<int> aux_layers;
+    int last_aux_len = 0;
+    std::vector<float> last_aux_h;  // [last_aux_len, aux_layers.size(), H] float32
 };
 
 }  // namespace
@@ -4259,28 +4547,106 @@ int silicon_tree_session_prefill(void* sp, const int32_t* ids, int n, float* out
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     CppSiliconEngine* eng = s->eng;
     std::optional<mx::array> h;
+    std::vector<std::optional<mx::array>> cap_h(s->aux_layers.size());
+    const bool do_cap = !s->aux_layers.empty();
+    const int H = eng->cfg.hidden_size;
+    const size_t n_aux = s->aux_layers.size();
+    if (do_cap) {
+        s->last_aux_len = n;
+        s->last_aux_h.assign(size_t(n) * n_aux * H, 0.0f);
+    }
     for (int st = 0; st < n; st += 512) {
         const int cl = std::min(512, n - st);
         mx::array xp(ids + st, {1, cl}, mx::int32);
         h = eng->forward_layers(
             eng->embed(xp), s->caches, 0, eng->get_pos_lin_meta(cl, s->offset),
-            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false,
+            std::nullopt, 0, -1,
+            do_cap ? &s->aux_layers : nullptr,
+            do_cap ? &cap_h : nullptr
         );
         mx::eval(*h);
+        if (do_cap) {
+            for (size_t ci = 0; ci < n_aux; ++ci) {
+                if (cap_h[ci].has_value()) {
+                    auto f = mx::contiguous(mx::astype(mx::reshape(*cap_h[ci], {cl, H}), mx::float32));
+                    f.eval();
+                    const float* src = f.data<float>();
+                    for (int t = 0; t < cl; ++t) {
+                        std::memcpy(
+                            s->last_aux_h.data() + ((size_t(st + t) * n_aux + ci) * H),
+                            src + size_t(t) * H,
+                            size_t(H) * sizeof(float)
+                        );
+                    }
+                    cap_h[ci].reset();
+                }
+            }
+        }
         s->offset += cl;
     }
-    const int H = eng->cfg.hidden_size;
-    auto last = mx::slice(*h, {0, h->shape(1) - 1, 0}, {1, h->shape(1), H});
+    const int last_pos = h->shape(1) - 1;
+    auto last = mx::slice(*h, {0, last_pos, 0}, {1, last_pos + 1, H});
     auto pr = eng->readout_argmax(last);
     pr.eval();
     if (out_h) copy_vec_f32(mx::reshape(last, {H}), out_h);
     return static_cast<int>(pr.data<uint32_t>()[0]);
 }
 
+int silicon_tree_session_set_aux_layers(void* sp, const int32_t* layers, int n_layers) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || n_layers < 0 || n_layers > 8) return -1;
+    s->aux_layers.clear();
+    for (int i = 0; i < n_layers; ++i) {
+        if (layers[i] < 0 || layers[i] >= s->eng->cfg.n_layers) return -2;
+        s->aux_layers.push_back(layers[i]);
+    }
+    s->last_aux_len = 0;
+    s->last_aux_h.clear();
+    return 0;
+}
+
+int silicon_tree_session_get_aux_hidden(void* sp, float* out_aux_h) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || !out_aux_h || s->last_aux_h.empty() || s->last_aux_len <= 0) return -1;
+    const size_t n_aux = s->aux_layers.size();
+    const size_t H = static_cast<size_t>(s->eng->cfg.hidden_size);
+    const size_t last_off = size_t(s->last_aux_len - 1) * n_aux * H;
+    std::memcpy(out_aux_h, s->last_aux_h.data() + last_off, n_aux * H * sizeof(float));
+    return static_cast<int>(n_aux);
+}
+
+int silicon_tree_session_get_aux_hidden_seq(void* sp, float* out_aux_h, int max_tokens) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || !out_aux_h || s->last_aux_h.empty() || s->last_aux_len <= 0) return -1;
+    const int n_tok = std::min(s->last_aux_len, max_tokens);
+    const size_t n_aux = s->aux_layers.size();
+    const size_t H = static_cast<size_t>(s->eng->cfg.hidden_size);
+    std::memcpy(out_aux_h, s->last_aux_h.data(), size_t(n_tok) * n_aux * H * sizeof(float));
+    return n_tok;
+}
+
 int silicon_tree_session_verify_submit(void* sp, const int32_t* toks, const int32_t* pars, int M) {
     auto* s = reinterpret_cast<TreeSession*>(sp);
     if (!s || s->pv.active) return -1;
-    return tree_verify_submit(s->eng, s->caches, s->offset, toks, pars, M, s->pv);
+    return tree_verify_submit(
+        s->eng, s->caches, s->offset, toks, pars, M, s->pv,
+        s->aux_layers.empty() ? nullptr : &s->aux_layers, 0, nullptr
+    );
+}
+
+// Apple Mirror-SD mid-layer split verify submit:
+// Runs Layers [0..split_layer-1], writes root mid-layer hidden state to out_mid_h (float32 [H]),
+// then immediately enqueues Layers [split_layer..N-1] asynchronously on GPU so caller can run ANE concurrently!
+int silicon_tree_session_verify_submit_split(
+    void* sp, const int32_t* toks, const int32_t* pars, int M, int split_layer, float* out_mid_h
+) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || s->pv.active) return -1;
+    return tree_verify_submit(
+        s->eng, s->caches, s->offset, toks, pars, M, s->pv,
+        s->aux_layers.empty() ? nullptr : &s->aux_layers, split_layer, out_mid_h
+    );
 }
 
 // Blocks until the submitted sweep is done. Writes accepted greedy tokens (last = bonus/next root token),
@@ -4289,13 +4655,145 @@ int silicon_tree_session_verify_wait(void* sp, int32_t* out_acc_toks, int32_t* o
     auto* s = reinterpret_cast<TreeSession*>(sp);
     if (!s || !s->pv.active || !out_acc_toks) return -1;
     int32_t nodes_buf[kMaxTreeNodes + 1];
+    int32_t* nodes_ptr = out_acc_nodes ? out_acc_nodes : nodes_buf;
     std::optional<mx::array> last_h;
     const int m = tree_verify_finish(
-        s->eng, s->caches, s->offset, s->pv, out_acc_nodes ? out_acc_nodes : nodes_buf, out_acc_toks,
+        s->eng, s->caches, s->offset, s->pv, nodes_ptr, out_acc_toks,
         out_h ? &last_h : nullptr
     );
-    if (m > 0 && out_h) copy_vec_f32(*last_h, out_h);
+    if (m > 0) {
+        if (out_h) copy_vec_f32(*last_h, out_h);
+        if (!s->aux_layers.empty() && s->pv.captured_h.size() == s->aux_layers.size()) {
+            const int H = s->eng->cfg.hidden_size;
+            const size_t n_aux = s->aux_layers.size();
+            s->last_aux_len = m;
+            s->last_aux_h.assign(size_t(m) * n_aux * H, 0.0f);
+            mx::array acc_idx(nodes_ptr, {m}, mx::int32);
+            for (size_t ci = 0; ci < n_aux; ++ci) {
+                if (s->pv.captured_h[ci].has_value()) {
+                    auto gathered = mx::take(*s->pv.captured_h[ci], acc_idx, 1);  // [1, m, H]
+                    auto f = mx::contiguous(mx::astype(mx::reshape(gathered, {m, H}), mx::float32));
+                    f.eval();
+                    const float* src = f.data<float>();
+                    for (int t = 0; t < m; ++t) {
+                        std::memcpy(
+                            s->last_aux_h.data() + ((size_t(t) * n_aux + ci) * H),
+                            src + size_t(t) * H,
+                            size_t(H) * sizeof(float)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    s->pv.captured_h.clear();
     return m;
+}
+
+// Standalone parity + latency microbenchmark for custom Metal bitmask Tree-Causal FlashAttention
+// vs MLX float-mask SDPA (`M <= 64`, arbitrary `past_len`, `H_Q`, `H_KV`, `HEAD_DIM`).
+int silicon_tree_causal_sdpa_bench(
+    int h_q,
+    int h_kv,
+    int head_dim,
+    int past_len,
+    int M,
+    int iters,
+    float* out_max_err,
+    double* out_flash_ms,
+    double* out_ref_ms
+) {
+    if (M < 1 || M > 64 || h_q <= 0 || h_kv <= 0 || (h_q % h_kv) != 0) return -1;
+    if (head_dim != 64 && head_dim != 128 && head_dim != 256) return -2;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    const auto dt = mx::float16;
+    const float scale = 1.0f / std::sqrt(float(head_dim));
+    const int scale_nano = static_cast<int>(std::llround(double(scale) * 1e9));
+    const int kv_cap = past_len + M + 64;
+
+    // Build a realistic 4-ary balanced tree of M nodes
+    std::vector<int32_t> pars(M, -1);
+    for (int u = 1; u < M; ++u) pars[u] = (u - 1) / 4;
+
+    // Compact 64-bit bitmasks [M, 2] uint32
+    mx::array bit_mask = build_tree_bitmasks(pars.data(), M);
+    int32_t meta_vals[3] = {past_len, M, kv_cap};
+    mx::array meta_arr(meta_vals, {3}, mx::int32);
+
+    // Dense [1, 1, M, past_len + M] additive float16 mask for reference MLX SDPA
+    std::vector<float> dense_m(size_t(M) * (past_len + M), 0.0f);
+    std::vector<uint64_t> bits(M, 0ULL);
+    for (int u = 0; u < M; ++u) {
+        bits[u] = (1ULL << u);
+        if (pars[u] >= 0) bits[u] |= bits[pars[u]];
+        for (int j = 0; j < M; ++j) {
+            if (((bits[u] >> j) & 1ULL) == 0ULL) {
+                dense_m[size_t(u) * (past_len + M) + past_len + j] = -1e4f;
+            }
+        }
+    }
+    mx::array ref_mask = mx::astype(mx::array(dense_m.data(), {1, 1, M, past_len + M}, mx::float32), dt);
+
+    mx::random::seed(42);
+    auto q = mx::astype(mx::random::normal({1, h_q, M, head_dim}), dt);
+    auto k_buf = mx::astype(mx::random::normal({1, h_kv, kv_cap, head_dim}), dt);
+    auto v_buf = mx::astype(mx::random::normal({1, h_kv, kv_cap, head_dim}), dt);
+    auto k_view = mx::slice(k_buf, {0, 0, 0, 0}, {1, h_kv, past_len + M, head_dim});
+    auto v_view = mx::slice(v_buf, {0, 0, 0, 0}, {1, h_kv, past_len + M, head_dim});
+    mx::eval({q, k_buf, v_buf, bit_mask, meta_arr, ref_mask});
+
+    const int gblk = ((h_q / h_kv) >= 2) ? 2 : 1;
+    auto run_flash = [&]() {
+        return get_kernels().tree_causal_sdpa(
+            {q, k_buf, v_buf, bit_mask, meta_arr},
+            {{1, h_q, M, head_dim}},
+            {dt},
+            {M * 128, h_q / gblk, 1},
+            {128, 1, 1},
+            {
+                {"T", dt},
+                {"H_Q", h_q},
+                {"H_KV", h_kv},
+                {"HEAD_DIM", head_dim},
+                {"SCALE_NANO", scale_nano},
+            },
+            std::nullopt,
+            false,
+            {}
+        )[0];
+    };
+    auto run_ref = [&]() {
+        return mx::fast::scaled_dot_product_attention(q, k_view, v_view, scale, -1, "", ref_mask);
+    };
+
+    // Warmup & exact parity check
+    auto o_flash = run_flash();
+    auto o_ref = run_ref();
+    auto diff = mx::max(mx::abs(mx::subtract(mx::astype(o_flash, mx::float32), mx::astype(o_ref, mx::float32))));
+    mx::eval({diff});
+    if (out_max_err) *out_max_err = diff.data<float>()[0];
+
+    const int n_it = std::max(1, iters);
+    for (int i = 0; i < 3; ++i) { mx::eval(run_flash()); mx::eval(run_ref()); }
+
+    auto tf0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n_it; ++i) {
+        auto o = run_flash();
+        mx::eval(o);
+    }
+    double flash_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count() / n_it;
+
+    auto tr0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n_it; ++i) {
+        auto o = run_ref();
+        mx::eval(o);
+    }
+    double ref_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tr0).count() / n_it;
+
+    if (out_flash_ms) *out_flash_ms = flash_ms;
+    if (out_ref_ms) *out_ref_ms = ref_ms;
+    return 0;
 }
 
 }  // extern "C"

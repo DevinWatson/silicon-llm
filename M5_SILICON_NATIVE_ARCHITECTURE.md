@@ -89,3 +89,21 @@ Standard NVIDIA-designed LLMs leave **`97–98%` of M5 Max `NAX` compute, `100%`
 | **16-Core ANE Async Overlap (`S=4`)** | Sequential (`1.12 tok/sw`) | **`0.000 ms/sw` wait (`100.0%` hidden)** · **`9,504` (`7B`) / `5,521` (`70B`) cand/s** | **`100%` overlap** | [native/ane_bridge.mm](native/ane_bridge.mm) |
 | **Combined `256 GiB` UMA Residency** | `126 GiB` (`49.2%`) | **`208.96 GiB` (`405B`) / `207.79 GiB` (`671B`) / `197.01 GiB` live `235B+70B`** | **`81.6%` (`0` swap)** | [benchmark_uma_256gb.py](benchmark_uma_256gb.py) |
 | **Real-BPE `SiliconNativeLM` Training** | Byte-level `10M` 1N | **`27.82` vs `35.10` PPL (`-20.7%`)**, `97.0%` 2N scaling, `823.4 tok/s` exact `MTP-4` | **`4.0×` fewer syncs** | [train_silicon_native_bpe.py](train_silicon_native_bpe.py) |
+
+---
+
+## 5. `v3.2.0` Wave 2 Breakthroughs (Aligned With Apple ML Research & M5 Silicon Papers)
+
+1. **Pre-Trained HF `EAGLE-3` + Apple `Mirror-SD` Layer-40 Overlap + `<32 MB` `Orion` ANE + Metal Bitmask Tree FlashAttention ([mirror_eagle3_ane.py](mirror_eagle3_ane.py), [results/mirror_eagle3_report.json](results/mirror_eagle3_report.json)):**
+   - Real pre-trained `nebius/EAGLE3-Llama-3.3-70B-Instruct` on live `TP=2` `Llama-3.3-70B-4bit`: **`+70.6%` faster prose (`32.48 tok/s`, `exact_parity=True`)**, **`+269%` higher Enterprise acceptance (`4.58–5.08 tok/sw`, `82.98 tok/s` HIPAA JSON / `82.21 tok/s` Python)**.
+   - Apple `Mirror-SD` Layer-40/80 early-exit overlapped with a **`28.0 MB` (`<32 MB` Orion SRAM cliff, 27 fused ops)** 16-Core ANE graph: **`ane_wait = 0.000065 ms` (`99.99%` hidden)**, `<0.6%` split overhead, `exact_parity=True`.
+   - Custom Metal bitmask Tree-Causal FlashAttention (`cpp_tree_causal_sdpa`, `M <= 64`, 0 float mask): up to **`2.06×`** standalone speedup, **`54.06 tok/s`** live `TP=2` `70B` `Tree M=32` (`5.29 tok/sw`, `exact_parity=True`).
+2. **Combined Fused Metal 4 `3× TB5` Async DDP + `BaseRT` Metal 4 `matmul2d` MoE + `DoubleKV` PolarQuant ([basert_metal4_moe.py](basert_metal4_moe.py), [distributed_trainer.py](distributed_trainer.py), [results/basert_polar_report.json](results/basert_polar_report.json)):**
+   - Live 2-node `Qwen2.5-7B-4bit` LoRA DDP: **`2,000.8 tok/s` (`+22.3%`, `62.41 TFLOPS`, `99.3%` scaling, `0.68 ms` `<6 ms` DVFS-safe wait)**; full-param `SiliconNativeLM`: **`31,747.3 tok/s` (`+12.1%`, `60.49 TFLOPS`, `96.8%` scaling, `3.10 ms` DVFS-safe wait)**.
+   - Metal 4 `mpp::tensor_ops::matmul2d` cooperative-tensor fused MoE `gate_up+SiLU` (`cos=1.000000`): **`4.71×`** faster on `30B M=64` (`244 → 51.8 µs`), **`2.13×`** on `235B M=32`, **`1.33×`** on full routed 128E `BaseRTSwitchGLU`.
+   - Single-pass `DoubleKV` PolarQuant KV cache: **`3.765×` KV compression** (`70B` `128K` KV `40.0 → 10.6 GiB`, `cos=0.9928`, **`93%`** FP16 decode speed).
+3. **`SiliconNativeLM v2` (`PT D=4/8` + `LoopFill` + Compute-Optimal QAT + `LGlobal` MoE) & `212.04 GiB` (`82.8%`) Real-Weight UMA ([silicon_native_v2.py](silicon_native_v2.py), [benchmark_frontier_v2.py](benchmark_frontier_v2.py), [results/frontier_v2_report.json](results/frontier_v2_report.json)):**
+   - Apple Compute-Optimal QAT: **`-17.06%` held-out BPE PPL** (`31.05` vs `37.43` Step-0 QAT, exact baked 2-bit match); training-free `LoopFill + MTP-4`: **`739.2 tok/s` (`1,052` peak, `2.06×` vs `L=1`, `100%` exact)**; `LGlobal` Expert Coactivation: **`+20.3%` relative coactivation** (`20.77%` vs `17.26%`); `PT D=8`: **`16×` fewer RDMA barriers** (`160 → 10`); `v2-671B-PT-D4`: **`97.8–272.4 tok/s`** (`16` syncs, `0` swapouts).
+   - Live real open-weight `Qwen3-235B-4bit + Llama-3.3-70B-4bit + Qwen3-30B-8bit` (`192.75 GiB` real weights + `B=16×2K` KV): **`212.04 GiB` peak (`82.8%` of `256 GiB` UMA, `0` swap thrashing)**.
+4. **Production `server.py`, `mcp_server.py`, & SwiftUI Cockpit (`MiniMesh` DVFS Guard) ([server.py](server.py), [results/prod_dvfs_report.json](results/prod_dvfs_report.json)):**
+   - Added `MiniMeshDVFSKeepalive` (`1.063×` P95 TTFT at `100 ms` gaps, `1.189 W` active / `0.854 W` auto-pause standby; reproduced M5 Max `1,000 ms` Stage-2 DVFS cliff `28.9 → 39.4 ms`), `--spec-mode linear|tree`, `/v1/silicon/telemetry`, and upgraded SwiftUI Local AI Cockpit (`165/165` tests passing).

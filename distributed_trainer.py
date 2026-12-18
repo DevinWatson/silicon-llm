@@ -356,8 +356,11 @@ def _train_phase(
     }
     if is_ddp and rec["exposed"]:
         mean_busy = float(np.mean(rec["busy"]))
+        max_exp_ms = 1000.0 * float(np.max(rec["exposed"]))
         out.update({
             "mean_rdma_exposed_ms": 1000.0 * float(np.mean(rec["exposed"])),
+            "max_rdma_exposed_ms": max_exp_ms,
+            "dvfs_safe_lt_6ms": bool(max_exp_ms < 6.0),
             "rdma_exposed_pct": 100.0 * sum(rec["exposed"]) / max(1e-9, dt),
             "mean_rdma_busy_ms": 1000.0 * mean_busy,
             "rdma_effective_gbs": (rec["bytes"] / max(1e-9, mean_busy)) / 1e9,
@@ -381,13 +384,21 @@ def _lora_workload(
     seq_len: int,
     lora_rank: int,
     base_params: float,
+    fused_metal4: bool = False,
 ) -> dict:
     path = MODELS_CACHE / model_name
     if not path.exists():
         raise FileNotFoundError(f"model not cached: {model_name}")
     t_load = time.perf_counter()
     model, tokenizer = load(str(path))
-    n_lora = attach_lora_adapters(model, rank=lora_rank, alpha=2.0 * lora_rank)
+    if fused_metal4:
+        from metal4_fused_kernels import attach_fused_lora_adapters
+
+        n_lora = attach_fused_lora_adapters(
+            model, rank=lora_rank, alpha=2.0 * lora_rank, dx_mode="dequant", fuse_mlp_swiglu=True
+        )
+    else:
+        n_lora = attach_lora_adapters(model, rank=lora_rank, alpha=2.0 * lora_rank)
     mx.eval(model.parameters())
     load_sec = time.perf_counter() - t_load
     trainable_params = sum(int(v.size) for _, v in tree_flatten(model.trainable_parameters()))
@@ -416,6 +427,7 @@ def _lora_workload(
         "model": model_name,
         "world_size": world_size,
         "ddp_impl": ddp_impl if is_ddp else "none",
+        "fused_metal4": bool(fused_metal4),
         "compiled_adamw": compiled_update,
         "lora_rank": lora_rank,
         "lora_modules": n_lora,
@@ -436,9 +448,11 @@ def _lora_workload(
         "node_gpu_joules": round(ph["gpu_joules"], 2),
         "mlx_peak_gib": round(ph["mlx_peak_mib"] / 1024, 2),
     }
-    for k in ("mean_rdma_exposed_ms", "rdma_exposed_pct", "mean_rdma_busy_ms", "rdma_effective_gbs", "rdma_overlap_pct", "mean_submit_phase_ms"):
+    for k in ("mean_rdma_exposed_ms", "max_rdma_exposed_ms", "rdma_exposed_pct", "mean_rdma_busy_ms", "rdma_effective_gbs", "rdma_overlap_pct", "mean_submit_phase_ms"):
         if k in ph:
             res[k] = round(ph[k], 3)
+    if "dvfs_safe_lt_6ms" in ph:
+        res["dvfs_safe_lt_6ms"] = bool(ph["dvfs_safe_lt_6ms"])
     del model, opt, vg
     _free_all()
     return res
@@ -452,6 +466,7 @@ def _native_workload(
     bucket_mib: float,
     compiled_update: bool,
     steps: int,
+    fused_metal4: bool = False,
 ) -> dict:
     cfg_big = SiliconNativeConfig(
         vocab_size=32000,
@@ -476,9 +491,16 @@ def _native_workload(
     nat_params = sum(int(v.size) for _, v in tree_flatten(nat_model.parameters()))
     nat_opt = optim.AdamW(learning_rate=3e-4)
 
-    def nat_loss(m, b):
-        tot, _main = m.loss_with_mtp(b, mtp_weight=0.35)
-        return tot
+    if fused_metal4:
+        from metal4_fused_kernels import fused_loss_with_mtp
+
+        def nat_loss(m, b):
+            tot, _main = fused_loss_with_mtp(m, b, mtp_weight=0.35)
+            return tot
+    else:
+        def nat_loss(m, b):
+            tot, _main = m.loss_with_mtp(b, mtp_weight=0.35)
+            return tot
 
     vg = nn.value_and_grad(nat_model, nat_loss)
     nat_bsz, nat_seq = 8, 512
@@ -494,6 +516,7 @@ def _native_workload(
         "model": "SiliconNativeLM-FullParam-2BitQAT-MTP4",
         "world_size": world_size,
         "ddp_impl": ddp_impl if is_ddp else "none",
+        "fused_metal4": bool(fused_metal4),
         "compiled_adamw": compiled_update,
         "physical_params_m": round(nat_params / 1e6, 2),
         "effective_params_m": round(eff_params / 1e6, 2),
@@ -511,9 +534,11 @@ def _native_workload(
         "node_gpu_joules": round(ph["gpu_joules"], 2),
         "mlx_peak_gib": round(ph["mlx_peak_mib"] / 1024, 2),
     }
-    for k in ("mean_rdma_exposed_ms", "rdma_exposed_pct", "mean_rdma_busy_ms", "rdma_effective_gbs", "rdma_overlap_pct", "mean_submit_phase_ms"):
+    for k in ("mean_rdma_exposed_ms", "max_rdma_exposed_ms", "rdma_exposed_pct", "mean_rdma_busy_ms", "rdma_effective_gbs", "rdma_overlap_pct", "mean_submit_phase_ms"):
         if k in ph:
             res[k] = round(ph[k], 3)
+    if "dvfs_safe_lt_6ms" in ph:
+        res["dvfs_safe_lt_6ms"] = bool(ph["dvfs_safe_lt_6ms"])
     del nat_model, nat_opt, vg
     _free_all()
     return res
@@ -528,6 +553,7 @@ def _worker_benchmark(
     lora_steps: int = 12,
     native_steps: int = 16,
     llama70b_steps: int = 4,
+    fused_metal4: bool = False,
 ) -> None:
     _enable_metal_wired_residency()
     is_ddp = (mode == "ddp2")
@@ -536,7 +562,12 @@ def _worker_benchmark(
     world_size = 2 if is_ddp else 1
     if compiled_update is None:
         compiled_update = (ddp_impl != "legacy")
-    out: dict[str, Any] = {"rank": rank, "ddp_impl": ddp_impl if is_ddp else "none", "bucket_mib": bucket_mib}
+    out: dict[str, Any] = {
+        "rank": rank,
+        "ddp_impl": ddp_impl if is_ddp else "none",
+        "bucket_mib": bucket_mib,
+        "fused_metal4": bool(fused_metal4),
+    }
     wl = [w.strip() for w in workloads.split(",") if w.strip()]
     if "lora7b" in wl:
         q7 = "Qwen2.5-7B-Instruct-4bit" if (MODELS_CACHE / "Qwen2.5-7B-Instruct-4bit").exists() else "Llama-3.2-1B-Instruct-4bit"
@@ -544,17 +575,22 @@ def _worker_benchmark(
             q7, rank, world_size, is_ddp, ddp_impl, rdma, bucket_mib, compiled_update,
             steps=lora_steps, batch_per_node=4, seq_len=512, lora_rank=64,
             base_params=7.61e9 if "7B" in q7 else 1.24e9,
+            fused_metal4=fused_metal4,
         )
         if rdma is not None:
             rdma.barrier()
     if "native" in wl:
-        out["native_fullparam"] = _native_workload(world_size, is_ddp, ddp_impl, rdma, bucket_mib, compiled_update, native_steps)
+        out["native_fullparam"] = _native_workload(
+            world_size, is_ddp, ddp_impl, rdma, bucket_mib, compiled_update, native_steps,
+            fused_metal4=fused_metal4,
+        )
         if rdma is not None:
             rdma.barrier()
     if "llama70b" in wl:
         out["llama70b_qlora"] = _lora_workload(
             "Llama-3.3-70B-Instruct-4bit", rank, world_size, is_ddp, ddp_impl, rdma, bucket_mib, compiled_update,
             steps=llama70b_steps, batch_per_node=2, seq_len=512, lora_rank=16, base_params=70.55e9,
+            fused_metal4=fused_metal4,
         )
         if rdma is not None:
             rdma.barrier()
@@ -684,11 +720,13 @@ def _parse_tagged(stdout: str, tag: str) -> dict[int, dict]:
 
 
 def sync_files_to_studio2() -> None:
-    for rel in ("distributed_trainer.py", "silicon_rdma.py", "native/libsilicon_rdma.dylib"):
-        subprocess.run(
-            ["scp", "-q", str(ROOT / rel), f"{STUDIO2_SSH}:~/Desktop/appleai/silicon_llm/{rel}"],
-            check=True,
-        )
+    for rel in ("distributed_trainer.py", "metal4_fused_kernels.py", "silicon_rdma.py", "native/libsilicon_rdma.dylib"):
+        p = ROOT / rel
+        if p.exists():
+            subprocess.run(
+                ["scp", "-q", str(p), f"{STUDIO2_SSH}:~/Desktop/appleai/silicon_llm/{rel}"],
+                check=True,
+            )
 
 
 ASYNC_REPORT = RESULTS_DIR / "rdma_async_ddp_report.json"
@@ -850,6 +888,9 @@ def main() -> None:
     ap.add_argument("--bucket-mib", type=float, default=64.0)
     ap.add_argument("--workloads", default="lora7b,native")
     ap.add_argument("--no-compile-update", action="store_true")
+    ap.add_argument("--fused-metal4", action="store_true", help="enable Metal 4 fused LoRA/SwiGLU/STE-2bit kernels")
+    ap.add_argument("--lora-steps", type=int, default=12)
+    ap.add_argument("--native-steps", type=int, default=16)
     ap.add_argument("--legacy-v300-report", action="store_true", help="run the original v3.0.0 benchmark flow")
     ap.add_argument("--stages", default="verify,bulk,single,ddp_legacy,ddp_overlap",
                     help="comma list of: verify,bulk,single,ddp_legacy,ddp_overlap,single70b,ddp70b")
@@ -862,6 +903,9 @@ def main() -> None:
             bucket_mib=args.bucket_mib,
             workloads=args.workloads,
             compiled_update=(False if args.no_compile_update else None),
+            lora_steps=args.lora_steps,
+            native_steps=args.native_steps,
+            fused_metal4=args.fused_metal4,
         )
         return
     if args.legacy_v300_report:

@@ -25,6 +25,9 @@
 struct ANEHandle {
     MLModel* model = nil;
     MLMultiArray* in_arr = nil;
+    MLFeatureValue* in_fv = nil;
+    MLDictionaryFeatureProvider* in_provider = nil;
+    MLPredictionOptions* pred_opts = nil;
     NSString* in_key = nil;
     NSString* out_key = nil;
     int cached_c = 0;
@@ -48,7 +51,11 @@ inline double ms_since(std::chrono::steady_clock::time_point t0) {
 }
 
 int ensure_input(ANEHandle* h, const char* in_name, int c_in, int s_in) {
-    if (h->in_arr && h->cached_c == c_in && h->cached_s == s_in) return 0;
+    NSString* req_key = [NSString stringWithUTF8String:in_name];
+    if (h->in_arr && h->in_provider && h->cached_c == c_in && h->cached_s == s_in &&
+        h->in_key && [h->in_key isEqualToString:req_key]) {
+        return 0;
+    }
     NSError* err = nil;
     NSArray<NSNumber*>* shape = @[@(c_in), @(1), @(s_in)];
     h->in_arr = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat16 error:&err];
@@ -56,9 +63,18 @@ int ensure_input(ANEHandle* h, const char* in_name, int c_in, int s_in) {
         NSLog(@"[libane_eagle] MLMultiArray alloc error: %@", err);
         return -2;
     }
+    h->in_key = req_key;
+    h->in_fv = [MLFeatureValue featureValueWithMultiArray:h->in_arr];
+    h->in_provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{h->in_key : h->in_fv} error:&err];
+    if (!h->in_provider || err) {
+        NSLog(@"[libane_eagle] MLDictionaryFeatureProvider alloc error: %@", err);
+        return -3;
+    }
+    if (!h->pred_opts) {
+        h->pred_opts = [[MLPredictionOptions alloc] init];
+    }
     h->cached_c = c_in;
     h->cached_s = s_in;
-    h->in_key = [NSString stringWithUTF8String:in_name];
     return 0;
 }
 
@@ -102,16 +118,12 @@ int copy_out(MLMultiArray* arr, uint16_t* dst, int c_out, int s_out) {
     return -6;
 }
 
-// Runs one prediction from the already-filled h->in_arr; writes "y" (and "z" if requested).
+// Runs one prediction from the already-filled h->in_arr using cached feature provider (zero per-call ObjC alloc).
 int run_predict(ANEHandle* h, uint16_t* y, int c_y, uint16_t* z, int c_z, int S) {
     @autoreleasepool {
         auto t0 = std::chrono::steady_clock::now();
         NSError* err = nil;
-        MLFeatureValue* fv = [MLFeatureValue featureValueWithMultiArray:h->in_arr];
-        MLDictionaryFeatureProvider* provider =
-            [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{h->in_key : fv} error:&err];
-        if (!provider || err) return -3;
-        id<MLFeatureProvider> res = [h->model predictionFromFeatures:provider error:&err];
+        id<MLFeatureProvider> res = [h->model predictionFromFeatures:h->in_provider options:h->pred_opts error:&err];
         if (!res || err) {
             NSLog(@"[libane_eagle] prediction error: %@", err);
             return -4;
@@ -206,6 +218,9 @@ void ane_model_free(void* handle) {
             h->in_flight.store(0);
         }
         h->in_arr = nil;
+        h->in_fv = nil;
+        h->in_provider = nil;
+        h->pred_opts = nil;
         h->model = nil;
         h->in_key = nil;
         h->out_key = nil;

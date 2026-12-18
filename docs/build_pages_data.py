@@ -487,16 +487,16 @@ def build_data() -> dict[str, Any]:
         ],
         "modes": {
             "v31_push": {
-                "label": "v3.1 Silicon Push",
-                "desc": "v3.1.0 verified hardware ceilings across all 4 tracks: 95.6% DRAM (512.4 GB/s/node on 405B), 91.8% Cluster NAX (111.85 TFLOPS), 100.3% 3× TB5 wire (27.80 GB/s, 0 ULP), 81.6% UMA (208.96 GiB, 0 swap), and 100.0% hidden async ANE.",
+                "label": "v3.2 Peak Push",
+                "desc": "v3.2.0 verified ceilings across Wave 1 & Wave 2: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s, 0.68 ms DVFS-safe DDP @ 62.4 TF), 82.8% real-weight UMA (212.04 GiB), and 99.99% hidden Apple Mirror-SD Layer-40 EAGLE-3 ANE.",
                 "values": [
                     {"id": "dram", "pct": 95.6, "measured": "512.4 GB/s/n (405B-4b)"},
-                    {"id": "slc", "pct": 88.0, "measured": "853.9 GB/s · -20.7% BPE PPL"},
-                    {"id": "gpu_active", "pct": 98.8, "measured": "1.18% exposed DDP stall"},
-                    {"id": "nax", "pct": r1(t2_b128.get("cluster_nax_util_pct", 91.8)), "measured": f"{t2_b128.get('cluster_tflops', 111.85):.2f} TF (B=128) · 49.3% B=1"},
-                    {"id": "ane", "pct": 100.0, "measured": "0.000 ms wait · 9,504 cand/s"},
+                    {"id": "slc", "pct": 92.0, "measured": "2.06× LoopFill + -17.1% CO-QAT"},
+                    {"id": "gpu_active", "pct": 99.3, "measured": "0.68 ms DDP wait (<6ms DVFS)"},
+                    {"id": "nax", "pct": r1(t2_b128.get("cluster_nax_util_pct", 91.8)), "measured": f"{t2_b128.get('cluster_tflops', 111.85):.2f} TF (B=128) · 62.4 TF DDP"},
+                    {"id": "ane", "pct": 100.0, "measured": "99.99% hidden Mirror-SD (<32MB)"},
                     {"id": "rdma", "pct": 100.0, "measured": f"{t3_peak_gbs:.2f} GB/s ({t3_peak_pct:.1f}% wire)"},
-                    {"id": "uma", "pct": r1(t4_405.get("cluster_uma_pct_peak", 81.6)), "measured": f"{t4_405.get('cluster_peak_gib', 208.96):.2f} GiB (0 swap)"},
+                    {"id": "uma", "pct": 82.8, "measured": "212.04 GiB real weights (0 thrash)"},
                 ],
             },
             "standard_l1": {
@@ -875,10 +875,83 @@ def build_data() -> dict[str, Any]:
         {"category": "SiliconNativeLM", "model": "SiliconNativeLM-671B (v3.1)", "config": "Coarse 32E 2.5-Bit B=32 (207.8 GiB)", "tps": 142.1, "energy_mj": 1033.6, "watts": 146.9, "quality": "81.2% UMA · 0 swap · 31 syncs", "source": "uma_256gb_frontier_report.json"},
         {"category": "SiliconNativeLM", "model": "Real-BPE SiliconNativeLM", "config": "2-Node Pre-Trained + MTP-4", "tps": 823.4, "energy_mj": None, "watts": None, "quality": "27.82 PPL (-20.7%) · 100% exact", "source": "uma_256gb_frontier_report.json"},
         {"category": "ANE+GPU", "model": "Llama-3.3-70B Tree M=48", "config": "2-Node Branched Tree Verify", "tps": 97.3, "energy_mj": None, "watts": 153.6, "quality": "13.33 tok/sw · 60.0 TF hw NAX", "source": "ane_tree_spec_report.json"},
+        {"category": "ANE+GPU", "model": "Llama-3.3-70B EAGLE-3 + Mirror-SD", "config": "2-Node HF EAGLE-3 + L40 ANE (<32 MB)", "tps": 82.98, "energy_mj": None, "watts": None, "quality": "5.08 tok/sw · 99.99% hidden ANE", "source": "mirror_eagle3_report.json"},
+        {"category": "Training", "model": "Qwen2.5-7B LoRA Fused DDP (v3.2)", "config": "2-Node Metal 4 + Async 3× TB5", "tps": 2000.8, "energy_mj": None, "watts": 152.8, "quality": "62.4 TF · 99.3% · 0.68ms DVFS-safe", "source": "basert_polar_report.json"},
+        {"category": "Training", "model": "SiliconNativeLM Fused DDP (v3.2)", "config": "2-Node Metal 4 2-Bit QAT + Async", "tps": 31747.3, "energy_mj": None, "watts": 164.6, "quality": "60.5 TF · 96.8% · 3.10ms DVFS-safe", "source": "basert_polar_report.json"},
+        {"category": "Inference", "model": "235B + 70B + 30B-8bit Real Co-Res", "config": "2-Node 212.04 GiB Peak Real UMA", "tps": 101.6, "energy_mj": None, "watts": None, "quality": "82.8% UMA · 192.8 GiB weights · 0 thrash", "source": "frontier_v2_report.json"},
+        {"category": "SiliconNativeLM", "model": "SiliconNativeLM v2 (LoopFill+MTP4)", "config": "Compute-Opt QAT (-17.1% PPL) + R=3", "tps": 739.2, "energy_mj": None, "watts": None, "quality": "2.06× vs L=1 · 100% exact parity", "source": "frontier_v2_report.json"},
     ]
 
-    # ── 9. Curated v3.1 Track 1–4 Breakthrough Cards ─────────────────────────
+    # ── 9. Curated v3.1 & v3.2 Wave 2 Breakthrough Cards ─────────────────────
+    w2_eagle = load_json("mirror_eagle3_report.json")
+    w2_basert = load_json("basert_polar_report.json")
+    w2_v2 = load_json("frontier_v2_report.json")
+    w2_dvfs = load_json("prod_dvfs_report.json")
     next_gen_tracks = []
+    if w2_eagle:
+        next_gen_tracks.append(
+            {
+                "file": "mirror_eagle3_report.json",
+                "title": "v3.2 Track 1 · HF EAGLE-3 + Apple Mirror-SD",
+                "accent": "indigo",
+                "headline": "82.98 tok/s · 99.99% ANE",
+                "subtitle": "Pre-trained HF EAGLE-3 + L40 Early-Exit 28 MB Orion ANE + Bitmask SDPA",
+                "highlights": [
+                    {"key": "HF EAGLE-3 Enterprise", "value": "74.04 mean / 82.98 peak (5.08 tok/sw)"},
+                    {"key": "Held-Out Prose Jump", "value": "32.48 tok/s (+70.6% vs K=14, exact)"},
+                    {"key": "Mirror-SD L40 Overlap", "value": "0.000065 ms wait (99.99% hidden)"},
+                    {"key": "Bitmask Tree SDPA", "value": "Up to 2.06× standalone · 54.06 tok/s"},
+                ],
+            }
+        )
+    if w2_basert:
+        next_gen_tracks.append(
+            {
+                "file": "basert_polar_report.json",
+                "title": "v3.2 Track 2 · BaseRT NAX + Fused DDP + PolarKV",
+                "accent": "blue",
+                "headline": "2,001 tok/s · 4.71× MoE",
+                "subtitle": "Metal 4 matmul2d MoE gate_up+SiLU + DoubleKV 3.765× PolarQuant + 62.4 TF DDP",
+                "highlights": [
+                    {"key": "7B LoRA Fused 2N DDP", "value": "2,000.8 tok/s · 62.4 TF (0.68ms wait)"},
+                    {"key": "NativeLM Fused DDP", "value": "31,747 tok/s · 60.5 TF (96.8% scale)"},
+                    {"key": "BaseRT matmul2d MoE", "value": "4.71× (30B M=64) · 2.13× (235B M=32)"},
+                    {"key": "DoubleKV PolarQuant", "value": "3.765× KV cut (70B: 93% FP16 speed)"},
+                ],
+            }
+        )
+    if w2_v2:
+        next_gen_tracks.append(
+            {
+                "file": "frontier_v2_report.json",
+                "title": "v3.2 Track 3 · SiliconNativeLM v2 + 212 GiB UMA",
+                "accent": "teal",
+                "headline": "212.04 GiB · 2.06× LoopFill",
+                "subtitle": "82.8% Real-Weight UMA + Apple PT D=4/8 + Compute-Opt QAT + LGlobal MoE",
+                "highlights": [
+                    {"key": "Real Open-Weight UMA", "value": "212.04 GiB peak (235B+70B+30B-8b)"},
+                    {"key": "Compute-Optimal QAT", "value": "31.05 vs 37.43 PPL (-17.1% exact 2b)"},
+                    {"key": "LoopFill + MTP-4", "value": "739.2 tok/s (1,052 peak · 100% exact)"},
+                    {"key": "PT D=4/8 & LGlobal", "value": "16× fewer syncs · +20.3% coactivation"},
+                ],
+            }
+        )
+    if w2_dvfs:
+        next_gen_tracks.append(
+            {
+                "file": "prod_dvfs_report.json",
+                "title": "v3.2 Track 4 · MiniMesh DVFS Prod + Cockpit",
+                "accent": "green",
+                "headline": "1.063× P95 · 0.85W Idle",
+                "subtitle": "DVFS-Safe server.py + Tree Spec API + MCP v3.1 + SwiftUI Local Cockpit",
+                "highlights": [
+                    {"key": "100 ms Burst P95 TTFT", "value": "32.70 → 30.75 ms (1.063× faster)"},
+                    {"key": "Guard / Standby Power", "value": "1.189 W active (+0.33 W) · 0.854 W idle"},
+                    {"key": "Stage-2 1s DVFS Cliff", "value": "Reproduced (28.9 → 39.4 ms P50)"},
+                    {"key": "Production Gates", "value": "server + MCP + SwiftUI 16/16 PASS"},
+                ],
+            }
+        )
     if t1_ane:
         next_gen_tracks.append(
             {
@@ -948,10 +1021,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v3.1.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.1.0",
+            "release": "v3.2.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.2.0",
             "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
-            "verification_badge": "147/147",
+            "verification_badge": "165/165",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

@@ -1,0 +1,734 @@
+{
+  "suite1_silicon_native_v2_training_loopfill_moe": {
+    "corpus": {
+      "n_docs": 2459,
+      "n_val_docs": 122,
+      "train_bytes": 9963844,
+      "val_bytes": 631836,
+      "train_tokens": 2659955,
+      "val_tokens": 166142,
+      "full_bpe_vocab": 151669,
+      "compact_vocab": 16384,
+      "val_bpe_coverage_pct": 98.238,
+      "train_bpe_coverage_pct": 99.149,
+      "val_bytes_per_token": 3.806
+    },
+    "qat_ablation": {
+      "compute_optimal_qat": {
+        "arm": "compute_optimal_qat",
+        "physical_params_m": 40.13,
+        "effective_params_m": 54.32,
+        "core_bf16_mb": 14.19,
+        "core_2bit_mb": 2.22,
+        "physical_layers": 12,
+        "effective_depth": 20,
+        "pt_num_tracks": 2,
+        "pt_sync_depth": 4,
+        "pt_sync_payload_ratio": 0.5,
+        "tp2_rdma_barriers": 5,
+        "world_size": 2,
+        "steps": 350,
+        "batch_per_node": 16,
+        "seq_len": 512,
+        "total_train_tokens": 5734400,
+        "train_sec_timed": 120.57,
+        "cluster_train_tok_per_sec": 47425.9,
+        "mean_allreduce_ms": 6.901,
+        "train_loss_last20": 2.8715,
+        "baked_2bit_linears": 180,
+        "pre_bake_heldout_ppl": 31.046,
+        "heldout_nll": 3.4355,
+        "heldout_ppl": 31.046,
+        "heldout_tokens": 102400,
+        "schedule": {
+          "total_steps": 350,
+          "total_tokens": 5734400,
+          "param_bytes_2bit": 12540625,
+          "tokens_per_param_byte": 0.457,
+          "qat_fraction": 0.25,
+          "warmup_steps": 28,
+          "qat_start_step": 262,
+          "qat_steps": 88
+        },
+        "loopfill_decode_bench": {
+          "prompts": 4,
+          "decode_tokens": 96,
+          "all_mtp4_exact_lossless": true,
+          "all_loopfill_pure_exact_lossless": true,
+          "all_loopfill_hybrid_exact_lossless": true,
+          "mean_greedy_tps": 358.89,
+          "mean_mtp4_tps": 491.96,
+          "mean_mtp4_tok_per_sweep": 2.643,
+          "mean_loopfill_pure_tps": 447.27,
+          "mean_loopfill_pure_tok_per_sweep": 1.735,
+          "mean_loopfill_hybrid_tps": 739.24,
+          "mean_loopfill_hybrid_tok_per_sweep": 3.002,
+          "loopfill_pure_speedup_vs_greedy": 1.246,
+          "loopfill_hybrid_speedup_vs_greedy": 2.06,
+          "loopfill_hybrid_speedup_vs_mtp4": 1.503,
+          "rows": [
+            {
+              "greedy_tps": 350.69,
+              "mtp4_tps": 486.3,
+              "mtp4_tok_per_sweep": 2.065,
+              "mtp4_exact_parity": true,
+              "loopfill_pure_tps": 488.15,
+              "loopfill_pure_tok_per_sweep": 1.696,
+              "loopfill_pure_exact_parity": true,
+              "loopfill_pure_suffix_hits": 38,
+              "loopfill_pure_r1_hits": 1,
+              "loopfill_hybrid_tps": 607.54,
+              "loopfill_hybrid_tok_per_sweep": 2.375,
+              "loopfill_hybrid_exact_parity": true,
+              "loopfill_hybrid_suffix_hits": 35,
+              "loopfill_hybrid_mtp_hits": 20
+            },
+            {
+              "greedy_tps": 372.54,
+              "mtp4_tps": 511.96,
+              "mtp4_tok_per_sweep": 2.436,
+              "mtp4_exact_parity": true,
+              "loopfill_pure_tps": 332.15,
+              "loopfill_pure_tok_per_sweep": 1.418,
+              "loopfill_pure_exact_parity": true,
+              "loopfill_pure_suffix_hits": 28,
+              "loopfill_pure_r1_hits": 0,
+              "loopfill_hybrid_tps": 552.82,
+              "loopfill_hybrid_tok_per_sweep": 2.436,
+              "loopfill_hybrid_exact_parity": true,
+              "loopfill_hybrid_suffix_hits": 18,
+              "loopfill_hybrid_mtp_hits": 38
+            },
+            {
+              "greedy_tps": 362.22,
+              "mtp4_tps": 472.69,
+              "mtp4_tok_per_sweep": 2.794,
+              "mtp4_exact_parity": true,
+              "loopfill_pure_tps": 445.15,
+              "loopfill_pure_tok_per_sweep": 1.667,
+              "loopfill_pure_exact_parity": true,
+              "loopfill_pure_suffix_hits": 37,
+              "loopfill_pure_r1_hits": 1,
+              "loopfill_hybrid_tps": 744.57,
+              "loopfill_hybrid_tok_per_sweep": 2.879,
+              "loopfill_hybrid_exact_parity": true,
+              "loopfill_hybrid_suffix_hits": 35,
+              "loopfill_hybrid_mtp_hits": 27
+            },
+            {
+              "greedy_tps": 350.13,
+              "mtp4_tps": 496.88,
+              "mtp4_tok_per_sweep": 3.276,
+              "mtp4_exact_parity": true,
+              "loopfill_pure_tps": 523.64,
+              "loopfill_pure_tok_per_sweep": 2.159,
+              "loopfill_pure_exact_parity": true,
+              "loopfill_pure_suffix_hits": 51,
+              "loopfill_pure_r1_hits": 0,
+              "loopfill_hybrid_tps": 1052.02,
+              "loopfill_hybrid_tok_per_sweep": 4.318,
+              "loopfill_hybrid_exact_parity": true,
+              "loopfill_hybrid_suffix_hits": 49,
+              "loopfill_hybrid_mtp_hits": 24
+            }
+          ]
+        }
+      },
+      "step0_naive_2bit_qat": {
+        "arm": "step0_naive_2bit_qat",
+        "physical_params_m": 40.13,
+        "effective_params_m": 54.32,
+        "core_bf16_mb": 14.19,
+        "core_2bit_mb": 2.22,
+        "physical_layers": 12,
+        "effective_depth": 20,
+        "pt_num_tracks": 2,
+        "pt_sync_depth": 4,
+        "pt_sync_payload_ratio": 0.5,
+        "tp2_rdma_barriers": 5,
+        "world_size": 2,
+        "steps": 350,
+        "batch_per_node": 16,
+        "seq_len": 512,
+        "total_train_tokens": 5734400,
+        "train_sec_timed": 124.92,
+        "cluster_train_tok_per_sec": 45772.8,
+        "mean_allreduce_ms": 6.914,
+        "train_loss_last20": 3.1436,
+        "baked_2bit_linears": 180,
+        "pre_bake_heldout_ppl": 37.433,
+        "heldout_nll": 3.6226,
+        "heldout_ppl": 37.433,
+        "heldout_tokens": 102400
+      },
+      "ppl_delta_compute_opt_vs_step0": -6.387,
+      "ppl_pct_change": -17.06
+    },
+    "loopfill_decode": {
+      "prompts": 4,
+      "decode_tokens": 96,
+      "all_mtp4_exact_lossless": true,
+      "all_loopfill_pure_exact_lossless": true,
+      "all_loopfill_hybrid_exact_lossless": true,
+      "mean_greedy_tps": 358.89,
+      "mean_mtp4_tps": 491.96,
+      "mean_mtp4_tok_per_sweep": 2.643,
+      "mean_loopfill_pure_tps": 447.27,
+      "mean_loopfill_pure_tok_per_sweep": 1.735,
+      "mean_loopfill_hybrid_tps": 739.24,
+      "mean_loopfill_hybrid_tok_per_sweep": 3.002,
+      "loopfill_pure_speedup_vs_greedy": 1.246,
+      "loopfill_hybrid_speedup_vs_greedy": 2.06,
+      "loopfill_hybrid_speedup_vs_mtp4": 1.503,
+      "rows": [
+        {
+          "greedy_tps": 350.69,
+          "mtp4_tps": 486.3,
+          "mtp4_tok_per_sweep": 2.065,
+          "mtp4_exact_parity": true,
+          "loopfill_pure_tps": 488.15,
+          "loopfill_pure_tok_per_sweep": 1.696,
+          "loopfill_pure_exact_parity": true,
+          "loopfill_pure_suffix_hits": 38,
+          "loopfill_pure_r1_hits": 1,
+          "loopfill_hybrid_tps": 607.54,
+          "loopfill_hybrid_tok_per_sweep": 2.375,
+          "loopfill_hybrid_exact_parity": true,
+          "loopfill_hybrid_suffix_hits": 35,
+          "loopfill_hybrid_mtp_hits": 20
+        },
+        {
+          "greedy_tps": 372.54,
+          "mtp4_tps": 511.96,
+          "mtp4_tok_per_sweep": 2.436,
+          "mtp4_exact_parity": true,
+          "loopfill_pure_tps": 332.15,
+          "loopfill_pure_tok_per_sweep": 1.418,
+          "loopfill_pure_exact_parity": true,
+          "loopfill_pure_suffix_hits": 28,
+          "loopfill_pure_r1_hits": 0,
+          "loopfill_hybrid_tps": 552.82,
+          "loopfill_hybrid_tok_per_sweep": 2.436,
+          "loopfill_hybrid_exact_parity": true,
+          "loopfill_hybrid_suffix_hits": 18,
+          "loopfill_hybrid_mtp_hits": 38
+        },
+        {
+          "greedy_tps": 362.22,
+          "mtp4_tps": 472.69,
+          "mtp4_tok_per_sweep": 2.794,
+          "mtp4_exact_parity": true,
+          "loopfill_pure_tps": 445.15,
+          "loopfill_pure_tok_per_sweep": 1.667,
+          "loopfill_pure_exact_parity": true,
+          "loopfill_pure_suffix_hits": 37,
+          "loopfill_pure_r1_hits": 1,
+          "loopfill_hybrid_tps": 744.57,
+          "loopfill_hybrid_tok_per_sweep": 2.879,
+          "loopfill_hybrid_exact_parity": true,
+          "loopfill_hybrid_suffix_hits": 35,
+          "loopfill_hybrid_mtp_hits": 27
+        },
+        {
+          "greedy_tps": 350.13,
+          "mtp4_tps": 496.88,
+          "mtp4_tok_per_sweep": 3.276,
+          "mtp4_exact_parity": true,
+          "loopfill_pure_tps": 523.64,
+          "loopfill_pure_tok_per_sweep": 2.159,
+          "loopfill_pure_exact_parity": true,
+          "loopfill_pure_suffix_hits": 51,
+          "loopfill_pure_r1_hits": 0,
+          "loopfill_hybrid_tps": 1052.02,
+          "loopfill_hybrid_tok_per_sweep": 4.318,
+          "loopfill_hybrid_exact_parity": true,
+          "loopfill_hybrid_suffix_hits": 49,
+          "loopfill_hybrid_mtp_hits": 24
+        }
+      ]
+    },
+    "moe_coactivation": {
+      "lglobal": {
+        "balance_mode": "global",
+        "num_experts": 16,
+        "top_k": 2,
+        "steps": 180,
+        "heldout_nll": 4.4507,
+        "heldout_ppl": 85.691,
+        "heldout_tokens": 65536,
+        "coactivation": {
+          "consecutive_coactivation_pct": 20.77,
+          "top_k": 2,
+          "unique_experts_per_sweep": {
+            "L=1": 2.0,
+            "L=4": 5.95,
+            "L=8": 8.89,
+            "L=12": 10.63
+          }
+        }
+      },
+      "lmicro": {
+        "balance_mode": "micro",
+        "num_experts": 16,
+        "top_k": 2,
+        "steps": 180,
+        "heldout_nll": 4.457,
+        "heldout_ppl": 86.225,
+        "heldout_tokens": 65536,
+        "coactivation": {
+          "consecutive_coactivation_pct": 17.26,
+          "top_k": 2,
+          "unique_experts_per_sweep": {
+            "L=1": 2.0,
+            "L=4": 6.2,
+            "L=8": 9.42,
+            "L=12": 11.29
+          }
+        }
+      },
+      "coactivation_pct_gain": 3.51,
+      "l8_unique_experts_reduction": 0.53,
+      "l12_unique_experts_reduction": 0.66
+    }
+  },
+  "timestamp": "2026-12-18T15:25:22Z",
+  "suite2_pt_d4_frontier_rdma": {
+    "barrier_shootout_16l": {
+      "standard_sequential_32b": {
+        "decode_step_ms": 1.477,
+        "decode_tps": 677.1,
+        "rdma_barriers": 32,
+        "sync_payload_dim": 512,
+        "effective_depth": 16
+      },
+      "v1_parallel_sync2_8b": {
+        "decode_step_ms": 1.169,
+        "decode_tps": 855.6,
+        "rdma_barriers": 8,
+        "sync_payload_dim": 512,
+        "effective_depth": 16
+      },
+      "v2_pt_d4_4b": {
+        "decode_step_ms": 1.307,
+        "decode_tps": 765.4,
+        "rdma_barriers": 4,
+        "sync_payload_dim": 256,
+        "effective_depth": 16
+      },
+      "v2_vs_standard_barrier_reduction_x": 8.0,
+      "v2_vs_standard_latency_speedup_x": 1.13,
+      "v2_vs_v1_latency_speedup_x": 0.894
+    },
+    "frontier_models": {
+      "std70b_seq": {
+        "name": "Standard-70B-4bit-Sequential",
+        "sync_mode": "sequential",
+        "pt_sync_depth": 1,
+        "rdma_barriers_per_sweep": 160,
+        "sync_payload_dim": 8192,
+        "measured_weight_gib_cluster": 33.87,
+        "measured_kv_gib_cluster": 5.0,
+        "cluster_active_gib": 38.87,
+        "cluster_peak_gib": 39.04,
+        "cluster_uma_pct_peak": 15.3,
+        "node_peak_gib": [
+          19.521,
+          19.521
+        ],
+        "swap": [
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          },
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          }
+        ],
+        "runs": {
+          "L1_B1": {
+            "B": 1,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 41.14,
+            "positions_per_sec": 24.33,
+            "rdma_barriers_per_sweep": 160,
+            "sync_payload_dim": 8192,
+            "node_gpu_watts": 24.96,
+            "finite_output": true,
+            "cluster_gpu_watts": 46.7
+          },
+          "LoopFill_L8_B1": {
+            "B": 1,
+            "L": 8,
+            "kv_ctx": 1024,
+            "sweep_ms": 49.28,
+            "positions_per_sec": 162.44,
+            "rdma_barriers_per_sweep": 160,
+            "sync_payload_dim": 8192,
+            "node_gpu_watts": 53.46,
+            "finite_output": true,
+            "cluster_gpu_watts": 103.81
+          },
+          "Batched_B16": {
+            "B": 16,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 63.51,
+            "positions_per_sec": 252.13,
+            "rdma_barriers_per_sweep": 160,
+            "sync_payload_dim": 8192,
+            "node_gpu_watts": 59.39,
+            "finite_output": true,
+            "cluster_gpu_watts": 107.88
+          }
+        }
+      },
+      "v2_70b_pt_d4": {
+        "name": "SiliconNativeLM-v2-70B-PT-D4-4bit",
+        "sync_mode": "pt",
+        "pt_sync_depth": 4,
+        "rdma_barriers_per_sweep": 20,
+        "sync_payload_dim": 4096,
+        "measured_weight_gib_cluster": 16.93,
+        "measured_kv_gib_cluster": 5.0,
+        "cluster_active_gib": 21.93,
+        "cluster_peak_gib": 22.21,
+        "cluster_uma_pct_peak": 8.7,
+        "node_peak_gib": [
+          11.106,
+          11.106
+        ],
+        "swap": [
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          },
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          }
+        ],
+        "runs": {
+          "L1_B1": {
+            "B": 1,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 20.94,
+            "positions_per_sec": 47.77,
+            "rdma_barriers_per_sweep": 20,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 22.07,
+            "finite_output": true,
+            "cluster_gpu_watts": 39.87
+          },
+          "LoopFill_L8_B1": {
+            "B": 1,
+            "L": 8,
+            "kv_ctx": 1024,
+            "sweep_ms": 23.46,
+            "positions_per_sec": 342.19,
+            "rdma_barriers_per_sweep": 20,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 73.3,
+            "finite_output": true,
+            "cluster_gpu_watts": 122.9
+          },
+          "Batched_B16": {
+            "B": 16,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 32.54,
+            "positions_per_sec": 492.54,
+            "rdma_barriers_per_sweep": 20,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 63.49,
+            "finite_output": true,
+            "cluster_gpu_watts": 118.11
+          }
+        }
+      },
+      "v2_70b_pt_d8": {
+        "name": "SiliconNativeLM-v2-70B-PT-D8-4bit",
+        "sync_mode": "pt",
+        "pt_sync_depth": 8,
+        "rdma_barriers_per_sweep": 10,
+        "sync_payload_dim": 4096,
+        "measured_weight_gib_cluster": 16.93,
+        "measured_kv_gib_cluster": 5.0,
+        "cluster_active_gib": 21.93,
+        "cluster_peak_gib": 22.21,
+        "cluster_uma_pct_peak": 8.7,
+        "node_peak_gib": [
+          11.106,
+          11.106
+        ],
+        "swap": [
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          },
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          }
+        ],
+        "runs": {
+          "L1_B1": {
+            "B": 1,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 20.3,
+            "positions_per_sec": 49.31,
+            "rdma_barriers_per_sweep": 10,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 20.76,
+            "finite_output": true,
+            "cluster_gpu_watts": 38.88
+          },
+          "LoopFill_L8_B1": {
+            "B": 1,
+            "L": 8,
+            "kv_ctx": 1024,
+            "sweep_ms": 22.96,
+            "positions_per_sec": 350.11,
+            "rdma_barriers_per_sweep": 10,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 70.25,
+            "finite_output": true,
+            "cluster_gpu_watts": 119.82
+          },
+          "Batched_B16": {
+            "B": 16,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 31.67,
+            "positions_per_sec": 507.04,
+            "rdma_barriers_per_sweep": 10,
+            "sync_payload_dim": 4096,
+            "node_gpu_watts": 64.17,
+            "finite_output": true,
+            "cluster_gpu_watts": 120.79
+          }
+        }
+      },
+      "v2_671b_pt_d4_moe": {
+        "name": "SiliconNativeLM-v2-671B-PT-D4-CoarseMoE-2.5bit",
+        "sync_mode": "pt",
+        "pt_sync_depth": 4,
+        "rdma_barriers_per_sweep": 16,
+        "sync_payload_dim": 3584,
+        "measured_weight_gib_cluster": 97.38,
+        "measured_kv_gib_cluster": 8.0,
+        "cluster_active_gib": 105.39,
+        "cluster_peak_gib": 105.66,
+        "cluster_uma_pct_peak": 41.3,
+        "node_peak_gib": [
+          52.83,
+          52.83
+        ],
+        "swap": [
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          },
+          {
+            "swapouts_delta_pages": 0,
+            "swapins_delta_pages": 0,
+            "pageouts_delta_pages": 0,
+            "swap_used_delta_mib": 0.0,
+            "swap_thrashing": false
+          }
+        ],
+        "runs": {
+          "L1_B1": {
+            "B": 1,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 10.28,
+            "positions_per_sec": 97.84,
+            "rdma_barriers_per_sweep": 16,
+            "sync_payload_dim": 3584,
+            "node_gpu_watts": 27.8,
+            "finite_output": true,
+            "cluster_gpu_watts": 50.12
+          },
+          "LoopFill_L8_B1": {
+            "B": 1,
+            "L": 8,
+            "kv_ctx": 1024,
+            "sweep_ms": 36.72,
+            "positions_per_sec": 218.26,
+            "rdma_barriers_per_sweep": 16,
+            "sync_payload_dim": 3584,
+            "node_gpu_watts": 58.84,
+            "finite_output": true,
+            "cluster_gpu_watts": 108.6
+          },
+          "Batched_B16": {
+            "B": 16,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 64.19,
+            "positions_per_sec": 249.64,
+            "rdma_barriers_per_sweep": 16,
+            "sync_payload_dim": 3584,
+            "node_gpu_watts": 68.97,
+            "finite_output": true,
+            "cluster_gpu_watts": 128.6
+          },
+          "Batched_B32": {
+            "B": 32,
+            "L": 1,
+            "kv_ctx": 1024,
+            "sweep_ms": 117.56,
+            "positions_per_sec": 272.37,
+            "rdma_barriers_per_sweep": 16,
+            "sync_payload_dim": 3584,
+            "node_gpu_watts": 77.46,
+            "finite_output": true,
+            "cluster_gpu_watts": 148.95
+          }
+        }
+      }
+    }
+  },
+  "suite3_real_open_weight_256gb_uma": {
+    "real_open_weights_cluster_gib": 192.75,
+    "cluster_active_gib_coresident": 208.82,
+    "cluster_peak_gib": 212.04,
+    "cluster_uma_pct_active": 81.6,
+    "cluster_uma_pct_peak": 82.8,
+    "node_active_gib": [
+      104.41,
+      104.41
+    ],
+    "node_peak_gib": [
+      106.022,
+      106.022
+    ],
+    "node_os_wired_gib": [
+      115.807,
+      108.8
+    ],
+    "swap": [
+      {
+        "swapouts_delta_pages": 64,
+        "swapins_delta_pages": 0,
+        "pageouts_delta_pages": 287,
+        "swap_used_delta_mib": 1.0,
+        "swap_thrashing": false
+      },
+      {
+        "swapouts_delta_pages": 0,
+        "swapins_delta_pages": 0,
+        "pageouts_delta_pages": 63,
+        "swap_used_delta_mib": 0.0,
+        "swap_thrashing": false
+      }
+    ],
+    "models_rank0": {
+      "Qwen3-235B-A22B-4bit": {
+        "active_params": 22000000000.0,
+        "weights_node_gib": 61.919,
+        "load_shard_sec": 9.26
+      },
+      "Llama-3.3-70B-Instruct-4bit": {
+        "active_params": 70600000000.0,
+        "weights_node_gib": 19.033,
+        "load_shard_sec": 3.06
+      },
+      "Qwen3-30B-A3B-8bit": {
+        "active_params": 3300000000.0,
+        "weights_node_gib": 15.421,
+        "load_shard_sec": 2.5
+      }
+    },
+    "enterprise_l1": {
+      "Qwen3-235B-A22B-4bit": {
+        "prompt": "You are a senior systems architect. Explain in 3 concise bullet points how RDMA over Thunderbolt 5 eliminates TCP/IP stack overhead for tensor-parallel LLM inference:",
+        "generated_text": " \n\n- \n\n- \n\n- \n\nCertainly! Here's how RDMA over Thunderbolt 5 eliminates TCP/IP stack overhead for tensor-parallel LLM inference:\n\n-",
+        "prefill_sec": 0.205,
+        "l1_decode_tps": 39.79,
+        "node_gpu_watts": 27.92
+      },
+      "Llama-3.3-70B-Instruct-4bit": {
+        "prompt": "Write a clean, production-ready Python function `ring_allreduce_chunks(chunks: list[bytes])` with type annotations and a brief docstring:",
+        "generated_text": " \n- The function should take a list of byte chunks as input.\n- It should perform an all-reduce operation on the chunks, i.e., it should concatenate",
+        "prefill_sec": 0.139,
+        "l1_decode_tps": 22.29,
+        "node_gpu_watts": 22.42
+      },
+      "Qwen3-30B-A3B-8bit": {
+        "prompt": "Summarize the three primary bottlenecks in serving a 235B Mixture-of-Experts model at batch size 16 on Apple Silicon Unified Memory:",
+        "generated_text": " 1) Memory bandwidth limitations, 2) CPU-GPU communication overhead, and 3) Inefficient memory layout for sparse operations. Then, explain how the",
+        "prefill_sec": 0.127,
+        "l1_decode_tps": 101.62,
+        "node_gpu_watts": 17.04
+      }
+    },
+    "fleets": {
+      "Qwen3-235B-A22B-4bit": {
+        "batch": 16,
+        "prompt_len": 2048,
+        "kv_node_gib": 2.972,
+        "prefill_tok_per_sec": 1536.3,
+        "decode_aggregate_tok_per_sec": 30.59,
+        "decode_per_user_tok_per_sec": 1.91,
+        "decode_node_gpu_watts": 20.32
+      },
+      "Llama-3.3-70B-Instruct-4bit": {
+        "batch": 16,
+        "prompt_len": 2048,
+        "kv_node_gib": 5.059,
+        "prefill_tok_per_sec": 715.0,
+        "decode_aggregate_tok_per_sec": 31.74,
+        "decode_per_user_tok_per_sec": 1.98,
+        "decode_node_gpu_watts": 629.28
+      }
+    },
+    "hf_frontier_catalog_probe": {
+      "mlx-community/GLM-5.3-Flash-4bit": {
+        "size_gib": 190.0
+      },
+      "mlx-community/MiniMax-M3.1-Flash-oQ3.5e-mtp": {
+        "size_gib": 198.7
+      },
+      "mlx-community/MiniMax-M3.1-Flash-oQ3e-mtp": {
+        "size_gib": 182.7
+      },
+      "mlx-community/MiniMax-M3.1-Flash-Text-3bit": {
+        "size_gib": 173.7
+      },
+      "local_hub_cached_studio1": {
+        "mlx-community/MiniMax-M2.7-3bit": {
+          "size_gib": 93.21
+        },
+        "mlx-community/Qwen3.5-122B-A10B-5bit": {
+          "size_gib": 79.03
+        }
+      }
+    }
+  }
+}

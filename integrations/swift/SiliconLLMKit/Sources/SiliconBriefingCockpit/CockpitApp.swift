@@ -33,7 +33,7 @@ final class CockpitViewModel: ObservableObject {
         ),
         BriefingScenario(
             id: "frontier235b",
-            badge: "Sovereign Pod • 235B MoE",
+            badge: "Private Local Pod • 235B MoE",
             title: "Qwen3-235B-A22B on 2x Mac Studio (3x TB5)",
             prompt: "Synthesize M&A regulatory risk matrix across 48K-token FINRA & SEC 10-K filings for internal investment committee (MNPI restricted — zero external cloud egress).",
             requiresSQLOrOpenWeights: true,
@@ -73,13 +73,59 @@ final class CockpitViewModel: ObservableObject {
     @Published var liveResponsePreview: String = "{\"mrn\":\"884129\",\"icd10\":\"I50.21\",\"medications\":[\"Sacubitril/Valsartan\",\"Empagliflozin\"],\"followup_days\":7,\"high_risk\":true}"
     @Published var isExecutingLive: Bool = false
     @Published var liveTelemetryBadge: String? = nil
+    @Published var dvfsProtected: Bool = true
+    @Published var dvfsStatusPillLabel: String = "MiniMesh <6ms DVFS Guard • Armed (4.0 ms)"
 
     private let router = HybridAIRouter()
     private let tcoCalc = EnterpriseTCOCalculator()
     let availability: ApplePlatformModelAvailability
 
+    private struct SiliconTelemetryEndpointResponse: Decodable {
+        struct DVFSKeepaliveInfo: Decodable {
+            let enabled: Bool
+            let protected: Bool
+            let state: String
+            let interval_ms: Double
+            let pulses_sent: Int?
+        }
+        let dvfs_keepalive: DVFSKeepaliveInfo?
+        let uma_active_gib: Double?
+        let cluster_swap_mib: Double?
+        let nax_util_pct: Double?
+    }
+
     init() {
         self.availability = router.probePlatformAvailability()
+    }
+
+    func refreshSiliconTelemetry(baseURL: URL = URL(string: "http://127.0.0.1:8080")!) {
+        let endpoint = baseURL.appendingPathComponent("v1/silicon/telemetry")
+        Task {
+            var req = URLRequest(url: endpoint)
+            req.timeoutInterval = 1.5
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    return
+                }
+                let decoded = try JSONDecoder().decode(SiliconTelemetryEndpointResponse.self, from: data)
+                if let dvfs = decoded.dvfs_keepalive {
+                    self.dvfsProtected = dvfs.protected
+                    if dvfs.protected {
+                        self.dvfsStatusPillLabel = String(
+                            format: "MiniMesh <6ms Guard • ACTIVE (%.1f ms)",
+                            dvfs.interval_ms
+                        )
+                    } else if dvfs.state == "paused_idle" {
+                        self.dvfsStatusPillLabel = "MiniMesh <6ms Guard • IDLE PAUSE (0 W)"
+                    } else {
+                        self.dvfsStatusPillLabel = "MiniMesh <6ms Guard • OFF"
+                    }
+                }
+            } catch {
+                // Keep armed default when local server is not currently running
+            }
+        }
     }
 
     func runLiveOnSovereignCluster() {
@@ -103,8 +149,9 @@ final class CockpitViewModel: ObservableObject {
                         tel.millijoulesPerToken
                     )
                 } else {
-                    self.liveTelemetryBadge = "LIVE • Sovereign Response Received"
+                    self.liveTelemetryBadge = "LIVE • Private Local Response Received"
                 }
+                self.refreshSiliconTelemetry()
             } catch {
                 self.liveTelemetryBadge = "Server offline — run: python server.py --model Llama-3.3-70B-Instruct-4bit --draft-model Llama-3.2-1B-Instruct-4bit --draft-k 14 --tp2"
             }
@@ -169,10 +216,15 @@ struct CockpitDashboardView: View {
         .frame(minWidth: 1380, minHeight: 860)
         .background(bgGradient)
         .preferredColorScheme(.dark)
+        .task {
+            if !isSnapshotMode {
+                vm.refreshSiliconTelemetry()
+            }
+        }
     }
 
     private var headerBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Image(systemName: "cpu.fill")
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(.cyan)
@@ -180,11 +232,11 @@ struct CockpitDashboardView: View {
                 .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("SiliconLLM • Apple Enterprise Sovereign AI Briefing Cockpit")
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                Text("SiliconLLM v3.1 • Apple Enterprise Private Local AI Briefing Cockpit")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Text("3-Tier Hybrid Architecture (FoundationModels ANE + Dual-M5 Max 3x TB5 240 Gbps RDMA + Private Cloud Compute)")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.68))
             }
 
@@ -197,8 +249,14 @@ struct CockpitDashboardView: View {
                 tint: .green
             )
             statusPill(
+                icon: "waveform.path.ecg",
+                label: vm.dvfsStatusPillLabel,
+                active: vm.dvfsProtected,
+                tint: vm.dvfsProtected ? .mint : .orange
+            )
+            statusPill(
                 icon: "bolt.horizontal.circle.fill",
-                label: "Silicon3RailRDMA • 240 Gbps (27.7 GB/s)",
+                label: "Silicon3RailRDMA • 27.8 GB/s",
                 active: true,
                 tint: .cyan
             )
@@ -318,8 +376,8 @@ struct CockpitDashboardView: View {
                     tierRow(
                         tier: .sovereignSiliconLLM,
                         selected: dec.selectedTier == .sovereignSiliconLLM,
-                        title: "Tier 2 • Sovereign SiliconLLM (Metal 4 NAX + 3x TB5 240 Gbps RDMA Pod)",
-                        subtitle: "Zero External Egress • HIPAA/FINRA/ITAR • 0.5B–235B Open Weights • 74.7% O(1) KV Savings",
+                        title: "Tier 2 • Private Local SiliconLLM (Metal 4 NAX + 3x TB5 240 Gbps RDMA Pod)",
+                        subtitle: "Zero External Egress • HIPAA/FINRA/ITAR • 0.5B–671B Open Weights • 74.7% O(1) KV Savings",
                         accent: .cyan
                     )
                     tierRow(
@@ -435,21 +493,21 @@ struct CockpitDashboardView: View {
                                 tint: .cyan
                             )
                             metricTile(
-                                label: "GPU + 16C ANE OVERLAP",
-                                value: "137.6 TFLOPS",
-                                detail: "2.03x • 98% GPU Retain",
+                                label: "METAL 4 NAX KERNELS",
+                                value: "111.9 TFLOPS",
+                                detail: "91.8% NAX • Fused MPP",
                                 tint: .green
                             )
                             metricTile(
-                                label: "3X TB5 DDP TRAINING",
-                                value: "100.2% Scale",
-                                detail: "18.9 GB/s • 51.3 TFLOPS",
+                                label: "3X TB5 RDMA FABRIC",
+                                value: "27.8 GB/s",
+                                detail: "100.3% 3x TB5 Pipelined",
                                 tint: .mint
                             )
                             metricTile(
-                                label: "SILICONNATIVELM 70B",
-                                value: "236.2 tok/s",
-                                detail: "36.9% NAX • 559 mJ/tok",
+                                label: "DUAL-M5 MAX UMA",
+                                value: "209 GiB",
+                                detail: "81.6% UMA • 0 Swap",
                                 tint: .purple
                             )
                         }
@@ -457,7 +515,7 @@ struct CockpitDashboardView: View {
                 }
             }
 
-            cardContainer(title: "4. CFO / CIO Hardware Sizing & 36-Month Sovereign TCO Studio", icon: "chart.bar.xaxis") {
+            cardContainer(title: "4. CFO / CIO Hardware Sizing & 36-Month Local AI TCO Studio", icon: "chart.bar.xaxis") {
                 VStack(alignment: .leading, spacing: 11) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(proj.recommendedAppleConfig)
@@ -490,7 +548,7 @@ struct CockpitDashboardView: View {
                     let maxCost = max(proj.cloudAPI3YearTotalUSD, proj.leasedGPU3YearTotalUSD, proj.apple3YearTotalUSD, 1.0)
                     VStack(spacing: 8) {
                         tcoComparisonBar(
-                            label: "Apple Silicon Sovereign",
+                            label: "Apple Silicon Private Local",
                             totalUSD: proj.apple3YearTotalUSD,
                             perMillionUSD: proj.applePerMillionTokensUSD,
                             ratio: proj.apple3YearTotalUSD / maxCost,
@@ -740,7 +798,7 @@ struct SiliconBriefingCockpitMain {
             defer: false
         )
         window.center()
-        window.title = "SiliconLLM — Apple Enterprise Sovereign AI Briefing Cockpit"
+        window.title = "SiliconLLM v3.1 — Apple Enterprise Private Local AI Briefing Cockpit"
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: CockpitDashboardView(vm: vm))
         window.makeKeyAndOrderFront(nil)

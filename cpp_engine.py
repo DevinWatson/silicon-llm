@@ -265,6 +265,22 @@ def _get_engine_lib():
                 ct.c_void_p, ct.POINTER(ct.c_int32), ct.POINTER(ct.c_int32), ct.POINTER(ct.c_float),
             ]
             lib.silicon_tree_session_verify_wait.restype = ct.c_int
+        if hasattr(lib, "silicon_tree_session_set_aux_layers"):
+            lib.silicon_tree_session_set_aux_layers.argtypes = [ct.c_void_p, ct.POINTER(ct.c_int32), ct.c_int]
+            lib.silicon_tree_session_set_aux_layers.restype = ct.c_int
+            lib.silicon_tree_session_get_aux_hidden.argtypes = [ct.c_void_p, ct.POINTER(ct.c_float)]
+            lib.silicon_tree_session_get_aux_hidden.restype = ct.c_int
+            lib.silicon_tree_session_get_aux_hidden_seq.argtypes = [ct.c_void_p, ct.POINTER(ct.c_float), ct.c_int]
+            lib.silicon_tree_session_get_aux_hidden_seq.restype = ct.c_int
+            lib.silicon_tree_session_verify_submit_split.argtypes = [
+                ct.c_void_p, ct.POINTER(ct.c_int32), ct.POINTER(ct.c_int32), ct.c_int, ct.c_int, ct.POINTER(ct.c_float),
+            ]
+            lib.silicon_tree_session_verify_submit_split.restype = ct.c_int
+            lib.silicon_tree_causal_sdpa_bench.argtypes = [
+                ct.c_int, ct.c_int, ct.c_int, ct.c_int, ct.c_int, ct.c_int,
+                ct.POINTER(ct.c_float), ct.POINTER(ct.c_double), ct.POINTER(ct.c_double),
+            ]
+            lib.silicon_tree_causal_sdpa_bench.restype = ct.c_int
         _ENGINE_LIB = lib
     return _ENGINE_LIB
 
@@ -1018,8 +1034,43 @@ class TreeVerifySession:
         self._acc_toks = np.zeros(130, dtype=np.int32)
         self._acc_nodes = np.zeros(130, dtype=np.int32)
         self._h = np.zeros(self.hidden_size, dtype=np.float32)
+        self._mid_h = np.zeros(self.hidden_size, dtype=np.float32)
+        self._aux_layers: list[int] = []
+        self._aux_h: np.ndarray | None = None
         self._toks = np.zeros(128, dtype=np.int32)
         self._pars = np.zeros(128, dtype=np.int32)
+
+    def set_aux_layers(self, layers: list[int]) -> None:
+        arr = np.ascontiguousarray(layers, dtype=np.int32)
+        rc = self._lib.silicon_tree_session_set_aux_layers(
+            self._ptr, arr.ctypes.data_as(ct.POINTER(ct.c_int32)), len(arr)
+        )
+        if rc != 0:
+            raise RuntimeError(f"silicon_tree_session_set_aux_layers failed: {rc}")
+        self._aux_layers = [int(x) for x in layers]
+        self._aux_h = np.zeros((len(self._aux_layers), self.hidden_size), dtype=np.float32)
+
+    def get_aux_hidden(self) -> np.ndarray:
+        if not self._aux_layers or self._aux_h is None:
+            raise RuntimeError("set_aux_layers() must be called before get_aux_hidden()")
+        rc = self._lib.silicon_tree_session_get_aux_hidden(
+            self._ptr, self._aux_h.ctypes.data_as(ct.POINTER(ct.c_float))
+        )
+        if rc != len(self._aux_layers):
+            raise RuntimeError(f"silicon_tree_session_get_aux_hidden failed: {rc}")
+        return self._aux_h.copy()
+
+    def get_aux_hidden_seq(self, max_tokens: int) -> np.ndarray:
+        """Return captured `[n_tok, n_aux, H]` float32 auxiliary hidden states from last prefill or verify."""
+        if not self._aux_layers:
+            raise RuntimeError("set_aux_layers() must be called before get_aux_hidden_seq()")
+        buf = np.zeros((max_tokens, len(self._aux_layers), self.hidden_size), dtype=np.float32)
+        n = self._lib.silicon_tree_session_get_aux_hidden_seq(
+            self._ptr, buf.ctypes.data_as(ct.POINTER(ct.c_float)), int(max_tokens)
+        )
+        if n <= 0:
+            raise RuntimeError(f"silicon_tree_session_get_aux_hidden_seq failed: {n}")
+        return buf[:n]
 
     @property
     def offset(self) -> int:
@@ -1050,6 +1101,26 @@ class TreeVerifySession:
         if rc != 0:
             raise RuntimeError(f"silicon_tree_session_verify_submit failed: {rc}")
 
+    def submit_split(self, toks: list[int] | np.ndarray, parents: list[int] | np.ndarray, split_layer: int) -> np.ndarray:
+        """Apple Mirror-SD mid-layer early-exit submit: runs Layers [0..split_layer-1], returns root mid-layer
+        hidden state (float32 [H]), and asynchronously launches Layers [split_layer..N-1] on GPU."""
+        m = len(toks)
+        if m < 1 or m > 128 or len(parents) != m:
+            raise ValueError("tree must have 1..128 nodes with matching parents")
+        self._toks[:m] = toks
+        self._pars[:m] = parents
+        rc = self._lib.silicon_tree_session_verify_submit_split(
+            self._ptr,
+            self._toks.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            self._pars.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            m,
+            int(split_layer),
+            self._mid_h.ctypes.data_as(ct.POINTER(ct.c_float)),
+        )
+        if rc != 0:
+            raise RuntimeError(f"silicon_tree_session_verify_submit_split failed: {rc}")
+        return self._mid_h.copy()
+
     def wait(self) -> tuple[list[int], list[int], np.ndarray]:
         m = self._lib.silicon_tree_session_verify_wait(
             self._ptr,
@@ -1068,3 +1139,37 @@ class TreeVerifySession:
 
     def __del__(self) -> None:
         self.close()
+
+
+def benchmark_tree_causal_sdpa(
+    h_q: int = 32,
+    h_kv: int = 4,
+    head_dim: int = 128,
+    past_len: int = 1024,
+    M: int = 32,
+    iters: int = 30,
+) -> dict[str, float]:
+    """Run exact parity + latency microbenchmark of custom Metal bitmask Tree-Causal FlashAttention vs MLX float-mask SDPA."""
+    lib = _get_engine_lib()
+    max_err = ct.c_float(0.0)
+    flash_ms = ct.c_double(0.0)
+    ref_ms = ct.c_double(0.0)
+    rc = lib.silicon_tree_causal_sdpa_bench(
+        int(h_q), int(h_kv), int(head_dim), int(past_len), int(M), int(iters),
+        ct.byref(max_err), ct.byref(flash_ms), ct.byref(ref_ms),
+    )
+    if rc != 0:
+        raise RuntimeError(f"silicon_tree_causal_sdpa_bench failed: {rc}")
+    f_ms = float(flash_ms.value)
+    r_ms = float(ref_ms.value)
+    return {
+        "h_q": int(h_q),
+        "h_kv": int(h_kv),
+        "head_dim": int(head_dim),
+        "past_len": int(past_len),
+        "M": int(M),
+        "max_abs_err": float(max_err.value),
+        "flash_ms": f_ms,
+        "ref_ms": r_ms,
+        "speedup_x": r_ms / max(1e-6, f_ms),
+    }

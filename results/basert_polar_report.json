@@ -1,0 +1,441 @@
+{
+  "fused_metal4_2node_ddp": {
+    "bucket_mib": 32.0,
+    "v310_baseline": {
+      "lora_7b": {
+        "cluster_train_tok_per_sec": 1636.2,
+        "cluster_tflops": 51.05,
+        "cluster_nax_util_pct": 41.9
+      },
+      "native_fullparam": {
+        "cluster_train_tok_per_sec": 28332.8,
+        "cluster_tflops": 53.99,
+        "scaling_efficiency_pct": 95.9
+      }
+    },
+    "single_node_fused": {
+      "lora_7b": {
+        "model": "Qwen2.5-7B-Instruct-4bit",
+        "world_size": 1,
+        "ddp_impl": "none",
+        "fused_metal4": true,
+        "compiled_adamw": true,
+        "lora_rank": 64,
+        "lora_modules": 196,
+        "trainable_params_m": 161.48,
+        "weights_gib": 4.29,
+        "load_sec": 0.6,
+        "grad_bucket_mib": 0.0,
+        "num_buckets": 0,
+        "steps": 12,
+        "global_batch_tokens": 2048,
+        "train_sec": 24.4,
+        "step_ms": 2033.33,
+        "cluster_train_tok_per_sec": 1007.2,
+        "node_tflops": 31.43,
+        "loss_start": 2.9498,
+        "loss_end": 3.1908,
+        "node_gpu_watts": 79.79,
+        "node_gpu_joules": 1948.39,
+        "mlx_peak_gib": 26.02
+      },
+      "native_fullparam": {
+        "model": "SiliconNativeLM-FullParam-2BitQAT-MTP4",
+        "world_size": 1,
+        "ddp_impl": "none",
+        "fused_metal4": true,
+        "compiled_adamw": true,
+        "physical_params_m": 236.62,
+        "effective_params_m": 317.89,
+        "grad_bucket_mib": 0.0,
+        "num_buckets": 0,
+        "steps": 16,
+        "global_batch_tokens": 4096,
+        "train_sec": 3.997,
+        "step_ms": 249.8,
+        "cluster_train_tok_per_sec": 16397.1,
+        "node_tflops": 31.27,
+        "loss_start": 14.3141,
+        "loss_end": 14.5914,
+        "node_gpu_watts": 88.29,
+        "node_gpu_joules": 354.79,
+        "mlx_peak_gib": 6.51
+      }
+    },
+    "two_node_fused_3xtb5": {
+      "lora_7b": {
+        "model": "Qwen2.5-7B-Instruct-4bit",
+        "world_size": 2,
+        "ddp_impl": "overlap",
+        "fused_metal4": true,
+        "compiled_adamw": true,
+        "lora_rank": 64,
+        "lora_modules": 196,
+        "trainable_params_m": 161.48,
+        "weights_gib": 4.29,
+        "load_sec": 0.4,
+        "grad_bucket_mib": 308.0,
+        "num_buckets": 10,
+        "steps": 12,
+        "global_batch_tokens": 4096,
+        "train_sec": 24.566,
+        "step_ms": 2047.19,
+        "cluster_train_tok_per_sec": 2000.8,
+        "node_tflops": 31.21,
+        "loss_start": 2.9307,
+        "loss_end": 2.9735,
+        "node_gpu_watts": 80.46,
+        "node_gpu_joules": 1979.84,
+        "mlx_peak_gib": 26.32,
+        "mean_rdma_exposed_ms": 0.679,
+        "max_rdma_exposed_ms": 0.749,
+        "rdma_exposed_pct": 0.033,
+        "mean_rdma_busy_ms": 16.141,
+        "rdma_effective_gbs": 20.009,
+        "rdma_overlap_pct": 95.791,
+        "mean_submit_phase_ms": 2035.75,
+        "dvfs_safe_lt_6ms": true,
+        "single_node_fused_tok_per_sec": 1007.2,
+        "scaling_factor_2n": 1.986,
+        "scaling_efficiency_pct": 99.3,
+        "cluster_tflops": 62.41,
+        "cluster_nax_util_pct": 51.2,
+        "cluster_gpu_watts": 152.77,
+        "v310_baseline_tok_per_sec": 1636.2,
+        "gain_vs_v310_pct": 22.3,
+        "rank1": {
+          "cluster_train_tok_per_sec": 2000.0,
+          "node_tflops": 31.2,
+          "node_gpu_watts": 72.31,
+          "rdma_effective_gbs": 0.424,
+          "mean_rdma_exposed_ms": 98.778,
+          "max_rdma_exposed_ms": 121.176,
+          "dvfs_safe_lt_6ms": false,
+          "loss_end": 2.6829
+        }
+      },
+      "native_fullparam": {
+        "model": "SiliconNativeLM-FullParam-2BitQAT-MTP4",
+        "world_size": 2,
+        "ddp_impl": "overlap",
+        "fused_metal4": true,
+        "compiled_adamw": true,
+        "physical_params_m": 236.62,
+        "effective_params_m": 317.89,
+        "grad_bucket_mib": 451.32,
+        "num_buckets": 10,
+        "steps": 16,
+        "global_batch_tokens": 8192,
+        "train_sec": 4.129,
+        "step_ms": 258.04,
+        "cluster_train_tok_per_sec": 31747.3,
+        "node_tflops": 30.28,
+        "loss_start": 14.3141,
+        "loss_end": 14.5617,
+        "node_gpu_watts": 86.81,
+        "node_gpu_joules": 361.37,
+        "mlx_peak_gib": 6.45,
+        "mean_rdma_exposed_ms": 3.098,
+        "max_rdma_exposed_ms": 3.19,
+        "rdma_exposed_pct": 1.201,
+        "mean_rdma_busy_ms": 20.447,
+        "rdma_effective_gbs": 23.145,
+        "rdma_overlap_pct": 84.85,
+        "mean_submit_phase_ms": 246.775,
+        "dvfs_safe_lt_6ms": true,
+        "single_node_fused_tok_per_sec": 16397.1,
+        "scaling_factor_2n": 1.936,
+        "scaling_efficiency_pct": 96.8,
+        "cluster_tflops": 60.49,
+        "cluster_nax_util_pct": 49.6,
+        "cluster_gpu_watts": 164.64,
+        "v310_baseline_tok_per_sec": 28332.8,
+        "gain_vs_v310_pct": 12.1,
+        "rank1": {
+          "cluster_train_tok_per_sec": 31680.2,
+          "node_tflops": 30.21,
+          "node_gpu_watts": 77.83,
+          "rdma_effective_gbs": 5.178,
+          "mean_rdma_exposed_ms": 14.999,
+          "max_rdma_exposed_ms": 24.988,
+          "dvfs_safe_lt_6ms": false,
+          "loss_end": 14.5617
+        }
+      }
+    }
+  },
+  "timestamp": "2026-12-18T15:30:22Z",
+  "basert_metal4_moe": {
+    "isolated_experts": [
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "K": 2048,
+        "N": 768,
+        "M": 16,
+        "stock_mlx_us": 39.21,
+        "basert_nax_us": 33.78,
+        "speedup": 1.161,
+        "cosine": 1.0,
+        "max_abs_err": 0.00781
+      },
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "K": 2048,
+        "N": 768,
+        "M": 32,
+        "stock_mlx_us": 109.92,
+        "basert_nax_us": 50.62,
+        "speedup": 2.172,
+        "cosine": 1.0,
+        "max_abs_err": 0.00781
+      },
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "K": 2048,
+        "N": 768,
+        "M": 64,
+        "stock_mlx_us": 243.97,
+        "basert_nax_us": 51.84,
+        "speedup": 4.706,
+        "cosine": 1.0,
+        "max_abs_err": 0.00781
+      },
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "K": 2048,
+        "N": 768,
+        "M": 128,
+        "stock_mlx_us": 219.41,
+        "basert_nax_us": 180.84,
+        "speedup": 1.213,
+        "cosine": 1.0,
+        "max_abs_err": 0.00781
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "K": 4096,
+        "N": 1536,
+        "M": 16,
+        "stock_mlx_us": 89.73,
+        "basert_nax_us": 143.18,
+        "speedup": 0.627,
+        "cosine": 1.0,
+        "max_abs_err": 0.01562
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "K": 4096,
+        "N": 1536,
+        "M": 32,
+        "stock_mlx_us": 284.12,
+        "basert_nax_us": 133.5,
+        "speedup": 2.128,
+        "cosine": 1.0,
+        "max_abs_err": 0.01562
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "K": 4096,
+        "N": 1536,
+        "M": 64,
+        "stock_mlx_us": 284.53,
+        "basert_nax_us": 151.87,
+        "speedup": 1.874,
+        "cosine": 1.0,
+        "max_abs_err": 0.01562
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "K": 4096,
+        "N": 1536,
+        "M": 128,
+        "stock_mlx_us": 273.78,
+        "basert_nax_us": 248.52,
+        "speedup": 1.102,
+        "cosine": 1.0,
+        "max_abs_err": 0.01562
+      }
+    ],
+    "routed_128e_switchglu": [
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 128,
+        "M_routed": 1024,
+        "stock_switchglu_ms": 1.482,
+        "basert_switchglu_ms": 1.248,
+        "speedup": 1.188,
+        "cosine": 1.0,
+        "max_abs_err": 2e-05
+      },
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 512,
+        "M_routed": 4096,
+        "stock_switchglu_ms": 3.003,
+        "basert_switchglu_ms": 2.446,
+        "speedup": 1.228,
+        "cosine": 1.0,
+        "max_abs_err": 3e-05
+      },
+      {
+        "shape_model": "Qwen3-30B-A3B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 2048,
+        "M_routed": 16384,
+        "stock_switchglu_ms": 9.272,
+        "basert_switchglu_ms": 6.969,
+        "speedup": 1.33,
+        "cosine": 1.0,
+        "max_abs_err": 3e-05
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 128,
+        "M_routed": 1024,
+        "stock_switchglu_ms": 5.273,
+        "basert_switchglu_ms": 4.797,
+        "speedup": 1.099,
+        "cosine": 1.0,
+        "max_abs_err": 2e-05
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 512,
+        "M_routed": 4096,
+        "stock_switchglu_ms": 10.111,
+        "basert_switchglu_ms": 9.152,
+        "speedup": 1.105,
+        "cosine": 1.0,
+        "max_abs_err": 2e-05
+      },
+      {
+        "shape_model": "Qwen3-235B-A22B-4bit",
+        "E": 128,
+        "top_k": 8,
+        "M_tok": 2048,
+        "M_routed": 16384,
+        "stock_switchglu_ms": 27.566,
+        "basert_switchglu_ms": 26.476,
+        "speedup": 1.041,
+        "cosine": 1.0,
+        "max_abs_err": 2e-05
+      }
+    ],
+    "e2e_qwen3_30b_a3b": {
+      "before_stock_mlx": {
+        "prefill_512": {
+          "ms": 110.47,
+          "tok_per_sec": 4634.6
+        },
+        "prefill_2048": {
+          "ms": 348.58,
+          "tok_per_sec": 5875.3
+        },
+        "batch32_len64": {
+          "ms": 322.01,
+          "tok_per_sec": 6360.1
+        }
+      },
+      "patched_layers": 48,
+      "after_basert_metal4": {
+        "prefill_512": {
+          "ms": 139.93,
+          "tok_per_sec": 3659.0
+        },
+        "prefill_2048": {
+          "ms": 477.93,
+          "tok_per_sec": 4285.1
+        },
+        "batch32_len64": {
+          "ms": 455.7,
+          "tok_per_sec": 4494.2
+        }
+      },
+      "speedup": {
+        "prefill_512": 0.789,
+        "prefill_2048": 0.729,
+        "batch32_len64": 0.707
+      }
+    }
+  },
+  "doublekv_polarquant": {
+    "qwen25_7b_L2048": {
+      "model": "Qwen2.5-7B-Instruct-4bit",
+      "layers": 28,
+      "patched_layers": 28,
+      "n_kv_heads": 4,
+      "head_dim": 128,
+      "prompt_len": 2048,
+      "decode_steps": 64,
+      "compression_ratio": 3.765,
+      "bytes_per_vec_fp16": 256,
+      "bytes_per_vec_polarquant": 68,
+      "real_kv_k_cosine": 0.99289,
+      "real_kv_v_cosine": 0.99278,
+      "real_kv_k_rmse": 3.1861,
+      "real_kv_v_rmse": 0.0356,
+      "fp16_decode_tok_per_sec": 104.07,
+      "polarquant_decode_tok_per_sec": 90.9,
+      "decode_speed_ratio": 0.873,
+      "kv_64k_fp16_gib": 3.5,
+      "kv_64k_polarquant_gib": 0.93,
+      "kv_128k_fp16_gib": 7.0,
+      "kv_128k_polarquant_gib": 1.86
+    },
+    "qwen25_7b_L8192": {
+      "model": "Qwen2.5-7B-Instruct-4bit",
+      "layers": 28,
+      "patched_layers": 28,
+      "n_kv_heads": 4,
+      "head_dim": 128,
+      "prompt_len": 8192,
+      "decode_steps": 64,
+      "compression_ratio": 3.765,
+      "bytes_per_vec_fp16": 256,
+      "bytes_per_vec_polarquant": 68,
+      "real_kv_k_cosine": 0.99289,
+      "real_kv_v_cosine": 0.99283,
+      "real_kv_k_rmse": 3.18479,
+      "real_kv_v_rmse": 0.03554,
+      "fp16_decode_tok_per_sec": 95.61,
+      "polarquant_decode_tok_per_sec": 71.93,
+      "decode_speed_ratio": 0.752,
+      "kv_64k_fp16_gib": 3.5,
+      "kv_64k_polarquant_gib": 0.93,
+      "kv_128k_fp16_gib": 7.0,
+      "kv_128k_polarquant_gib": 1.86
+    },
+    "llama33_70b_L2048": {
+      "model": "Llama-3.3-70B-Instruct-4bit",
+      "layers": 80,
+      "patched_layers": 80,
+      "n_kv_heads": 8,
+      "head_dim": 128,
+      "prompt_len": 2048,
+      "decode_steps": 32,
+      "compression_ratio": 3.765,
+      "bytes_per_vec_fp16": 256,
+      "bytes_per_vec_polarquant": 68,
+      "real_kv_k_cosine": 0.9928,
+      "real_kv_v_cosine": 0.99282,
+      "real_kv_k_rmse": 0.1036,
+      "real_kv_v_rmse": 0.00079,
+      "fp16_decode_tok_per_sec": 12.46,
+      "polarquant_decode_tok_per_sec": 11.56,
+      "decode_speed_ratio": 0.928,
+      "kv_64k_fp16_gib": 20.0,
+      "kv_64k_polarquant_gib": 5.31,
+      "kv_128k_fp16_gib": 40.0,
+      "kv_128k_polarquant_gib": 10.62
+    }
+  }
+}
