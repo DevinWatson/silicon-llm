@@ -121,6 +121,86 @@ int silicon_rdma_verify_mlx_all_gather(
 /** Barrier synchronization across ranks using the RDMA rails. */
 void silicon_rdma_barrier(void* group_handle);
 
+/* ==========================================================================
+ * v3.1 Bulk BF16 Gradient All-Reduce (DDP) — pipelined 3-rail + async worker
+ * ==========================================================================
+ *
+ * Dedicated bulk path for large (MiB-scale) BF16 gradient buckets:
+ *   - Pre-registered per-rail staging rings (no per-call ibv_reg_mr, no heap
+ *     allocation, no Python-side temporaries).
+ *   - 3-rail rail-parallel chunked bidirectional exchange; the ARMv8.6/9
+ *     NEON BF16 sum (+ fused scale, e.g. 1/world for gradient averaging) of
+ *     chunk k runs while chunks k+1..k+SEND_SLOTS are on the wire.
+ *   - Safe for in_ptr == out_ptr (a chunk is only reduced after it is staged
+ *     for sending).
+ *   - Result is bit-identical to bf16(float(a) + float(b)) * scale with RNE
+ *     rounding, i.e. identical to the synchronous reference all_sum followed
+ *     by a power-of-two scale.
+ *
+ * Async ABI: submit() enqueues a job on a dedicated P-core (QOS user
+ * interactive) worker thread and returns immediately with a ticket (> 0).
+ * Jobs execute strictly in FIFO order (both ranks must submit identical
+ * sequences). in/out buffers must stay alive and untouched until wait().
+ * While async jobs are in flight do not issue other collectives on the same
+ * group (the raw C ABI collectives and barrier drain the queue automatically;
+ * MLX-graph collectives do not).
+ */
+
+/** Synchronous pipelined bulk BF16 all-sum (+ fused scale). Returns 0 on success. */
+int silicon_rdma_all_sum_bf16(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    float scale);
+
+/** Enqueue async bulk BF16 all-sum. Returns ticket > 0, or < 0 on error. */
+long long silicon_rdma_all_sum_bf16_submit(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    float scale);
+
+/** Block until `ticket` has completed. Returns 0 on success, non-zero on error. */
+int silicon_rdma_all_sum_bf16_wait(void* group_handle, long long ticket);
+
+/** Non-blocking completion test: 1 = done, 0 = pending, < 0 = error. */
+int silicon_rdma_all_sum_bf16_test(void* group_handle, long long ticket);
+
+/** Block until every submitted async job has completed. Returns 0 on success. */
+int silicon_rdma_async_drain(void* group_handle);
+
+/**
+ * Cumulative async-worker counters since group creation: wall seconds the
+ * worker spent inside bulk all-reduces, payload bytes reduced, and job count.
+ */
+void silicon_rdma_async_stats(
+    void* group_handle,
+    double* busy_sec,
+    unsigned long long* bytes,
+    long long* jobs);
+
+/**
+ * Tune the bulk BF16 path: chunk_bytes per rail chunk (4 KiB..512 KiB,
+ * default 512 KiB). Pass 0 to keep the current value.
+ */
+void silicon_rdma_configure_bulk(void* group_handle, size_t chunk_bytes);
+
+/**
+ * Local (no network) NEON BF16 reduction kernel used by the bulk path:
+ * out[i] = bf16_rne((float(a[i]) + float(b[i])) * scale). For unit tests.
+ */
+void silicon_rdma_reduce_bf16_local(
+    const void* a,
+    const void* b,
+    void* out,
+    size_t n_elems,
+    float scale);
+
+/** Returns a bitmask of bulk/async features (1=bulk bf16, 2=async worker, 4=neon bf16 kernel). */
+int silicon_rdma_bulk_features(void);
+
 #ifdef __cplusplus
 }
 #endif

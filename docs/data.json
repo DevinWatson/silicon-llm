@@ -2,13 +2,14 @@
   "meta": {
     "repo": "DevinWatson/silicon-llm",
     "repo_url": "https://github.com/DevinWatson/silicon-llm",
-    "release": "v3.0.0",
-    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.0.0",
+    "release": "v3.1.0",
+    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.1.0",
     "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
-    "verification_badge": "35/35",
-    "generated_at": "2026-12-18T14:14:12Z",
+    "verification_badge": "147/147",
+    "generated_at": "2026-12-18T14:44:09Z",
     "source_files": [
       "ane_gpu_overlap.json",
+      "ane_tree_spec_report.json",
       "cluster_3xtb5_report.json",
       "cluster_report.json",
       "compute_placement_report.json",
@@ -25,7 +26,8 @@
       "report.json",
       "scale_moe_report.json",
       "silicon_native_chat_report.json",
-      "silicon_native_lm_report.json"
+      "silicon_native_lm_report.json",
+      "uma_256gb_frontier_report.json"
     ]
   },
   "hero_tiles": [
@@ -35,39 +37,39 @@
       "value": "152.15",
       "unit": "tok/s",
       "headline": "10.96× vs 1-node",
-      "sub": "121.00 tok/s Enterprise mean · 4/4 (100%) · 726.5 mJ/tok",
+      "sub": "121.00–122.54 Enterprise mean · 4/4 (100%) · 726.5 mJ/tok",
       "accent": "blue",
       "source": "results/m5_minmax_report.json"
     },
     {
       "id": "ane-gpu-overlap",
-      "eyebrow": "40-Core GPU + 16-Core ANE Cluster",
+      "eyebrow": "40-Core GPU + 16-Core ANE",
       "value": "137.56",
       "unit": "TFLOPS",
-      "headline": "2.03× concurrent overlap",
-      "sub": "98% GPU retention · 112.3% ANE retention",
+      "headline": "2.03× overlap · 100% hidden ANE",
+      "sub": "0.000 ms ANE wait · 9,504 cand/s S=4 batched",
       "accent": "indigo",
-      "source": "results/ane_gpu_overlap.json"
+      "source": "results/ane_tree_spec_report.json"
     },
     {
       "id": "tb5-ddp-scaling",
-      "eyebrow": "3× 80 Gbps TB5 RDMA DDP Training",
-      "value": "100.2%",
-      "unit": "linear",
-      "headline": "2.00× 2-node scaling",
-      "sub": "1,644.4 tok/s LoRA · 18.87 GB/s sync",
+      "eyebrow": "3× 80 Gbps TB5 RDMA & DDP",
+      "value": "27.80",
+      "unit": "GB/s",
+      "headline": "100.3% wire · 95.9%–103.8% DDP",
+      "sub": "0 ULP bit-exact · exposed stall 7.49% → 1.18%",
       "accent": "green",
-      "source": "results/distributed_training_report.json"
+      "source": "results/rdma_async_ddp_report.json"
     },
     {
       "id": "silicon-native-lm",
-      "eyebrow": "SiliconNativeLM-70B · Native NAX",
-      "value": "531.5",
-      "unit": "tok/s",
-      "headline": "236.2 tok/s MTP-15 · 12.7×–20.6× NAX jump",
-      "sub": "MTP-15 (36.9% NAX) · B=32 (59.7% NAX)",
+      "eyebrow": "SiliconNativeLM-70B · Metal 4 NAX",
+      "value": "111.85",
+      "unit": "TFLOPS",
+      "headline": "91.8% Cluster NAX · 817.0 tok/s",
+      "sub": "B=128 (96.3% 1N) · 81.6% UMA (208.96 GiB, 0 swap)",
       "accent": "teal",
-      "source": "results/silicon_native_lm_report.json"
+      "source": "results/metal4_fused_nax_report.json"
     }
   ],
   "hillclimb": {
@@ -370,6 +372,47 @@
       }
     ],
     "modes": {
+      "v31_push": {
+        "label": "v3.1 Silicon Push",
+        "desc": "v3.1.0 verified hardware ceilings across all 4 tracks: 95.6% DRAM (512.4 GB/s/node on 405B), 91.8% Cluster NAX (111.85 TFLOPS), 100.3% 3× TB5 wire (27.80 GB/s, 0 ULP), 81.6% UMA (208.96 GiB, 0 swap), and 100.0% hidden async ANE.",
+        "values": [
+          {
+            "id": "dram",
+            "pct": 95.6,
+            "measured": "512.4 GB/s/n (405B-4b)"
+          },
+          {
+            "id": "slc",
+            "pct": 88.0,
+            "measured": "853.9 GB/s · -20.7% BPE PPL"
+          },
+          {
+            "id": "gpu_active",
+            "pct": 98.8,
+            "measured": "1.18% exposed DDP stall"
+          },
+          {
+            "id": "nax",
+            "pct": 91.8,
+            "measured": "111.85 TF (B=128) · 49.3% B=1"
+          },
+          {
+            "id": "ane",
+            "pct": 100.0,
+            "measured": "0.000 ms wait · 9,504 cand/s"
+          },
+          {
+            "id": "rdma",
+            "pct": 100.0,
+            "measured": "27.80 GB/s (100.3% wire)"
+          },
+          {
+            "id": "uma",
+            "pct": 81.6,
+            "measured": "208.96 GiB (0 swap)"
+          }
+        ]
+      },
       "standard_l1": {
         "label": "Standard L=1",
         "desc": "Standard Llama-3.3-70B-4bit L=1 on 2× M5 Max: saturates DRAM (92.8%) and GPU duty (98.6%) while leaving 97.1% of NAX compute and 100% of ANE/SLC idle.",
@@ -1108,56 +1151,178 @@
       "watts": 60.8,
       "quality": "0.692 ms · 0.000067 err",
       "source": "eagle_ane_report.json"
+    },
+    {
+      "category": "SiliconNativeLM",
+      "model": "SiliconNativeLM-70B (v3.1)",
+      "config": "2-Node Metal 4 Fused NAX B=128",
+      "tps": 817.0,
+      "energy_mj": 269.6,
+      "watts": 220.3,
+      "quality": "91.8% NAX (111.85 TF)",
+      "source": "metal4_fused_nax_report.json"
+    },
+    {
+      "category": "Training",
+      "model": "SiliconNativeLM DDP (v3.1)",
+      "config": "2-Node Overlapped Async 3× TB5",
+      "tps": 28332.8,
+      "energy_mj": null,
+      "watts": 151.1,
+      "quality": "95.9% scaling · 1.18% stall",
+      "source": "rdma_async_ddp_report.json"
+    },
+    {
+      "category": "Training",
+      "model": "Llama-3.3-70B QLoRA (v3.1)",
+      "config": "2-Node r=16 Async 7-Bucket DDP",
+      "tps": 155.0,
+      "energy_mj": null,
+      "watts": 120.0,
+      "quality": "44.5 TF · 0.005% exposed",
+      "source": "rdma_async_ddp_report.json"
+    },
+    {
+      "category": "Inference",
+      "model": "Llama-3.1-405B-4bit (v3.1)",
+      "config": "2-Node 208.96 GiB UMA B=32",
+      "tps": 71.4,
+      "energy_mj": 2113.8,
+      "watts": 150.9,
+      "quality": "81.6% UMA · 0 swap · 57.9 TF",
+      "source": "uma_256gb_frontier_report.json"
+    },
+    {
+      "category": "SiliconNativeLM",
+      "model": "SiliconNativeLM-671B (v3.1)",
+      "config": "Coarse 32E 2.5-Bit B=32 (207.8 GiB)",
+      "tps": 142.1,
+      "energy_mj": 1033.6,
+      "watts": 146.9,
+      "quality": "81.2% UMA · 0 swap · 31 syncs",
+      "source": "uma_256gb_frontier_report.json"
+    },
+    {
+      "category": "SiliconNativeLM",
+      "model": "Real-BPE SiliconNativeLM",
+      "config": "2-Node Pre-Trained + MTP-4",
+      "tps": 823.4,
+      "energy_mj": null,
+      "watts": null,
+      "quality": "27.82 PPL (-20.7%) · 100% exact",
+      "source": "uma_256gb_frontier_report.json"
+    },
+    {
+      "category": "ANE+GPU",
+      "model": "Llama-3.3-70B Tree M=48",
+      "config": "2-Node Branched Tree Verify",
+      "tps": 97.3,
+      "energy_mj": null,
+      "watts": 153.6,
+      "quality": "13.33 tok/sw · 60.0 TF hw NAX",
+      "source": "ane_tree_spec_report.json"
     }
   ],
   "next_gen_tracks": [
     {
-      "file": "metal4_fused_nax_report.json",
-      "title": "Track 2 · Metal 4 Fused NAX Kernels",
-      "accent": "blue",
+      "file": "ane_tree_spec_report.json",
+      "title": "Track 1 · ANE Tree Speculation",
+      "accent": "indigo",
+      "headline": "100.0% Hidden ANE",
+      "subtitle": "Async GCD 16-Core ANE + C++20 Tree Verify (M=24..48)",
       "highlights": [
         {
-          "key": "Updated",
-          "value": "2026-12-18T14:08:30Z"
+          "key": "Async ANE Wait",
+          "value": "0.000 ms/sweep"
         },
         {
-          "key": "Device",
-          "value": "Apple M5 Max"
+          "key": "S=4 Batched ANE (7B)",
+          "value": "9,504 cand/s (3.99×)"
         },
         {
-          "key": "Architecture",
-          "value": "applegpu_g17s"
+          "key": "70B Tree M=48 NAX",
+          "value": "60.03 TF (49.3%)"
+        },
+        {
+          "key": "Enterprise Tree M=48",
+          "value": "13.33 tok/sw · +11.8% RAG"
         }
-      ],
-      "timestamp": null
+      ]
+    },
+    {
+      "file": "metal4_fused_nax_report.json",
+      "title": "Track 2 · Metal 4 Fused NAX",
+      "accent": "blue",
+      "headline": "111.85 TFLOPS",
+      "subtitle": "91.8% Cluster NAX Peak · 67/67 fwd+bwd parity PASS",
+      "highlights": [
+        {
+          "key": "70B B=128 Fused",
+          "value": "817.0 tok/s (96.3% 1N)"
+        },
+        {
+          "key": "70B B=64 NAX Tile",
+          "value": "100.69 TF (266.9 mJ)"
+        },
+        {
+          "key": "Qwen-7B LoRA B=8",
+          "value": "1,059.6 tok/s (+24.9%)"
+        },
+        {
+          "key": "2-Bit QAT Fused",
+          "value": "17,221.2 tok/s (+25.2%)"
+        }
+      ]
     },
     {
       "file": "rdma_async_ddp_report.json",
       "title": "Track 3 · Async 3× TB5 RDMA & DDP",
       "accent": "green",
+      "headline": "27.80 GB/s Wire",
+      "subtitle": "100.3% of 27.71 GB/s ceiling · 0 ULP bit-exact",
       "highlights": [
         {
-          "key": "Fabric",
-          "value": "3x 80 Gbps Thunderbolt 5 Silicon3RailRDMA (240 Gbps = 30 GB/s theoretical, 27.71 GB/s measured ceiling)"
+          "key": "NativeLM Async DDP",
+          "value": "28,332.8 tok/s (95.9%)"
         },
         {
-          "key": "Returncode",
-          "value": "0"
+          "key": "Exposed RDMA Stall",
+          "value": "7.49% → 1.18% (3.4 ms)"
         },
         {
-          "key": "Legacy Verify Pass",
-          "value": "Pass"
+          "key": "Qwen-7B LoRA DDP",
+          "value": "103.8% scaling (0.08% stall)"
         },
         {
-          "key": "Bulk Async Pass",
-          "value": "Pass"
-        },
-        {
-          "key": "Bulk BF16 Sweep Bulk Chunk Bytes",
-          "value": "524,288"
+          "key": "70B QLoRA 2-Node",
+          "value": "155.0 tok/s (0.005% stall)"
         }
-      ],
-      "timestamp": "2026-12-18T14:13:31Z"
+      ]
+    },
+    {
+      "file": "uma_256gb_frontier_report.json",
+      "title": "Track 4 · 256 GiB UMA Frontier",
+      "accent": "teal",
+      "headline": "208.96 GiB UMA",
+      "subtitle": "81.6% Combined UMA · 0 swapouts · 32/32 tests PASS",
+      "highlights": [
+        {
+          "key": "235B+70B Co-Residency",
+          "value": "197.01 GiB (131K live KV)"
+        },
+        {
+          "key": "Llama-405B-4bit",
+          "value": "512.4 GB/s/n · 71.4 tok/s B=32"
+        },
+        {
+          "key": "NativeLM-671B 2.5b",
+          "value": "58.1 L=1 · 142.1 tok/s B=32"
+        },
+        {
+          "key": "Real-BPE Pre-Train",
+          "value": "27.82 PPL (-20.7% vs 35.1)"
+        }
+      ]
     }
   ]
 }

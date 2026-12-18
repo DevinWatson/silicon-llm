@@ -11,7 +11,7 @@
   const state = {
     data: null,
     hcView: "llama70b",
-    scView: "v3_optimized",
+    scView: "v31_push",
     paretoView: "scatter",
     abMetric: "ppl",
     explorerCat: "All",
@@ -185,6 +185,18 @@
     document.getElementById("hero-hardware").textContent = meta.hardware;
     document.getElementById("badge-tests").textContent = meta.verification_badge;
     document.getElementById("badge-sources").textContent = `${meta.source_files.length} Empirical JSON Reports`;
+    const heroRel = document.getElementById("hero-release-link");
+    if (heroRel) {
+      heroRel.href = meta.release_url;
+      heroRel.textContent = `Release ${meta.release} ↗`;
+    }
+    const footRel = document.getElementById("footer-release-link");
+    if (footRel) {
+      footRel.href = meta.release_url;
+      footRel.textContent = `${meta.release} Release Notes`;
+    }
+    const footTests = document.getElementById("footer-tests");
+    if (footTests) footTests.textContent = meta.verification_badge;
     document.getElementById("footer-generated").textContent = `Generated ${meta.generated_at} · ${meta.source_files.length} JSON sources`;
 
     const bento = document.getElementById("hero-bento");
@@ -855,10 +867,12 @@
       .map(
         (t) => `
       <article class="card">
-        <div class="card-top" style="margin-bottom:10px;">
+        <div class="card-top" style="margin-bottom:6px;">
           <h3 class="card-title accent-${escapeHtml(t.accent)}">${escapeHtml(t.title)}</h3>
-          <span class="mono-caption">${escapeHtml(t.file)}</span>
+          <span class="source-pill" title="${escapeHtml(t.file)}">${escapeHtml(t.file.replace(/_report\.json$/, ".json"))}</span>
         </div>
+        ${t.headline ? `<div class="tile-value accent-${escapeHtml(t.accent)}" style="font-size:26px;margin:4px 0 4px;">${escapeHtml(t.headline)}</div>` : ""}
+        ${t.subtitle ? `<p class="tile-sub" style="margin-bottom:12px;">${escapeHtml(t.subtitle)}</p>` : ""}
         <div class="track-kv-list">
           ${t.highlights
             .map(

@@ -15,7 +15,7 @@
       <a href="#top" class="brand" aria-label="SiliconLLM Home">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-title">SiliconLLM</span>
-        <span class="brand-version" id="nav-release">v3.0.0</span>
+        <span class="brand-version" id="nav-release">v3.1.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Dashboard Sections">
@@ -50,9 +50,9 @@
             2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA
           </p>
           <div class="hero-badges">
-            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">35/35</span> Automated Tests Passing</span>
+            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">147/147</span> Automated Tests Passing</span>
             <span class="pill pill-neutral" id="badge-sources">100% Empirical JSON Telemetry</span>
-            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v3.0.0" target="_blank" rel="noopener noreferrer">Release v3.0.0 ↗</a>
+            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v3.1.0" target="_blank" rel="noopener noreferrer">Release v3.1.0 ↗</a>
           </div>
         </div>
 
@@ -103,8 +103,9 @@
             </p>
           </div>
           <div class="segmented-control" id="sc-switcher" role="tablist" aria-label="Silicon utilization regime">
+            <button type="button" class="seg-btn active" data-sc="v31_push" role="tab" aria-selected="true">v3.1 Silicon Push</button>
             <button type="button" class="seg-btn" data-sc="standard_l1" role="tab" aria-selected="false">Standard L=1</button>
-            <button type="button" class="seg-btn active" data-sc="v3_optimized" role="tab" aria-selected="true">v3.0 Optimized</button>
+            <button type="button" class="seg-btn" data-sc="v3_optimized" role="tab" aria-selected="false">v3.0 Optimized</button>
             <button type="button" class="seg-btn" data-sc="silicon_native" role="tab" aria-selected="false">SiliconNativeLM</button>
             <button type="button" class="seg-btn" data-sc="tb5_training" role="tab" aria-selected="false">3× TB5 Training</button>
           </div>
@@ -328,11 +329,11 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v3.0.0" target="_blank" rel="noopener noreferrer">v3.0.0 Release Notes</a>
+        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v3.1.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v3.1.0 Release Notes</a>
         <a href="./data.json" target="_blank" rel="noopener noreferrer">Raw docs/data.json</a>
       </div>
       <div class="footer-meta">
-        <span class="pill pill-green"><span class="pill-dot"></span>35/35 Automated Verification</span>
+        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">147/147</span> Automated Verification</span>
         <span class="mono-caption" id="footer-generated">Generated from results/*.json</span>
       </div>
     </div>

@@ -92,6 +92,21 @@ class _RunStatsC(ct.Structure):
     ]
 
 
+class _TreeSpecStatsC(ct.Structure):
+    _fields_ = [
+        ("draft_sec", ct.c_double),
+        ("verify_sec", ct.c_double),
+        ("mean_tree_nodes", ct.c_double),
+        ("mean_tree_depth", ct.c_double),
+        ("mean_draft_levels", ct.c_double),
+        ("mean_accept_len", ct.c_double),
+        ("sweeps", ct.c_int),
+        ("max_tree_nodes_seen", ct.c_int),
+        ("desync_sweeps", ct.c_int),
+        ("branching_sweeps", ct.c_int),
+    ]
+
+
 def _get_engine_lib():
     global _ENGINE_LIB
     if _ENGINE_LIB is None:
@@ -223,6 +238,33 @@ def _get_engine_lib():
             ct.POINTER(_RunStatsC),
         ]
         lib.silicon_engine_generate_neural_spec_b1.restype = ct.c_int
+
+        if hasattr(lib, "silicon_engine_generate_tree_spec_b1"):
+            lib.silicon_engine_generate_tree_spec_b1.argtypes = [
+                ct.c_void_p, ct.c_void_p,
+                ct.POINTER(ct.c_int32), ct.c_int, ct.c_int,
+                ct.c_int, ct.c_int, ct.c_int, ct.c_int, ct.c_float,
+                ct.POINTER(ct.c_int32), ct.POINTER(_RunStatsC), ct.POINTER(_TreeSpecStatsC),
+            ]
+            lib.silicon_engine_generate_tree_spec_b1.restype = ct.c_int
+            lib.silicon_tree_session_create.argtypes = [ct.c_void_p, ct.c_int]
+            lib.silicon_tree_session_create.restype = ct.c_void_p
+            lib.silicon_tree_session_destroy.argtypes = [ct.c_void_p]
+            lib.silicon_tree_session_destroy.restype = None
+            lib.silicon_tree_session_offset.argtypes = [ct.c_void_p]
+            lib.silicon_tree_session_offset.restype = ct.c_int
+            lib.silicon_tree_session_prefill.argtypes = [
+                ct.c_void_p, ct.POINTER(ct.c_int32), ct.c_int, ct.POINTER(ct.c_float),
+            ]
+            lib.silicon_tree_session_prefill.restype = ct.c_int
+            lib.silicon_tree_session_verify_submit.argtypes = [
+                ct.c_void_p, ct.POINTER(ct.c_int32), ct.POINTER(ct.c_int32), ct.c_int,
+            ]
+            lib.silicon_tree_session_verify_submit.restype = ct.c_int
+            lib.silicon_tree_session_verify_wait.argtypes = [
+                ct.c_void_p, ct.POINTER(ct.c_int32), ct.POINTER(ct.c_int32), ct.POINTER(ct.c_float),
+            ]
+            lib.silicon_tree_session_verify_wait.restype = ct.c_int
         _ENGINE_LIB = lib
     return _ENGINE_LIB
 
@@ -898,3 +940,131 @@ class NativeSiliconEngine:
         d = self._stats_to_dict(st)
         d["draft_k"] = int(draft_k)
         return out_arr[:n].tolist(), d
+
+    def generate_tree_spec_b1(
+        self,
+        draft_engine: "NativeSiliconEngine",
+        prompt_ids: list[int] | np.ndarray,
+        max_new_tokens: int = 128,
+        max_nodes: int = 32,
+        max_depth: int = 12,
+        branch: int = 4,
+        width: int = 4,
+        min_cum_prob: float = 0.0,
+    ) -> tuple[list[int], dict[str, float]]:
+        """Speculative TREE decode: replicated draft LM builds a dynamic top-`branch` tree (<= `max_nodes`,
+        <= `max_depth`, `width` expanded nodes per level); the target verifies all M nodes in ONE sweep with an
+        exact tree-causal mask and compacts the winning branch's KV (lossless greedy)."""
+        p_arr = np.ascontiguousarray(prompt_ids, dtype=np.int32)
+        out_arr = np.empty(max_new_tokens, dtype=np.int32)
+        st = _RunStatsC()
+        ts = _TreeSpecStatsC()
+        n = self._lib.silicon_engine_generate_tree_spec_b1(
+            self._ptr,
+            draft_engine._ptr,
+            p_arr.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            len(p_arr),
+            int(max_new_tokens),
+            int(max_nodes),
+            int(max_depth),
+            int(branch),
+            int(width),
+            float(min_cum_prob),
+            out_arr.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            ct.byref(st),
+            ct.byref(ts),
+        )
+        if n < 0:
+            raise RuntimeError(f"silicon_engine_generate_tree_spec_b1 failed with {n}")
+        d = self._stats_to_dict(st)
+        d.update({
+            "max_nodes": int(max_nodes),
+            "max_depth": int(max_depth),
+            "branch": int(branch),
+            "width": int(width),
+            "min_cum_prob": float(min_cum_prob),
+            "draft_sec": float(ts.draft_sec),
+            "verify_sec": float(ts.verify_sec),
+            "mean_tree_nodes": float(ts.mean_tree_nodes),
+            "mean_tree_depth": float(ts.mean_tree_depth),
+            "mean_draft_levels": float(ts.mean_draft_levels),
+            "mean_accept_len": float(ts.mean_accept_len),
+            "tree_sweeps": int(ts.sweeps),
+            "max_tree_nodes_seen": int(ts.max_tree_nodes_seen),
+            "desync_sweeps": int(ts.desync_sweeps),
+            "branching_sweeps": int(ts.branching_sweeps),
+        })
+        return out_arr[:n].tolist(), d
+
+    def tree_session(self, max_ctx: int = 4096) -> "TreeVerifySession":
+        return TreeVerifySession(self, max_ctx=max_ctx)
+
+
+class TreeVerifySession:
+    """Stateful target-side tree verifier (external drafter, e.g. async 16-Core ANE EAGLE head).
+
+    `submit()` enqueues the Metal verification graph and returns immediately so the caller can overlap
+    ANE drafting with GPU verification; `wait()` returns accepted greedy tokens (last = next root token),
+    accepted node indices, and the final-normed hidden state (float32 [H]) at the last accepted node.
+    """
+
+    def __init__(self, engine: NativeSiliconEngine, max_ctx: int = 4096) -> None:
+        self._eng = engine
+        self._lib = engine._lib
+        self.hidden_size = int(engine._model.model.norm.weight.shape[0])
+        self._ptr = self._lib.silicon_tree_session_create(engine._ptr, int(max_ctx))
+        if not self._ptr:
+            raise RuntimeError("silicon_tree_session_create failed (DeltaNet models unsupported)")
+        self._acc_toks = np.zeros(130, dtype=np.int32)
+        self._acc_nodes = np.zeros(130, dtype=np.int32)
+        self._h = np.zeros(self.hidden_size, dtype=np.float32)
+        self._toks = np.zeros(128, dtype=np.int32)
+        self._pars = np.zeros(128, dtype=np.int32)
+
+    @property
+    def offset(self) -> int:
+        return int(self._lib.silicon_tree_session_offset(self._ptr))
+
+    def prefill(self, ids: list[int] | np.ndarray) -> tuple[int, np.ndarray]:
+        arr = np.ascontiguousarray(ids, dtype=np.int32)
+        h = np.zeros(self.hidden_size, dtype=np.float32)
+        nt = self._lib.silicon_tree_session_prefill(
+            self._ptr, arr.ctypes.data_as(ct.POINTER(ct.c_int32)), len(arr), h.ctypes.data_as(ct.POINTER(ct.c_float))
+        )
+        if nt < 0:
+            raise RuntimeError(f"silicon_tree_session_prefill failed: {nt}")
+        return int(nt), h
+
+    def submit(self, toks: list[int] | np.ndarray, parents: list[int] | np.ndarray) -> None:
+        m = len(toks)
+        if m < 1 or m > 128 or len(parents) != m:
+            raise ValueError("tree must have 1..128 nodes with matching parents")
+        self._toks[:m] = toks
+        self._pars[:m] = parents
+        rc = self._lib.silicon_tree_session_verify_submit(
+            self._ptr,
+            self._toks.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            self._pars.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            m,
+        )
+        if rc != 0:
+            raise RuntimeError(f"silicon_tree_session_verify_submit failed: {rc}")
+
+    def wait(self) -> tuple[list[int], list[int], np.ndarray]:
+        m = self._lib.silicon_tree_session_verify_wait(
+            self._ptr,
+            self._acc_toks.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            self._acc_nodes.ctypes.data_as(ct.POINTER(ct.c_int32)),
+            self._h.ctypes.data_as(ct.POINTER(ct.c_float)),
+        )
+        if m <= 0:
+            raise RuntimeError(f"silicon_tree_session_verify_wait failed: {m}")
+        return self._acc_toks[:m].tolist(), self._acc_nodes[:m].tolist(), self._h.copy()
+
+    def close(self) -> None:
+        if getattr(self, "_ptr", None):
+            self._lib.silicon_tree_session_destroy(self._ptr)
+            self._ptr = None
+
+    def __del__(self) -> None:
+        self.close()

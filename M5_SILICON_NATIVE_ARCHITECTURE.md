@@ -74,3 +74,18 @@ Standard NVIDIA-designed LLMs leave **`97–98%` of M5 Max `NAX` compute, `100%`
      - **`Llama-3.3-70B-Instruct-4bit` (`H=8192`):** **`0.692 ms/step` (`1,445 draft tok/s` on ANE!)**, ANE-vs-GPU `mean_err = 0.000067` (`max_err = 0.01562`), live `16-Core ANE + Metal 4 GPU` `exact_lossless_parity = True` (`1.12 tok/sw`, `60.8 W`).
 3. **Real BPE Chat-Ready Self-Speculative `SiliconNativeLM-Chat` ([distill_silicon_native_chat.py](distill_silicon_native_chat.py), [results/silicon_native_chat_report.json](results/silicon_native_chat_report.json)):**
    - Attaches a 1-Layer Context-Aware Parallel Attn+SwiGLU EAGLE/MTP-4 head to `Qwen3-0.6B-4bit` (`0.00` PPL degradation, `31.9%` Top-3 held-out agreement in `10.1s` of training), generating fluent English, Python (`def is_prime(n)`), and JSON at **`209.5 tok/s`** with `exact_lossless_parity = True` and zero external draft model.
+
+---
+
+## 4. `v3.1.0` Pure-Silicon Utilization Push (Pushing Every M5 Max Subsystem Toward Physical Ceilings)
+
+| Subsystem | `v3.0.0` Baseline | **`v3.1.0` Achieved** | % of Physical Ceiling | Verified Proof |
+|---|---:|---:|---:|---|
+| **Metal DRAM BW (Dense)** | `497 GB/s/n` (`92.8%`) | **`512.4 GB/s/n`** (`Llama-405B-4bit`) | **`95.6%`** | [results/uma_256gb_frontier_report.json](results/uma_256gb_frontier_report.json) |
+| **Cluster `NAX` Compute (`B=64/128`)** | `72.8 TFLOPS` (`59.7%`) | **`100.69` (`B=64`) / `111.85 TFLOPS` (`B=128`)** (`58.65` 1N = `96.3%`!) | **`91.8%`** | [metal4_fused_kernels.py](metal4_fused_kernels.py) · [results/metal4_fused_nax_report.json](results/metal4_fused_nax_report.json) |
+| **`B=1` Real `70B` Hardware `NAX`** | `21.5 TFLOPS` (`17.6%`) | **`60.03 TFLOPS`** (`Tree M=48`, `+11.8%` on RAG @ `84.48 tok/s`) | **`49.3%`** | [eagle_ane_tree.py](eagle_ane_tree.py) · [results/ane_tree_spec_report.json](results/ane_tree_spec_report.json) |
+| **`3x TB5` Bulk `BF16` RDMA Wire** | `17.61 GB/s` (`63.5%`) | **`27.80 GB/s`** (`0 ULP` bit-exact; DDP stall `7.49% → 1.18%` `<6 ms` DVFS cliff) | **`100.3%`** | [native/silicon_rdma.cpp](native/silicon_rdma.cpp) · [results/rdma_async_ddp_report.json](results/rdma_async_ddp_report.json) |
+| **2-Node DDP Scaling & `70B` QLoRA** | `89.5%` (`24,625 tok/s`) | **`95.9%` (`28,332.8 tok/s`)** + **`70B` QLoRA (`155 tok/s`, `0.005%` RDMA)** | **`95.9–103.8%`** | [distributed_trainer.py](distributed_trainer.py) |
+| **16-Core ANE Async Overlap (`S=4`)** | Sequential (`1.12 tok/sw`) | **`0.000 ms/sw` wait (`100.0%` hidden)** · **`9,504` (`7B`) / `5,521` (`70B`) cand/s** | **`100%` overlap** | [native/ane_bridge.mm](native/ane_bridge.mm) |
+| **Combined `256 GiB` UMA Residency** | `126 GiB` (`49.2%`) | **`208.96 GiB` (`405B`) / `207.79 GiB` (`671B`) / `197.01 GiB` live `235B+70B`** | **`81.6%` (`0` swap)** | [benchmark_uma_256gb.py](benchmark_uma_256gb.py) |
+| **Real-BPE `SiliconNativeLM` Training** | Byte-level `10M` 1N | **`27.82` vs `35.10` PPL (`-20.7%`)**, `97.0%` 2N scaling, `823.4 tok/s` exact `MTP-4` | **`4.0×` fewer syncs** | [train_silicon_native_bpe.py](train_silicon_native_bpe.py) |

@@ -14,6 +14,7 @@
 
 #include <pthread/qos.h>
 #include <algorithm>
+#include <numeric>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -111,6 +112,19 @@ struct RunStats {
     double active_kv_mib;
     int total_generated_tokens;
     int deep_sweeps;
+};
+
+struct TreeSpecStats {
+    double draft_sec;          // wall time building draft trees (draft LM forwards + top-b selection)
+    double verify_sec;         // wall time of target tree-verification sweeps (submit -> greedy walk -> compaction)
+    double mean_tree_nodes;    // mean M per sweep
+    double mean_tree_depth;    // mean max depth per sweep
+    double mean_draft_levels;  // mean draft forward levels per sweep
+    double mean_accept_len;    // mean accepted tokens per sweep (tok/sw)
+    int sweeps;
+    int max_tree_nodes_seen;
+    int desync_sweeps;         // TP ranks whose local draft tree differed from rank-0 broadcast (draft KV re-synced)
+    int branching_sweeps;      // sweeps whose tree was not a pure chain
 };
 
 }  // extern "C"
@@ -1490,6 +1504,7 @@ struct CppSiliconEngine {
     std::unordered_map<uint64_t, mx::array> pos_lin_meta_cache;
     std::unordered_map<int, mx::array> scalar_i32_cache;
     std::optional<mx::array> zero_mask_buf;
+    std::optional<mx::array> tree_zero_buf;  // [128, cap] zeros for M<=128 tree masks (past-context columns)
 
     explicit CppSiliconEngine(const EngineConfig& c) : cfg(c), dtype(code_to_dtype(c.dtype_code)) {
         layers.resize(c.n_layers);
@@ -2441,6 +2456,401 @@ struct CppSiliconEngine {
         }
         return false;
     }
+};
+
+// ---------------------------------------------------------------------------
+// Large-M (M <= 128) Speculative Tree Verification helpers
+//   - exact tree-structured causal attention mask [1, 1, M, past_len + M]
+//     (past context fully visible, tree region = ancestor-or-self only)
+//   - per-node RoPE positions (past_len + depth[u])
+//   - parent-index greedy path walk (exact greedy acceptance)
+//   - KV scatter/gather compaction of the winning branch into contiguous slots
+// ---------------------------------------------------------------------------
+constexpr int kMaxTreeNodes = 128;
+
+struct PendingTreeVerify {
+    bool active = false;
+    int M = 0;
+    std::vector<int32_t> toks, pars, deps;
+    std::optional<mx::array> nx;  // [1, M, H] final-normed hidden
+    std::optional<mx::array> pr;  // [1, M] uint32 greedy target predictions
+};
+
+inline mx::array zeros_prefix_cols(CppSiliconEngine* eng, int rows, int past) {
+    if (!eng->tree_zero_buf.has_value() || eng->tree_zero_buf->shape(1) < past) {
+        int cap = std::max(8192, past + 2048);
+        eng->tree_zero_buf = mx::zeros({kMaxTreeNodes, cap}, eng->dtype);
+        mx::eval(*eng->tree_zero_buf);
+    }
+    return mx::slice(*eng->tree_zero_buf, {0, 0}, {rows, past});
+}
+
+// rows x cols additive mask block (0 = visible, -1e4 = masked) + fully-visible `past` prefix columns
+inline mx::array assemble_tree_mask(CppSiliconEngine* eng, const std::vector<float>& blk, int rows, int cols, int past) {
+    auto tm = mx::astype(mx::array(blk.begin(), {rows, cols}, mx::float32), eng->dtype);
+    if (past <= 0) return mx::reshape(tm, {1, 1, rows, cols});
+    return mx::reshape(mx::concatenate({zeros_prefix_cols(eng, rows, past), tm}, 1), {1, 1, rows, past + cols});
+}
+
+inline void copy_vec_f32(const mx::array& v, float* out) {
+    auto f = mx::contiguous(mx::astype(v, mx::float32));
+    f.eval();
+    std::memcpy(out, f.data<float>(), f.size() * sizeof(float));
+}
+
+// Launch (async) one target verification sweep over an M-node tree rooted at toks[0] (the pending next token).
+int tree_verify_submit(
+    CppSiliconEngine* eng,
+    std::vector<LayerCache>& caches,
+    int offset,
+    const int32_t* toks,
+    const int32_t* pars,
+    int M,
+    PendingTreeVerify& pv
+) {
+    if (M < 1 || M > kMaxTreeNodes || !toks || !pars || pars[0] != -1) return -1;
+    pv.toks.assign(toks, toks + M);
+    pv.pars.assign(pars, pars + M);
+    pv.deps.assign(M, 0);
+    bool chain = true;
+    for (int u = 1; u < M; ++u) {
+        if (pars[u] < 0 || pars[u] >= u) return -1;  // parents must precede children (topological order)
+        pv.deps[u] = pv.deps[pars[u]] + 1;
+        if (pars[u] != u - 1) chain = false;
+    }
+    pv.M = M;
+    mx::array x(pv.toks.data(), {1, M}, mx::int32);
+    if (M == 1) {
+        pv.nx = eng->forward_layers(
+            eng->embed(x), caches, 0, eng->get_pos_lin_meta(1, offset), "", std::nullopt, std::nullopt, false, false
+        );
+    } else if (chain) {
+        pv.nx = eng->forward_layers(
+            eng->embed(x), caches, 0, eng->get_pos_lin_meta(M, offset), "causal", std::nullopt, std::nullopt, false, true
+        );
+    } else {
+        std::vector<float> blk(size_t(M) * M, -1e4f);
+        for (int u = 0; u < M; ++u) {
+            blk[size_t(u) * M + u] = 0.0f;
+            const int p = pars[u];
+            if (p >= 0) {
+                for (int v = 0; v <= p; ++v) {
+                    if (blk[size_t(p) * M + v] == 0.0f) blk[size_t(u) * M + v] = 0.0f;
+                }
+            }
+        }
+        auto mask = assemble_tree_mask(eng, blk, M, M, offset);
+        std::vector<int32_t> pos(1 + M);
+        pos[0] = M;
+        for (int u = 0; u < M; ++u) pos[1 + u] = offset + pv.deps[u];
+        mx::array pm(pos.begin(), {1 + M}, mx::int32);
+        pv.nx = eng->forward_layers(eng->embed(x), caches, 1, pm, "", mask, std::nullopt, false, true);
+    }
+    pv.pr = eng->readout_argmax(*pv.nx);
+    mx::async_eval({*pv.pr});
+    pv.active = true;
+    return 0;
+}
+
+// Wait for the sweep, walk the greedy path, compact KV of the accepted branch. Returns m (= accepted tokens).
+int tree_verify_finish(
+    CppSiliconEngine* eng,
+    std::vector<LayerCache>& caches,
+    int& offset,
+    PendingTreeVerify& pv,
+    int32_t* acc_nodes,
+    int32_t* acc_toks,
+    std::optional<mx::array>* last_h
+) {
+    if (!pv.active) return -1;
+    pv.pr->eval();
+    const uint32_t* preds = pv.pr->data<uint32_t>();
+    const int M = pv.M;
+    int m = 0;
+    acc_nodes[m] = 0;
+    int cur = 0;
+    while (true) {
+        const int32_t tt = static_cast<int32_t>(preds[cur]);
+        acc_toks[m] = tt;
+        ++m;
+        int matched = -1;
+        for (int v = cur + 1; v < M; ++v) {
+            if (pv.pars[v] == cur && pv.toks[v] == tt) {
+                matched = v;
+                break;
+            }
+        }
+        if (matched < 0) break;
+        acc_nodes[m] = matched;
+        cur = matched;
+    }
+    if (M > 1) {
+        bool contiguous = true;
+        for (int i = 0; i < m; ++i) {
+            if (acc_nodes[i] != i) {
+                contiguous = false;
+                break;
+            }
+        }
+        std::optional<mx::array> idx;
+        if (!contiguous) idx = mx::array(acc_nodes, {m}, mx::int32);
+        for (auto& lc : caches) {
+            if (lc.is_deltanet) continue;
+            const int base = lc.slot_cursor - M;
+            if (!contiguous) {
+                auto gk = mx::take(*lc.staged_k, *idx, 2);
+                auto gv = mx::take(*lc.staged_v, *idx, 2);
+                lc.keys_buf = mx::slice_update(*lc.keys_buf, gk, {0, 0, base, 0}, {1, lc.h_kv, base + m, lc.head_dim});
+                lc.vals_buf = mx::slice_update(*lc.vals_buf, gv, {0, 0, base, 0}, {1, lc.h_kv, base + m, lc.head_dim});
+            }
+            lc.slot_cursor = base + m;
+            lc.staged_k.reset();
+            lc.staged_v.reset();
+        }
+    }
+    if (last_h) {
+        const int u = acc_nodes[m - 1];
+        const int H = eng->cfg.hidden_size;
+        *last_h = mx::reshape(mx::slice(*pv.nx, {0, u, 0}, {1, u + 1, H}), {H});
+    }
+    offset += m;
+    pv.active = false;
+    pv.nx.reset();
+    pv.pr.reset();
+    return m;
+}
+
+struct DraftNode {
+    int32_t tok;
+    int parent;
+    int depth;
+    float score;  // cumulative draft log-prob of the path root -> node
+    int dslot;    // relative draft-KV slot (from root slot R), -1 if never forwarded through the draft
+};
+
+struct DraftTreeParams {
+    int max_nodes;    // M budget (incl. root)
+    int branch;       // top-b children per expanded node
+    int width;        // expanded nodes per depth level (beam width)
+    float min_logp;   // log(min cumulative path prob) to include / expand
+};
+
+// Expand `parents` (forwarded draft rows `h` [1, W, H]) into top-b children (EAGLE-2 style cumulative log-prob).
+void draft_expand_rows(
+    CppSiliconEngine* draft,
+    const mx::array& h,
+    const std::vector<int>& parent_ids,
+    int branch,
+    int depth_cap,
+    std::vector<DraftNode>& nodes
+) {
+    const int W = int(parent_ids.size());
+    auto logits = mx::astype(draft->readout_logits(h), mx::float32);  // [1, W, V]
+    auto lp = mx::subtract(logits, mx::logsumexp(logits, -1, true));
+    auto part = mx::argpartition(mx::negative(lp), branch - 1, -1);
+    auto top_i = mx::slice(part, {0, 0, 0}, {1, W, branch});
+    auto top_v = mx::take_along_axis(lp, top_i, -1);
+    auto ti = mx::contiguous(mx::astype(top_i, mx::int32));
+    auto tv = mx::contiguous(top_v);
+    mx::eval({ti, tv});
+    const int32_t* ip = ti.data<int32_t>();
+    const float* vp = tv.data<float>();
+    for (int w = 0; w < W; ++w) {
+        const int par = parent_ids[w];
+        const int dep = nodes[par].depth + 1;
+        if (dep > depth_cap) continue;
+        for (int j = 0; j < branch; ++j) {
+            const float s = nodes[par].score + std::min(0.0f, vp[w * branch + j]);
+            nodes.push_back(DraftNode{ip[w * branch + j], par, dep, s, -1});
+        }
+    }
+}
+
+// Build an EAGLE-2-style dynamic draft tree with a replicated GPU draft LM using tree attention per depth level.
+// On return the draft KV holds [committed ... pending, root, forwarded tree nodes...] and R = root slot.
+int build_draft_tree(
+    CppSiliconEngine* draft,
+    std::vector<LayerCache>& dc,
+    int& d_slot,
+    std::vector<int32_t>& pending,
+    int32_t root_tok,
+    const DraftTreeParams& P,
+    int depth_cap,
+    std::vector<DraftNode>& nodes,
+    int& R,
+    int& levels,
+    int32_t* v_toks,
+    int32_t* v_pars,
+    int32_t* v_orig
+) {
+    nodes.clear();
+    levels = 0;
+    if (depth_cap <= 0 || P.max_nodes <= 1) {
+        nodes.push_back(DraftNode{root_tok, -1, 0, 0.0f, -1});
+        R = d_slot + int(pending.size());
+        v_toks[0] = root_tok;
+        v_pars[0] = -1;
+        v_orig[0] = 0;
+        return 1;
+    }
+    const int H = draft->cfg.hidden_size;
+    std::vector<int32_t> x0 = pending;
+    x0.push_back(root_tok);
+    const int n0 = int(x0.size());
+    const int base = d_slot;
+    mx::array xa(x0.data(), {1, n0}, mx::int32);
+    auto h0 = draft->forward_layers(
+        draft->embed(xa), dc, 0, draft->get_pos_lin_meta(n0, base),
+        (n0 > 1) ? "causal" : "", std::nullopt, std::nullopt, false, false
+    );
+    d_slot = base + n0;
+    pending.clear();
+    R = base + n0 - 1;
+    const int P0 = R;
+    nodes.push_back(DraftNode{root_tok, -1, 0, 0.0f, 0});
+    int n_fwd = 1;
+    draft_expand_rows(draft, mx::slice(h0, {0, n0 - 1, 0}, {1, n0, H}), {0}, P.branch, depth_cap, nodes);
+    levels = 1;
+
+    std::vector<int> cand;
+    for (int d = 1; d < depth_cap; ++d) {
+        cand.clear();
+        for (int i = 1; i < int(nodes.size()); ++i) {
+            if (nodes[i].depth == d && nodes[i].score >= P.min_logp) cand.push_back(i);
+        }
+        if (cand.empty()) break;
+        std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return nodes[a].score > nodes[b].score; });
+        // Stop expanding once the best frontier node cannot enter the global top-(M-1) set anymore.
+        if (int(cand.size()) > P.width) cand.resize(P.width);
+        {
+            int better = 0;
+            const float best = nodes[cand[0]].score;
+            for (int i = 1; i < int(nodes.size()); ++i) {
+                if (nodes[i].score > best) ++better;
+            }
+            if (better >= P.max_nodes - 1) break;
+        }
+        const int Wd = int(cand.size());
+        const int cols = n_fwd + Wd;
+        std::vector<float> blk(size_t(Wd) * cols, -1e4f);
+        std::vector<int32_t> toks(Wd);
+        std::vector<int32_t> pos(1 + Wd);
+        pos[0] = Wd;
+        for (int i = 0; i < Wd; ++i) {
+            const int u = cand[i];
+            toks[i] = nodes[u].tok;
+            pos[1 + i] = P0 + d;
+            blk[size_t(i) * cols + n_fwd + i] = 0.0f;
+            for (int a = nodes[u].parent; a >= 0; a = nodes[a].parent) {
+                blk[size_t(i) * cols + nodes[a].dslot] = 0.0f;
+            }
+        }
+        auto mask = assemble_tree_mask(draft, blk, Wd, cols, R);
+        mx::array xt(toks.data(), {1, Wd}, mx::int32);
+        mx::array pm(pos.begin(), {1 + Wd}, mx::int32);
+        auto hd = draft->forward_layers(draft->embed(xt), dc, 1, pm, "", mask, std::nullopt, false, false);
+        for (int i = 0; i < Wd; ++i) nodes[cand[i]].dslot = n_fwd + i;
+        n_fwd += Wd;
+        d_slot += Wd;
+        draft_expand_rows(draft, hd, cand, P.branch, depth_cap, nodes);
+        ++levels;
+    }
+
+    // Global top-(M-1) by cumulative log-prob with ancestor closure; then topological (depth-major) order.
+    std::vector<int> order;
+    order.reserve(nodes.size());
+    for (int i = 1; i < int(nodes.size()); ++i) {
+        if (nodes[i].score >= P.min_logp) order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        if (nodes[a].score != nodes[b].score) return nodes[a].score > nodes[b].score;
+        return nodes[a].depth < nodes[b].depth;
+    });
+    std::vector<char> sel(nodes.size(), 0);
+    sel[0] = 1;
+    int n_sel = 1;
+    for (int i : order) {
+        if (n_sel >= P.max_nodes) break;
+        if (!sel[nodes[i].parent]) continue;
+        sel[i] = 1;
+        ++n_sel;
+    }
+    std::vector<int> vorder;
+    vorder.reserve(n_sel);
+    for (int i = 0; i < int(nodes.size()); ++i) {
+        if (sel[i]) vorder.push_back(i);
+    }
+    std::stable_sort(vorder.begin(), vorder.end(), [&](int a, int b) { return nodes[a].depth < nodes[b].depth; });
+    std::vector<int> vmap(nodes.size(), -1);
+    for (int v = 0; v < int(vorder.size()); ++v) vmap[vorder[v]] = v;
+    for (int v = 0; v < int(vorder.size()); ++v) {
+        const int o = vorder[v];
+        v_toks[v] = nodes[o].tok;
+        v_pars[v] = (nodes[o].parent >= 0) ? vmap[nodes[o].parent] : -1;
+        v_orig[v] = o;
+    }
+    return int(vorder.size());
+}
+
+// After verification: keep the accepted path's draft KV (scatter/gather compaction), queue the rest as pending.
+void draft_commit_path(
+    std::vector<LayerCache>& dc,
+    int& d_slot,
+    std::vector<int32_t>& pending,
+    const std::vector<DraftNode>& nodes,
+    int R,
+    int n_fwd,
+    const int32_t* acc_nodes,
+    const int32_t* acc_toks,
+    int m,
+    const int32_t* v_orig,
+    bool desync
+) {
+    std::vector<int32_t> keep;
+    keep.reserve(m);
+    int i = 0;
+    for (; i < m; ++i) {
+        const int o = v_orig[acc_nodes[i]];
+        const int ds = nodes[o].dslot;
+        if (ds < 0 || (desync && i > 0)) break;
+        keep.push_back(ds);
+    }
+    // Accepted node j (j >= 1) carries exactly the target's greedy token at node j-1 (rank-invariant).
+    for (int j = i; j < m; ++j) pending.push_back(j == 0 ? nodes[0].tok : acc_toks[j - 1]);
+    const int n_keep = int(keep.size());
+    if (n_fwd <= 0) {
+        // Drafting was skipped this sweep: the pending prefix is still un-forwarded.
+        return;
+    }
+    bool contiguous = true;
+    for (int k = 0; k < n_keep; ++k) {
+        if (keep[k] != k) {
+            contiguous = false;
+            break;
+        }
+    }
+    std::optional<mx::array> idx;
+    if (!contiguous) idx = mx::array(keep.data(), {n_keep}, mx::int32);
+    for (auto& lc : dc) {
+        if (lc.is_deltanet) continue;
+        if (!contiguous) {
+            auto rk = mx::slice(*lc.keys_buf, {0, 0, R, 0}, {1, lc.h_kv, R + n_fwd, lc.head_dim});
+            auto rv = mx::slice(*lc.vals_buf, {0, 0, R, 0}, {1, lc.h_kv, R + n_fwd, lc.head_dim});
+            auto gk = mx::take(rk, *idx, 2);
+            auto gv = mx::take(rv, *idx, 2);
+            lc.keys_buf = mx::slice_update(*lc.keys_buf, gk, {0, 0, R, 0}, {1, lc.h_kv, R + n_keep, lc.head_dim});
+            lc.vals_buf = mx::slice_update(*lc.vals_buf, gv, {0, 0, R, 0}, {1, lc.h_kv, R + n_keep, lc.head_dim});
+        }
+        lc.slot_cursor = R + n_keep;
+    }
+    d_slot = R + n_keep;
+}
+
+struct TreeSession {
+    CppSiliconEngine* eng = nullptr;
+    std::vector<LayerCache> caches;
+    int offset = 0;
+    PendingTreeVerify pv;
 };
 
 }  // namespace
@@ -3638,6 +4048,254 @@ int silicon_engine_generate_neural_spec_b1(
         out_stats->deep_sweeps = deep_sweeps;
     }
     return n_gen;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Speculative TREE Verification (M = 2..128 nodes in ONE target sweep)
+//    Replicated GPU draft LM builds an EAGLE-2-style dynamic top-b tree (one tree-attention
+//    draft forward per depth level), rank-0 broadcasts the tree (TP), the target verifies all
+//    M nodes in one sweep with an exact [1, 1, M, past + M] tree-causal mask, walks the greedy
+//    path by parent index and compacts the winning branch's KV. Output == target greedy decode.
+// ---------------------------------------------------------------------------
+int silicon_engine_generate_tree_spec_b1(
+    CppSiliconEngine* target,
+    CppSiliconEngine* draft,
+    const int32_t* prompt_ids,
+    int prompt_len,
+    int max_new_tokens,
+    int max_nodes,
+    int max_depth,
+    int branch,
+    int width,
+    float min_cum_prob,
+    int32_t* out_tokens,
+    RunStats* out_stats,
+    TreeSpecStats* out_tree
+) {
+    if (!target || !draft || !prompt_ids || prompt_len <= 0 || max_new_tokens <= 0 || !out_tokens) return -1;
+    if (target->has_any_deltanet() || draft->has_any_deltanet()) return -2;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    DraftTreeParams P{};
+    P.max_nodes = std::max(1, std::min(max_nodes, kMaxTreeNodes));
+    P.branch = std::max(1, std::min(branch, 16));
+    P.width = std::max(1, std::min(width, 32));
+    P.min_logp = (min_cum_prob > 0.0f) ? std::log(min_cum_prob) : -1e30f;
+    const int dmax = std::max(0, std::min(max_depth, P.max_nodes - 1));
+
+    const int max_slots = prompt_len + max_new_tokens + kMaxTreeNodes + 64;
+    auto t_caches = target->create_caches(1, max_slots);
+    auto d_caches = draft->create_caches(1, max_slots + kMaxTreeNodes * 2);
+    const bool target_is_tp = (target->cfg.tp_world_size > 1 && target->tp_group.has_value());
+
+    auto t_pre0 = std::chrono::steady_clock::now();
+    int offset = 0;
+    std::optional<mx::array> ht;
+    for (int st = 0; st < prompt_len; st += 512) {
+        const int cl = std::min(512, prompt_len - st);
+        mx::array xp(prompt_ids + st, {1, cl}, mx::int32);
+        ht = target->forward_layers(
+            target->embed(xp), t_caches, 0, target->get_pos_lin_meta(cl, offset),
+            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+        );
+        mx::eval(*ht);
+        offset += cl;
+    }
+    auto pr_t = target->readout_argmax(mx::slice(*ht, {0, ht->shape(1) - 1, 0}, {1, ht->shape(1), target->cfg.hidden_size}));
+    int d_slot = 0;
+    for (int st = 0; st < prompt_len; st += 512) {
+        const int cl = std::min(512, prompt_len - st);
+        mx::array xp(prompt_ids + st, {1, cl}, mx::int32);
+        auto hd = draft->forward_layers(
+            draft->embed(xp), d_caches, 0, draft->get_pos_lin_meta(cl, d_slot),
+            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+        );
+        mx::eval(hd);
+        d_slot += cl;
+    }
+    pr_t.eval();
+    double t_prefill = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pre0).count();
+
+    int32_t next_tok = static_cast<int32_t>(pr_t.data<uint32_t>()[0]);
+    out_tokens[0] = next_tok;
+    int n_gen = 1;
+    std::vector<int32_t> pending;
+    std::vector<DraftNode> nodes;
+    nodes.reserve(1024);
+    std::vector<int32_t> v_toks(kMaxTreeNodes), v_pars(kMaxTreeNodes), v_orig(kMaxTreeNodes);
+    std::vector<int32_t> acc_nodes(kMaxTreeNodes + 1), acc_toks(kMaxTreeNodes + 1);
+    std::vector<int32_t> pk(1 + 2 * kMaxTreeNodes);
+    PendingTreeVerify pv;
+
+    double draft_sec = 0.0, verify_sec = 0.0;
+    double sum_nodes = 0.0, sum_depth = 0.0, sum_levels = 0.0, sum_acc = 0.0;
+    int sweeps = 0, max_seen = 0, desyncs = 0, branching = 0;
+
+    auto t_dec0 = std::chrono::steady_clock::now();
+    while (n_gen < max_new_tokens) {
+        const int rem = max_new_tokens - n_gen;
+        const int depth_cap = (rem > 1) ? std::min(dmax, rem - 1) : 0;
+
+        auto td0 = std::chrono::steady_clock::now();
+        int R = 0, levels = 0;
+        int M = build_draft_tree(
+            draft, d_caches, d_slot, pending, next_tok, P, depth_cap, nodes, R, levels,
+            v_toks.data(), v_pars.data(), v_orig.data()
+        );
+        int n_fwd = 0;
+        for (const auto& nd : nodes) {
+            if (nd.dslot >= 0) ++n_fwd;
+        }
+        bool desync = false;
+        if (target_is_tp) {
+            std::fill(pk.begin(), pk.end(), 0);
+            if (target->cfg.tp_rank == 0) {
+                pk[0] = M;
+                for (int u = 0; u < M; ++u) {
+                    pk[1 + u] = v_toks[u];
+                    pk[1 + kMaxTreeNodes + u] = v_pars[u] + 1;  // +1 so the root's -1 survives all_sum with zeros
+                }
+            }
+            mx::array pa(pk.data(), {1 + 2 * kMaxTreeNodes}, mx::int32);
+            auto pb = mx::distributed::all_sum(pa, *target->tp_group);
+            pb.eval();
+            const int32_t* bp = pb.data<int32_t>();
+            const int Mb = bp[0];
+            if (Mb != M) desync = true;
+            for (int u = 0; u < Mb && !desync; ++u) {
+                if (bp[1 + u] != v_toks[u] || bp[1 + kMaxTreeNodes + u] - 1 != v_pars[u]) desync = true;
+            }
+            if (desync) {
+                M = Mb;
+                for (int u = 0; u < M; ++u) {
+                    v_toks[u] = bp[1 + u];
+                    v_pars[u] = bp[1 + kMaxTreeNodes + u] - 1;
+                }
+                ++desyncs;
+            }
+        }
+        draft_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
+
+        auto tv0 = std::chrono::steady_clock::now();
+        if (tree_verify_submit(target, t_caches, offset, v_toks.data(), v_pars.data(), M, pv) != 0) return -3;
+        int dep_max = 0;
+        bool is_branch = false;
+        for (int u = 1; u < M; ++u) {
+            dep_max = std::max(dep_max, pv.deps[u]);
+            if (v_pars[u] != u - 1) is_branch = true;
+        }
+        const int m = tree_verify_finish(target, t_caches, offset, pv, acc_nodes.data(), acc_toks.data(), nullptr);
+        verify_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - tv0).count();
+
+        draft_commit_path(d_caches, d_slot, pending, nodes, R, n_fwd, acc_nodes.data(), acc_toks.data(), m, v_orig.data(), desync);
+
+        ++sweeps;
+        sum_nodes += M;
+        sum_depth += dep_max;
+        sum_levels += levels;
+        sum_acc += m;
+        max_seen = std::max(max_seen, M);
+        if (is_branch) ++branching;
+
+        for (int j = 0; j < m && n_gen < max_new_tokens; ++j) out_tokens[n_gen++] = acc_toks[j];
+        next_tok = acc_toks[m - 1];
+    }
+    double t_dec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dec0).count();
+
+    if (out_stats) {
+        size_t kv_b = 0;
+        for (const auto& lc : t_caches) kv_b += lc.active_bytes(offset);
+        out_stats->prefill_sec = t_prefill;
+        out_stats->decode_sec = t_dec;
+        out_stats->aggregate_tps = double(std::max(0, n_gen - 1)) / std::max(1e-6, t_dec);
+        out_stats->per_user_tps = out_stats->aggregate_tps;
+        out_stats->tokens_per_sweep = double(std::max(0, n_gen - 1)) / std::max(1, sweeps);
+        out_stats->active_kv_mib = double(kv_b) / (1024.0 * 1024.0);
+        out_stats->total_generated_tokens = n_gen;
+        out_stats->deep_sweeps = sweeps;
+    }
+    if (out_tree) {
+        const double sw = double(std::max(1, sweeps));
+        out_tree->draft_sec = draft_sec;
+        out_tree->verify_sec = verify_sec;
+        out_tree->mean_tree_nodes = sum_nodes / sw;
+        out_tree->mean_tree_depth = sum_depth / sw;
+        out_tree->mean_draft_levels = sum_levels / sw;
+        out_tree->mean_accept_len = sum_acc / sw;
+        out_tree->sweeps = sweeps;
+        out_tree->max_tree_nodes_seen = max_seen;
+        out_tree->desync_sweeps = desyncs;
+        out_tree->branching_sweeps = branching;
+    }
+    return n_gen;
+}
+
+// ---------------------------------------------------------------------------
+// 6. Stateful Tree-Verification Session API (for external drafters, e.g. the async 16-Core ANE
+//    EAGLE head): Python/ObjC drafts a tree on the ANE while the GPU verifies the previous one.
+//    verify_submit() only enqueues the Metal graph (mx::async_eval) and returns immediately.
+// ---------------------------------------------------------------------------
+void* silicon_tree_session_create(CppSiliconEngine* eng, int max_ctx) {
+    if (!eng || eng->has_any_deltanet()) return nullptr;
+    auto* s = new TreeSession();
+    s->eng = eng;
+    s->caches = eng->create_caches(1, std::max(256, max_ctx) + kMaxTreeNodes + 64);
+    s->offset = 0;
+    return s;
+}
+
+void silicon_tree_session_destroy(void* sp) {
+    delete reinterpret_cast<TreeSession*>(sp);
+}
+
+int silicon_tree_session_offset(void* sp) {
+    return sp ? reinterpret_cast<TreeSession*>(sp)->offset : -1;
+}
+
+// Prefill `n` tokens; writes the final-normed hidden of the last token (float32 [H]) and returns the greedy next token.
+int silicon_tree_session_prefill(void* sp, const int32_t* ids, int n, float* out_h) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || !ids || n <= 0 || s->pv.active) return -1;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    CppSiliconEngine* eng = s->eng;
+    std::optional<mx::array> h;
+    for (int st = 0; st < n; st += 512) {
+        const int cl = std::min(512, n - st);
+        mx::array xp(ids + st, {1, cl}, mx::int32);
+        h = eng->forward_layers(
+            eng->embed(xp), s->caches, 0, eng->get_pos_lin_meta(cl, s->offset),
+            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+        );
+        mx::eval(*h);
+        s->offset += cl;
+    }
+    const int H = eng->cfg.hidden_size;
+    auto last = mx::slice(*h, {0, h->shape(1) - 1, 0}, {1, h->shape(1), H});
+    auto pr = eng->readout_argmax(last);
+    pr.eval();
+    if (out_h) copy_vec_f32(mx::reshape(last, {H}), out_h);
+    return static_cast<int>(pr.data<uint32_t>()[0]);
+}
+
+int silicon_tree_session_verify_submit(void* sp, const int32_t* toks, const int32_t* pars, int M) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || s->pv.active) return -1;
+    return tree_verify_submit(s->eng, s->caches, s->offset, toks, pars, M, s->pv);
+}
+
+// Blocks until the submitted sweep is done. Writes accepted greedy tokens (last = bonus/next root token),
+// accepted node indices, and the hidden (float32 [H]) at the last accepted node. Returns m.
+int silicon_tree_session_verify_wait(void* sp, int32_t* out_acc_toks, int32_t* out_acc_nodes, float* out_h) {
+    auto* s = reinterpret_cast<TreeSession*>(sp);
+    if (!s || !s->pv.active || !out_acc_toks) return -1;
+    int32_t nodes_buf[kMaxTreeNodes + 1];
+    std::optional<mx::array> last_h;
+    const int m = tree_verify_finish(
+        s->eng, s->caches, s->offset, s->pv, out_acc_nodes ? out_acc_nodes : nodes_buf, out_acc_toks,
+        out_h ? &last_h : nullptr
+    );
+    if (m > 0 && out_h) copy_vec_f32(*last_h, out_h);
+    return m;
 }
 
 }  // extern "C"

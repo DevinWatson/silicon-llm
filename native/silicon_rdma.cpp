@@ -6,11 +6,17 @@
 #include <stdlib.h>
 #include <sys/sysctl.h>
 
+#include <pthread.h>
+#include <pthread/qos.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -476,6 +482,117 @@ static void reduce_slice(
 }
 
 // ============================================================================
+// v3.1 Bulk BF16 Kernel: out = bf16_rne((float(a) + float(b)) * scale)
+// ARMv8.6/9 NEON: SHLL widen (exact) -> FADD -> (FMUL) -> BFCVTN/BFCVTN2 (RNE)
+// ============================================================================
+
+#if defined(__aarch64__)
+__attribute__((target("arch=armv8.6-a+bf16"))) static void
+reduce_bf16_sum_scale_neon(
+    const uint16_t* __restrict a,
+    const uint16_t* __restrict b,
+    uint16_t* out,
+    size_t n,
+    float scale) {
+  const bool unit = (scale == 1.0f);
+  const float32x4_t vs = vdupq_n_f32(scale);
+  size_t i = 0;
+#define SRDMA_BF16_LANE8(OFF)                                                     \
+  {                                                                               \
+    uint16x8_t va = vld1q_u16(a + i + (OFF));                                     \
+    uint16x8_t vb = vld1q_u16(b + i + (OFF));                                     \
+    float32x4_t al = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(va), 16));    \
+    float32x4_t ah = vreinterpretq_f32_u32(vshll_high_n_u16(va, 16));             \
+    float32x4_t bl = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(vb), 16));    \
+    float32x4_t bh = vreinterpretq_f32_u32(vshll_high_n_u16(vb, 16));             \
+    float32x4_t sl = vaddq_f32(al, bl);                                           \
+    float32x4_t sh = vaddq_f32(ah, bh);                                           \
+    if (!unit) {                                                                  \
+      sl = vmulq_f32(sl, vs);                                                     \
+      sh = vmulq_f32(sh, vs);                                                     \
+    }                                                                             \
+    bfloat16x8_t r = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(sl), sh);             \
+    vst1q_u16(out + i + (OFF), vreinterpretq_u16_bf16(r));                        \
+  }
+  for (; i + 32 <= n; i += 32) {
+    SRDMA_BF16_LANE8(0)
+    SRDMA_BF16_LANE8(8)
+    SRDMA_BF16_LANE8(16)
+    SRDMA_BF16_LANE8(24)
+  }
+  for (; i + 8 <= n; i += 8) {
+    SRDMA_BF16_LANE8(0)
+  }
+#undef SRDMA_BF16_LANE8
+  for (; i < n; ++i) {
+    uint32_t ua = static_cast<uint32_t>(a[i]) << 16;
+    uint32_t ub = static_cast<uint32_t>(b[i]) << 16;
+    float fa, fb;
+    std::memcpy(&fa, &ua, 4);
+    std::memcpy(&fb, &ub, 4);
+    float s = fa + fb;
+    if (!unit) s = s * scale;
+    bfloat16_t r = vcvth_bf16_f32(s);
+    std::memcpy(out + i, &r, 2);
+  }
+}
+#endif
+
+static inline uint16_t bf16_rne_scalar(float f) {
+  uint32_t u;
+  std::memcpy(&u, &f, 4);
+  if ((u & 0x7fffffffu) > 0x7f800000u) {
+    return static_cast<uint16_t>((u >> 16) | 0x0040u); // quiet NaN
+  }
+  uint32_t lsb = (u >> 16) & 1u;
+  u += 0x7fffu + lsb;
+  return static_cast<uint16_t>(u >> 16);
+}
+
+static void reduce_bf16_sum_scale_portable(
+    const uint16_t* a,
+    const uint16_t* b,
+    uint16_t* out,
+    size_t n,
+    float scale) {
+  for (size_t i = 0; i < n; ++i) {
+    uint32_t ua = static_cast<uint32_t>(a[i]) << 16;
+    uint32_t ub = static_cast<uint32_t>(b[i]) << 16;
+    float fa, fb;
+    std::memcpy(&fa, &ua, 4);
+    std::memcpy(&fb, &ub, 4);
+    float s = fa + fb;
+    if (scale != 1.0f) s = s * scale;
+    out[i] = bf16_rne_scalar(s);
+  }
+}
+
+static inline void reduce_bf16_sum_scale(
+    const void* a,
+    const void* b,
+    void* out,
+    size_t n,
+    float scale) {
+#if defined(__aarch64__)
+  if (has_native_bf16()) {
+    reduce_bf16_sum_scale_neon(
+        static_cast<const uint16_t*>(a),
+        static_cast<const uint16_t*>(b),
+        static_cast<uint16_t*>(out),
+        n,
+        scale);
+    return;
+  }
+#endif
+  reduce_bf16_sum_scale_portable(
+      static_cast<const uint16_t*>(a),
+      static_cast<const uint16_t*>(b),
+      static_cast<uint16_t*>(out),
+      n,
+      scale);
+}
+
+// ============================================================================
 // Device & Environment Parsing Helpers
 // ============================================================================
 
@@ -823,6 +940,9 @@ class Silicon3RailGroupImpl : public GroupImpl {
     if (const char* v = std::getenv("SILICON_RDMA_LAZY_SEND")) {
       lazy_send_ = (std::atoi(v) != 0);
     }
+    if (const char* v = std::getenv("SILICON_RDMA_BULK_CHUNK")) {
+      bulk_chunk_bytes_ = std::clamp<size_t>(std::strtoull(v, nullptr, 10), 4096, MAX_SLOT_BYTES);
+    }
 
     // 1. Open RDMA devices & initialize QPs
     conns_ = jaccl::create_connections(device_names_);
@@ -865,6 +985,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   }
 
   ~Silicon3RailGroupImpl() override {
+    stop_async_worker();
     drain_all_pending_sends();
     clear_mr_cache();
     for (int r = 0; r < num_rails_; ++r) {
@@ -1158,6 +1279,275 @@ class Silicon3RailGroupImpl : public GroupImpl {
     uint64_t out = 0;
     exchange_regime1(reinterpret_cast<const char*>(&token), reinterpret_cast<char*>(&out), sizeof(token));
   }
+
+  // ==========================================================================
+  // v3.1 Bulk BF16 Gradient All-Reduce (pipelined 3-rail, fused scale)
+  // ==========================================================================
+
+  void configure_bulk(size_t chunk_bytes) {
+    if (chunk_bytes != 0) {
+      bulk_chunk_bytes_ = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    }
+  }
+
+  void all_sum_bf16_bulk(const void* in_ptr, void* out_ptr, size_t n_elems, float scale) {
+    if (n_elems == 0) return;
+    const size_t total_bytes = n_elems * 2;
+    if (total_bytes <= regime2_max_bytes_ || num_rails_ == 1) {
+      // Small buckets: latency-optimal existing regimes, then (exact) scale pass.
+      all_reduce_sync(in_ptr, out_ptr, n_elems, mlx::core::bfloat16, ReduceKind::Sum);
+      if (scale != 1.0f) scale_bf16_inplace(out_ptr, n_elems, scale);
+      return;
+    }
+    drain_all_pending_sends();
+
+    const uint16_t* in_e = static_cast<const uint16_t*>(in_ptr);
+    uint16_t* out_e = static_cast<uint16_t*>(out_ptr);
+
+    // 64-byte aligned per-rail slices
+    const size_t align_elems = 32;
+    size_t slice_off[MAX_RAILS] = {0, 0, 0, 0};
+    size_t slice_elems[MAX_RAILS] = {0, 0, 0, 0};
+    int active_rails = 0;
+    size_t cur = 0;
+    size_t base_slice = (n_elems + num_rails_ - 1) / num_rails_;
+    base_slice = ((base_slice + align_elems - 1) / align_elems) * align_elems;
+    for (int r = 0; r < num_rails_; ++r) {
+      if (cur >= n_elems) {
+        slice_off[r] = cur;
+        slice_elems[r] = 0;
+      } else {
+        size_t cnt = (r == num_rails_ - 1) ? (n_elems - cur) : std::min(base_slice, n_elems - cur);
+        slice_off[r] = cur;
+        slice_elems[r] = cnt;
+        cur += cnt;
+        active_rails++;
+      }
+    }
+
+    const size_t chunk_elems = std::max<size_t>(align_elems, bulk_chunk_bytes_ / 2);
+    std::atomic<bool> had_error{false};
+    std::string error_msg;
+    std::mutex err_mu;
+
+    auto rail_worker = [&](size_t r_idx) {
+      const int r = static_cast<int>(r_idx);
+      Rail& rail = rails_[r];
+      const size_t my_elems = slice_elems[r];
+      if (my_elems == 0) return;
+      const uint16_t* my_in = in_e + slice_off[r];
+      uint16_t* my_out = out_e + slice_off[r];
+      const size_t n_chunks = (my_elems + chunk_elems - 1) / chunk_elems;
+      auto chunk_len = [&](size_t k) -> size_t {
+        return std::min(chunk_elems, my_elems - k * chunk_elems);
+      };
+
+      size_t recv_posted = 0;   // chunks with a recv WR posted
+      size_t recv_done = 0;     // chunks reduced into out
+      size_t recv_arrived = 0;  // chunks whose recv CQE arrived
+      size_t sends_posted = 0;  // chunks staged + posted
+      int sends_in_flight = 0;
+      uint32_t arrived_slots[RECV_RING_SLOTS];
+      ibv_wc wcs[16];
+
+      try {
+        // Arm the receive ring first so the peer never hits RNR.
+        while (recv_posted < n_chunks && recv_posted < static_cast<size_t>(RECV_RING_SLOTS)) {
+          uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+          rail.post_recv_slot(rslot, static_cast<uint32_t>(chunk_len(recv_posted) * 2));
+          recv_posted++;
+        }
+        while (recv_done < n_chunks || sends_in_flight > 0) {
+          // 1) Stage + post sends while slots are free (memcpy from in BEFORE any
+          //    reduce of that chunk -> in-place safe).
+          while (sends_posted < n_chunks && sends_in_flight < SEND_SLOTS) {
+            size_t len = chunk_len(sends_posted);
+            uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+            std::memcpy(rail.send_ptr(sslot), my_in + sends_posted * chunk_elems, len * 2);
+            rail.post_send_slot(sslot, static_cast<uint32_t>(len * 2));
+            sends_posted++;
+            sends_in_flight++;
+          }
+          // 2) Reduce every arrived chunk whose local copy is already staged;
+          //    NEON sum of chunk k overlaps the DMA of chunks k+1..k+4.
+          while (recv_done < recv_arrived && recv_done < sends_posted) {
+            uint32_t rslot = arrived_slots[recv_done % RECV_RING_SLOTS];
+            size_t len = chunk_len(recv_done);
+            reduce_bf16_sum_scale(
+                my_in + recv_done * chunk_elems,
+                rail.recv_ptr(rslot),
+                my_out + recv_done * chunk_elems,
+                len,
+                scale);
+            recv_done++;
+            if (recv_posted < n_chunks) {
+              rail.post_recv_slot(rslot, static_cast<uint32_t>(chunk_len(recv_posted) * 2));
+              recv_posted++;
+            }
+          }
+          if (recv_done >= n_chunks && sends_in_flight == 0) break;
+          // 3) Poll completions.
+          int n = rail.poll_cq(wcs, 16);
+          for (int i = 0; i < n; ++i) {
+            if (is_recv_wr(wcs[i].wr_id)) {
+              arrived_slots[recv_arrived % RECV_RING_SLOTS] = wr_slot(wcs[i].wr_id);
+              recv_arrived++;
+            } else {
+              sends_in_flight--;
+            }
+          }
+        }
+      } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lk(err_mu);
+        if (!had_error.exchange(true)) error_msg = e.what();
+      }
+    };
+
+    if (active_rails == 1) {
+      rail_worker(0);
+    } else {
+      dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+      dispatch_apply(static_cast<size_t>(active_rails), q, ^(size_t r_idx) {
+        rail_worker(r_idx);
+      });
+    }
+    if (had_error.load()) {
+      throw std::runtime_error(error_msg);
+    }
+  }
+
+  static void scale_bf16_inplace(void* p, size_t n, float scale) {
+    // out = bf16(float(x) * scale) via the fused kernel with a zero addend.
+    static const uint16_t zeros[4096] = {0};
+    uint16_t* e = static_cast<uint16_t*>(p);
+    size_t off = 0;
+    while (off < n) {
+      size_t len = std::min<size_t>(4096, n - off);
+      reduce_bf16_sum_scale(e + off, zeros, e + off, len, scale);
+      off += len;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Async FIFO worker (dedicated P-core thread)
+  // --------------------------------------------------------------------------
+  int64_t async_submit(const void* in_ptr, void* out_ptr, size_t n_elems, float scale) {
+    std::unique_lock<std::mutex> lk(amu_);
+    if (!worker_started_) {
+      worker_stop_ = false;
+      worker_ = std::thread([this]() { this->async_loop(); });
+      worker_started_ = true;
+    }
+    int64_t t = next_ticket_++;
+    aq_.push_back(AsyncJob{in_ptr, out_ptr, n_elems, scale, t});
+    lk.unlock();
+    acv_.notify_one();
+    return t;
+  }
+
+  int async_wait(int64_t ticket) {
+    std::unique_lock<std::mutex> lk(amu_);
+    if (ticket >= next_ticket_) return -3; // never submitted
+    adone_cv_.wait(lk, [&]() { return completed_ticket_ >= ticket; });
+    auto it = failed_tickets_.find(ticket);
+    if (it != failed_tickets_.end()) {
+      std::fprintf(stderr, "[silicon_rdma_async] ticket %lld failed: %s\n",
+                   static_cast<long long>(ticket), it->second.c_str());
+      failed_tickets_.erase(it);
+      return -2;
+    }
+    return 0;
+  }
+
+  int async_test(int64_t ticket) {
+    std::lock_guard<std::mutex> lk(amu_);
+    if (ticket >= next_ticket_) return -3;
+    if (completed_ticket_ < ticket) return 0;
+    return failed_tickets_.count(ticket) ? -2 : 1;
+  }
+
+  int async_drain() {
+    std::unique_lock<std::mutex> lk(amu_);
+    int64_t last = next_ticket_ - 1;
+    adone_cv_.wait(lk, [&]() { return completed_ticket_ >= last; });
+    return failed_tickets_.empty() ? 0 : -2;
+  }
+
+  void async_stats(double* busy_sec, unsigned long long* bytes, long long* jobs) {
+    std::lock_guard<std::mutex> lk(amu_);
+    if (busy_sec) *busy_sec = stat_busy_sec_;
+    if (bytes) *bytes = stat_bytes_;
+    if (jobs) *jobs = stat_jobs_;
+  }
+
+ private:
+  struct AsyncJob {
+    const void* in;
+    void* out;
+    size_t n;
+    float scale;
+    int64_t ticket;
+  };
+
+  void async_loop() {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_setname_np("silicon_rdma_ddp");
+    for (;;) {
+      AsyncJob job;
+      {
+        std::unique_lock<std::mutex> lk(amu_);
+        acv_.wait(lk, [&]() { return worker_stop_ || !aq_.empty(); });
+        if (aq_.empty()) return; // stop requested and queue drained
+        job = aq_.front();
+        aq_.pop_front();
+      }
+      std::string err;
+      auto t_start = std::chrono::steady_clock::now();
+      try {
+        all_sum_bf16_bulk(job.in, job.out, job.n, job.scale);
+      } catch (const std::exception& e) {
+        err = e.what();
+      }
+      double busy = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+      {
+        std::lock_guard<std::mutex> lk(amu_);
+        if (!err.empty()) failed_tickets_[job.ticket] = err;
+        completed_ticket_ = job.ticket;
+        stat_busy_sec_ += busy;
+        stat_bytes_ += static_cast<unsigned long long>(job.n) * 2ULL;
+        stat_jobs_ += 1;
+      }
+      adone_cv_.notify_all();
+    }
+  }
+
+  void stop_async_worker() {
+    {
+      std::lock_guard<std::mutex> lk(amu_);
+      if (!worker_started_) return;
+      worker_stop_ = true;
+    }
+    acv_.notify_all();
+    if (worker_.joinable()) worker_.join();
+    worker_started_ = false;
+  }
+
+  std::mutex amu_;
+  std::condition_variable acv_;
+  std::condition_variable adone_cv_;
+  std::deque<AsyncJob> aq_;
+  std::thread worker_;
+  bool worker_started_{false};
+  bool worker_stop_{false};
+  int64_t next_ticket_{1};
+  int64_t completed_ticket_{0};
+  std::unordered_map<int64_t, std::string> failed_tickets_;
+  double stat_busy_sec_{0.0};
+  unsigned long long stat_bytes_{0};
+  long long stat_jobs_{0};
+  size_t bulk_chunk_bytes_{512 * 1024};
+
+ public:
 
  private:
   void dispatch_all_reduce(
@@ -1866,6 +2256,7 @@ int silicon_rdma_all_sum_raw(
   auto* impl = silicon_rdma::as_impl(group_handle);
   if (!impl) return -1;
   try {
+    impl->async_drain();
     impl->all_reduce_sync(
         in_ptr,
         out_ptr,
@@ -1887,6 +2278,7 @@ int silicon_rdma_all_gather_raw(
   auto* impl = silicon_rdma::as_impl(group_handle);
   if (!impl) return -1;
   try {
+    impl->async_drain();
     impl->all_gather_sync(in_ptr, out_ptr, n_bytes);
     return 0;
   } catch (const std::exception& e) {
@@ -1898,8 +2290,103 @@ int silicon_rdma_all_gather_raw(
 void silicon_rdma_barrier(void* group_handle) {
   auto* impl = silicon_rdma::as_impl(group_handle);
   if (impl) {
+    impl->async_drain();
     impl->barrier_sync();
   }
+}
+
+int silicon_rdma_all_sum_bf16(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    float scale) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) return -1;
+  try {
+    impl->async_drain();
+    impl->all_sum_bf16_bulk(in_ptr, out_ptr, n_elems, scale);
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return -2;
+  }
+}
+
+long long silicon_rdma_all_sum_bf16_submit(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    float scale) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) return -1;
+  if (n_elems > 0 && (!in_ptr || !out_ptr)) return -4;
+  try {
+    return static_cast<long long>(impl->async_submit(in_ptr, out_ptr, n_elems, scale));
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return -2;
+  }
+}
+
+int silicon_rdma_all_sum_bf16_wait(void* group_handle, long long ticket) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) return -1;
+  return impl->async_wait(static_cast<int64_t>(ticket));
+}
+
+int silicon_rdma_all_sum_bf16_test(void* group_handle, long long ticket) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) return -1;
+  return impl->async_test(static_cast<int64_t>(ticket));
+}
+
+int silicon_rdma_async_drain(void* group_handle) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) return -1;
+  return impl->async_drain();
+}
+
+void silicon_rdma_async_stats(
+    void* group_handle,
+    double* busy_sec,
+    unsigned long long* bytes,
+    long long* jobs) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (!impl) {
+    if (busy_sec) *busy_sec = 0.0;
+    if (bytes) *bytes = 0;
+    if (jobs) *jobs = 0;
+    return;
+  }
+  impl->async_stats(busy_sec, bytes, jobs);
+}
+
+void silicon_rdma_configure_bulk(void* group_handle, size_t chunk_bytes) {
+  auto* impl = silicon_rdma::as_impl(group_handle);
+  if (impl) {
+    impl->async_drain();
+    impl->configure_bulk(chunk_bytes);
+  }
+}
+
+void silicon_rdma_reduce_bf16_local(
+    const void* a,
+    const void* b,
+    void* out,
+    size_t n_elems,
+    float scale) {
+  if (!a || !b || !out || n_elems == 0) return;
+  silicon_rdma::reduce_bf16_sum_scale(a, b, out, n_elems, scale);
+}
+
+int silicon_rdma_bulk_features(void) {
+  int f = 1 | 2;
+#if defined(__aarch64__)
+  if (silicon_rdma::has_native_bf16()) f |= 4;
+#endif
+  return f;
 }
 
 double silicon_rdma_bench_mlx_all_sum_us(
