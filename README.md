@@ -1,6 +1,6 @@
 # `SiliconLLM` — Local Open-Weight LLM Runtime & Hybrid Enterprise Reference Stack for Apple Silicon
 
-> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Release `v3.2.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v3.2.0)** · **`165/165` Automated Tests Passing**
+> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Release `v3.3.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v3.3.0)** · **`168/168` Automated Tests Passing**
 >
 > **Architecture Split (2026 Release):**
 > - **Zero-Python Inference & RDMA Runtime (`native/libsilicon_engine.dylib`, `native/libsilicon_rdma.dylib`, `native/libfast_gptq.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, lock-free adaptive **3-Rail Thunderbolt 5 (`240 Gbps`) RDMA** transport (`Silicon3RailGroupImpl`), C++20 `TP=2` sharding + Vocab-Parallel Argmax, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
@@ -29,7 +29,7 @@
     - **Pre-Trained HF `EAGLE-3` + Apple `Mirror-SD` Layer-40 ANE Overlap + Bitmask Tree FlashAttention:** `nebius/EAGLE3-Llama-3.3-70B-Instruct` lifted open prose **`+70.6%`** (`19.04` $\to$ **`32.48 tok/s`**, `exact_parity = True`) and Enterprise acceptance **`+269%`** (`1.24` $\to$ **`4.58–5.08 tok/sw`**, `82.98 tok/s` HIPAA JSON); Layer-40 `Mirror-SD` + `28.0 MB` (`<32 MB` Orion cliff, 27 fused ops) 16-Core ANE achieved **`99.99%` hidden wait (`0.000065 ms`)**; custom Metal bitmask Tree-Causal SDPA (`cpp_tree_causal_sdpa`) hit **`2.06x`** standalone & `54.06 tok/s` live `Tree M=32` (`exact_parity = True`).
     - **Combined Fused Metal 4 + `3x TB5` Async DDP + `BaseRT` Metal 4 `matmul2d` MoE + `DoubleKV` PolarQuant:** Pushed live 2-node `Qwen2.5-7B-4bit` LoRA DDP to **`2,000.8 tok/s` / `62.41 TFLOPS` (`99.3%` scaling, `0.68 ms` `<6 ms` DVFS-safe)** and full-param `SiliconNativeLM` to **`31,747.3 tok/s` / `60.49 TFLOPS` (`96.8%`)**; Metal 4 `mpp::tensor_ops::matmul2d` fused MoE `gate_up+SiLU` hit **`4.71x`** (`30B M=64`) / **`2.13x`** (`235B M=32`, `cos=1.000000`); single-pass `DoubleKV` PolarQuant achieved **`3.765x` KV compression** (`128K` `70B` KV `40.0` $\to$ `10.6 GiB`, `93%` FP16 speed).
     - **`SiliconNativeLM v2` (`PT D=4/8` + `LoopFill` + Compute-Optimal QAT + `LGlobal` MoE) & `212.04 GiB` (`82.8%`) Real-Weight UMA:** Compute-Optimal QAT cut held-out BPE PPL **`-17.06%`** (`31.05` vs `37.43`); training-free `LoopFill + MTP-4` hit **`739.2 tok/s` (`1,052` peak, `2.06x` vs `L=1`, `100%` exact)**; `LGlobal` boosted consecutive-token expert coactivation **`+20.3%`**; `Parallel Track D=8` cut `70B` RDMA syncs **`16x`** (`160` $\to$ `10`); and live `235B + 70B + 30B-8bit` real weights + `B=16x2K` KV reached **`212.04 GiB` peak (`82.8%` UMA, `0` thrashing)**.
-    - **Production `server.py` + `mcp_server.py` + SwiftUI Cockpit (`MiniMesh` DVFS Guard):** Added `MiniMeshDVFSKeepalive` (`1.063x` P95 TTFT @ `100 ms` gaps, `0.854 W` auto-pause standby), `--spec-mode linear|tree`, `/v1/silicon/telemetry`, and updated SwiftUI Cockpit (`165/165` automated tests passing).
+    - **Production `server.py` + `mcp_server.py` + SwiftUI Cockpit (`v3.3.0` Polish):** Wired `--kv-quant polar` (`DoubleKV` `3.765x` PolarQuant KV — verified live **`131K` (`128K`) context on `Llama-3.3-70B-4bit` in `10.62 GiB` KV / `46.97 GiB` total UMA** vs `40.00 GiB` FP16 KV, saving `29.37 GiB`!), `--eagle3-model` (`nvidia/Qwen3-235B-A22B-Eagle3` beat `L=1` on `4/4` Enterprise tasks up to **`62.31 tok/s`**, `+17.7%`, `3.10 tok/sw`), hybrid concatenated `GateUp` `BaseRTSwitchGLU` (`1.066x` `prefill_128`, `1.024x` `batch32_len64` @ `6,527 tok/s`, `1.033x` `L=1` exact on 48L `Qwen3-30B-A3B`), `MiniMeshDVFSKeepalive`, and updated SwiftUI Cockpit (`168/168` automated tests passing).
 - **Full Apple Platform & Enterprise Stack:**
   - **Instant `<0.2s` `.safetensors` Checkpoint Reload** (`191 ms` cold load on `7.6B` 3-bit) & portable `M1–M5` C++20/Metal build (`silicon-llm convert | chat | serve | mcp | sizing`).
   - **OpenAI-Compatible HTTP Server (`server.py`) & JSON-RPC 2.0 `stdio` MCP Server (`mcp_server.py`)** streaming live `X-Apple-Silicon-Tok-Per-Sec`, `GPU Watts`, and `mJ/token` headers to Xcode Agentic Coding, Claude Desktop, and enterprise apps.
@@ -186,11 +186,11 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 
 ---
 
-## Running the Verification Suite (`165/165` Automated Tests)
+## Running the Verification Suite (`168/168` Automated Tests)
 
 ```sh
-# Core + Enterprise + Live 2-Node 3x TB5 RDMA + Wave 1 & Wave 2 Suites (157 Python + 8 Swift = 165 tests)
-python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_ane_tree_spec.py test_metal4_fused_nax.py test_uma_256gb_frontier.py test_mirror_eagle3.py test_basert_polar.py test_silicon_native_v2.py test_prod_dvfs_server.py -v
+# Core + Enterprise + Live 2-Node 3x TB5 RDMA + Wave 1/2 & v3.3.0 Suites (160 Python + 8 Swift = 168 tests)
+python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_ane_tree_spec.py test_metal4_fused_nax.py test_uma_256gb_frontier.py test_mirror_eagle3.py test_basert_polar.py test_silicon_native_v2.py test_prod_dvfs_server.py test_v33_polish.py -v
 SILICON_RUN_2NODE_RDMA_TESTS=1 python -m unittest test_3xtb5_tp.py test_rdma_async_ddp.py -v
 (cd integrations/swift/SiliconLLMKit && swift test --quiet)
 ```

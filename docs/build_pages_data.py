@@ -880,6 +880,8 @@ def build_data() -> dict[str, Any]:
         {"category": "Training", "model": "SiliconNativeLM Fused DDP (v3.2)", "config": "2-Node Metal 4 2-Bit QAT + Async", "tps": 31747.3, "energy_mj": None, "watts": 164.6, "quality": "60.5 TF · 96.8% · 3.10ms DVFS-safe", "source": "basert_polar_report.json"},
         {"category": "Inference", "model": "235B + 70B + 30B-8bit Real Co-Res", "config": "2-Node 212.04 GiB Peak Real UMA", "tps": 101.6, "energy_mj": None, "watts": None, "quality": "82.8% UMA · 192.8 GiB weights · 0 thrash", "source": "frontier_v2_report.json"},
         {"category": "SiliconNativeLM", "model": "SiliconNativeLM v2 (LoopFill+MTP4)", "config": "Compute-Opt QAT (-17.1% PPL) + R=3", "tps": 739.2, "energy_mj": None, "watts": None, "quality": "2.06× vs L=1 · 100% exact parity", "source": "frontier_v2_report.json"},
+        {"category": "Inference", "model": "Qwen3-235B-A22B-4bit + EAGLE-3 (v3.3)", "config": "2-Node nvidia/Qwen3-235B-Eagle3 K=2", "tps": 62.31, "energy_mj": 1459.0, "watts": 90.9, "quality": "4/4 beat L=1 · 3.10 tok/sw @ K=6", "source": "qwen235b_eagle3_report.json"},
+        {"category": "Inference", "model": "Llama-3.3-70B 128K PolarQuant (v3.3)", "config": "1-Node 131K Context in 46.97 GiB UMA", "tps": 2.75, "energy_mj": None, "watts": 52.9, "quality": "10.62 vs 40.0 GiB KV (3.765× cut)", "source": "v33_polish_report.json"},
     ]
 
     # ── 9. Curated v3.1 & v3.2 Wave 2 Breakthrough Cards ─────────────────────
@@ -940,15 +942,15 @@ def build_data() -> dict[str, Any]:
         next_gen_tracks.append(
             {
                 "file": "prod_dvfs_report.json",
-                "title": "v3.2 Track 4 · MiniMesh DVFS Prod + Cockpit",
+                "title": "v3.2/v3.3 · Prod Server + 128K PolarKV + 235B EAGLE-3",
                 "accent": "green",
-                "headline": "1.063× P95 · 0.85W Idle",
-                "subtitle": "DVFS-Safe server.py + Tree Spec API + MCP v3.1 + SwiftUI Local Cockpit",
+                "headline": "128K in 47 GiB · 62.3 tok/s",
+                "subtitle": "235B HF EAGLE-3 (4/4 beat L=1) + Hybrid BaseRT MoE (1.07×) + 128K PolarKV server.py",
                 "highlights": [
-                    {"key": "100 ms Burst P95 TTFT", "value": "32.70 → 30.75 ms (1.063× faster)"},
-                    {"key": "Guard / Standby Power", "value": "1.189 W active (+0.33 W) · 0.854 W idle"},
-                    {"key": "Stage-2 1s DVFS Cliff", "value": "Reproduced (28.9 → 39.4 ms P50)"},
-                    {"key": "Production Gates", "value": "server + MCP + SwiftUI 16/16 PASS"},
+                    {"key": "Qwen3-235B EAGLE-3", "value": "62.31 tok/s HIPAA (+17.7%, 3.10 tok/sw)"},
+                    {"key": "70B 128K PolarQuant", "value": "10.62 vs 40.0 GiB KV (29.4 GiB saved)"},
+                    {"key": "Hybrid BaseRT 30B", "value": "1.066× prefill · 1.024× B=32 · 1.033× L=1"},
+                    {"key": "MiniMesh DVFS Guard", "value": "1.063× P95 @ 100ms · 0.854 W idle"},
                 ],
             }
         )
@@ -1021,10 +1023,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v3.2.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.2.0",
+            "release": "v3.3.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.3.0",
             "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
-            "verification_badge": "165/165",
+            "verification_badge": "168/168",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

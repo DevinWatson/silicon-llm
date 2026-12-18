@@ -232,7 +232,7 @@ def _estimate_nax_util_pct(
 
 
 class SiliconInferenceRuntime:
-    """Thread-safe C++20 inference & live hardware telemetry runtime."""
+    """Thread-safe C++20 / PolarQuant / EAGLE-3 inference & live hardware telemetry runtime."""
 
     def __init__(
         self,
@@ -241,25 +241,56 @@ class SiliconInferenceRuntime:
         draft_model: str | None = None,
         draft_k: int = 14,
         spec_mode: str = "linear",
+        kv_quant: str = "none",
+        eagle3_model: str | None = None,
+        eagle3_k: int = 6,
         dvfs_keepalive: bool = True,
         dvfs_interval_ms: float = 4.0,
         dvfs_idle_timeout_s: float = 30.0,
     ):
         if spec_mode not in ("linear", "tree"):
             raise ValueError(f"spec_mode must be 'linear' or 'tree' (got {spec_mode!r})")
+        if kv_quant not in ("none", "polar"):
+            raise ValueError(f"kv_quant must be 'none' or 'polar' (got {kv_quant!r})")
         self.model_id = str(model_path_or_repo)
         self.draft_model_id = str(draft_model) if draft_model else None
+        self.eagle3_model_id = str(eagle3_model) if eagle3_model else None
+        self.eagle3_k = int(eagle3_k)
         self.spec_mode = str(spec_mode)
+        self.kv_quant = str(kv_quant)
+        self.kv_compression_ratio = 1.0
         self.tp_world_size = 1
         self.rdma_fabric = "Single-Node UMA"
         self.rdma_mode = "single-node-uma"
         self.model, self.tokenizer, self.meta = load_silicon_checkpoint(self.model_id)
         self.engine = NativeSiliconEngine(self.model)
+        self._polar_patched = False
+        if self.kv_quant == "polar":
+            from basert_metal4_moe import patch_attention_with_polarquant
+
+            n_patched = patch_attention_with_polarquant(self.model)
+            self._polar_patched = n_patched > 0
+            if self._polar_patched:
+                self.kv_compression_ratio = 256.0 / 68.0
         self.draft_engine = None
         if self.draft_model_id:
             d_model, _, _ = load_silicon_checkpoint(_resolve_model_path(self.draft_model_id))
             self.draft_engine = NativeSiliconEngine(d_model)
+        self.eagle3_drafter = None
+        if self.eagle3_model_id:
+            from mirror_eagle3_ane import PretrainedEagle3Drafter
+
+            self.eagle3_drafter = PretrainedEagle3Drafter(
+                _resolve_model_path(self.eagle3_model_id),
+                self.model,
+                quantize_bits=4,
+            )
         self.draft_k = int(draft_k)
+        self.draft_engine_kind = (
+            "eagle3" if self.eagle3_drafter is not None else (
+                "neural" if self.draft_engine is not None else "uma_tree"
+            )
+        )
         self._lock = threading.Lock()
         self._monitor = SiliconTelemetryMonitor()
         self._monitor.__enter__()
@@ -289,8 +320,11 @@ class SiliconInferenceRuntime:
                 pass
 
         self.stats = {
-            "version": "3.1.0",
+            "version": "3.3.0",
             "spec_mode": self.spec_mode,
+            "kv_quant": self.kv_quant,
+            "kv_compression_ratio": round(self.kv_compression_ratio, 3),
+            "draft_engine": self.draft_engine_kind,
             "rdma_mode": self.rdma_mode,
             "requests_served": 0,
             "cumulative_prompt_tokens": 0,
@@ -315,6 +349,41 @@ class SiliconInferenceRuntime:
             self._monitor.__exit__(None, None, None)
             self._monitor = None
 
+    def _generate_polarquant(self, prompt_ids: list[int], max_new_tokens: int) -> tuple[list[int], dict[str, Any]]:
+        """Run single-pass DoubleKV Metal PolarQuant KV cache (`3.765x` compression) decode."""
+        from basert_metal4_moe import PolarQuantKVCache
+
+        layers = getattr(getattr(self.model, "model", self.model), "layers", [])
+        caches = [PolarQuantKVCache(head_dim=128, step=256) for _ in layers]
+        t_pre0 = time.perf_counter()
+        x = mx.array([prompt_ids], dtype=mx.int32)
+        logits = self.model(x, cache=caches)
+        tok_id = int(mx.argmax(logits[0, -1]).item())
+        mx.eval(logits)
+        t_pre = time.perf_counter() - t_pre0
+
+        out = [tok_id]
+        t_dec0 = time.perf_counter()
+        for _ in range(max(0, max_new_tokens - 1)):
+            if tok_id in self.eos_ids:
+                break
+            logits = self.model(mx.array([[tok_id]], dtype=mx.int32), cache=caches)
+            tok_id = int(mx.argmax(logits[0, -1]).item())
+            out.append(tok_id)
+        t_dec = max(1e-6, time.perf_counter() - t_dec0)
+        kv_bytes = sum(c.active_compressed_bytes for c in caches)
+        fp16_bytes = sum(c.active_fp16_bytes for c in caches)
+        ratio = (fp16_bytes / float(kv_bytes)) if kv_bytes > 0 else (256.0 / 68.0)
+        return out, {
+            "prefill_seconds": t_pre,
+            "decode_seconds": t_dec,
+            "decode_tok_per_sec": max(1, len(out) - 1) / t_dec if len(out) > 1 else 1.0 / max(1e-6, t_pre),
+            "tokens_per_deep_sweep": 1.0,
+            "active_kv_mib": kv_bytes / (1024.0 * 1024.0),
+            "fp16_kv_mib": fp16_bytes / (1024.0 * 1024.0),
+            "kv_compression_ratio": ratio,
+        }
+
     def complete_chat(
         self,
         messages: list[dict[str, str]],
@@ -322,10 +391,14 @@ class SiliconInferenceRuntime:
         max_tokens: int = 256,
         speculative: bool = True,
         spec_mode: str | None = None,
+        kv_quant: str | None = None,
     ) -> dict[str, Any]:
         effective_spec_mode = str(spec_mode or self.spec_mode)
         if effective_spec_mode not in ("linear", "tree"):
             effective_spec_mode = self.spec_mode
+        effective_kv_quant = str(kv_quant or self.kv_quant)
+        if effective_kv_quant not in ("none", "polar"):
+            effective_kv_quant = self.kv_quant
         if hasattr(self.tokenizer, "apply_chat_template") and getattr(self.tokenizer, "chat_template", None):
             try:
                 rendered = self.tokenizer.apply_chat_template(
@@ -347,7 +420,21 @@ class SiliconInferenceRuntime:
             with self._lock:
                 mx.synchronize()
                 self._monitor.begin()
-                if speculative and self.draft_engine is not None:
+                if effective_kv_quant == "polar" and self._polar_patched:
+                    raw_ids, st = self._generate_polarquant(prompt_ids, max_new_tokens=max_new)
+                elif speculative and self.eagle3_drafter is not None:
+                    from mirror_eagle3_ane import decode_pretrained_eagle3
+
+                    raw_ids, st = decode_pretrained_eagle3(
+                        self.engine,
+                        self.eagle3_drafter,
+                        prompt_ids,
+                        max_new_tokens=max_new,
+                        mode="tree" if effective_spec_mode == "tree" else "chain",
+                        k_steps=self.eagle3_k,
+                    )
+                    st.setdefault("active_kv_mib", 0.0)
+                elif speculative and self.draft_engine is not None:
                     if effective_spec_mode == "tree" and hasattr(self.engine, "generate_tree_spec_b1"):
                         raw_ids, st = self.engine.generate_tree_spec_b1(
                             self.draft_engine, prompt_ids, max_new_tokens=max_new
@@ -421,10 +508,17 @@ class SiliconInferenceRuntime:
                 "total_tokens": len(prompt_ids) + len(clean_ids),
             },
             "apple_silicon_telemetry": {
-                "engine": "SiliconLLM Native C++20 + Metal 4 NAX",
-                "version": "3.1.0",
+                "engine": (
+                    "SiliconLLM DoubleKV PolarQuant (3.765x) + Metal 4 NAX"
+                    if effective_kv_quant == "polar" and self._polar_patched
+                    else "SiliconLLM Native C++20 + Metal 4 NAX"
+                ),
+                "version": "3.3.0",
                 "preset": self.meta.get("preset", "stock"),
                 "spec_mode": effective_spec_mode,
+                "kv_quant": effective_kv_quant if self._polar_patched else "none",
+                "kv_compression_ratio": round(float(st.get("kv_compression_ratio", 1.0)), 3),
+                "draft_engine": self.draft_engine_kind,
                 "decode_tok_per_sec": round(tps, 2),
                 "decode_tok_s": round(tps, 2),
                 "tokens_per_sweep": round(float(st["tokens_per_deep_sweep"]), 2),
@@ -473,10 +567,13 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
             if self.path in ("/health", "/v1/health"):
                 self._send_json(200, {
                     "status": "ok",
-                    "version": "3.1.0",
+                    "version": "3.3.0",
                     "model": runtime.model_id,
                     "meta": runtime.meta,
                     "spec_mode": str(getattr(runtime, "spec_mode", "linear")),
+                    "kv_quant": str(getattr(runtime, "kv_quant", "none")),
+                    "kv_compression_ratio": round(float(getattr(runtime, "kv_compression_ratio", 1.0)), 3),
+                    "draft_engine": str(getattr(runtime, "draft_engine_kind", "uma_tree")),
                     "tp_world_size": int(getattr(runtime, "tp_world_size", 1)),
                     "rdma_fabric": getattr(runtime, "rdma_fabric", "Single-Node UMA"),
                     "rdma_mode": rdma_mode,
@@ -493,11 +590,14 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                 })
             elif self.path in ("/v1/telemetry", "/v1/silicon/telemetry"):
                 self._send_json(200, {
-                    "version": "3.1.0",
+                    "version": "3.3.0",
                     "device": mx.device_info(),
                     "nax_available": bool(mx.metal.is_nax_available()),
                     "nax_util_pct": float(runtime.stats.get("last_nax_util_pct", 0.0)),
                     "spec_mode": str(getattr(runtime, "spec_mode", "linear")),
+                    "kv_quant": str(getattr(runtime, "kv_quant", "none")),
+                    "kv_compression_ratio": round(float(getattr(runtime, "kv_compression_ratio", 1.0)), 3),
+                    "draft_engine": str(getattr(runtime, "draft_engine_kind", "uma_tree")),
                     "uma_active_gib": uma_active_gib,
                     "cluster_swap_mib": swap_mib,
                     "rdma_mode": rdma_mode,
@@ -544,12 +644,15 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                 max_tokens = int(req.get("max_tokens", 256))
                 speculative = bool(req.get("speculative", True))
                 req_spec_mode = req.get("spec_mode")
-                resp = runtime.complete_chat(
-                    messages,
-                    max_tokens=max_tokens,
-                    speculative=speculative,
-                    spec_mode=str(req_spec_mode) if req_spec_mode in ("linear", "tree") else None,
-                )
+                req_kv_quant = req.get("kv_quant")
+                kwargs_cc: dict[str, Any] = {
+                    "max_tokens": max_tokens,
+                    "speculative": speculative,
+                    "spec_mode": str(req_spec_mode) if req_spec_mode in ("linear", "tree") else None,
+                }
+                if req_kv_quant in ("none", "polar") and hasattr(runtime, "_polar_patched"):
+                    kwargs_cc["kv_quant"] = str(req_kv_quant)
+                resp = runtime.complete_chat(messages, **kwargs_cc)
                 tel = resp["apple_silicon_telemetry"]
                 headers = {
                     "X-Apple-Silicon-Engine": str(tel["engine"]),
@@ -559,6 +662,9 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     "X-Apple-Silicon-mJ-Per-Token": str(tel["mj_per_token"]),
                     "X-Apple-Silicon-Active-KV-MiB": str(tel["active_kv_mib"]),
                     "X-Apple-Silicon-KV-Cache-MiB": str(tel["kv_cache_mib"]),
+                    "X-Apple-Silicon-KV-Quant": str(tel.get("kv_quant", "none")),
+                    "X-Apple-Silicon-KV-Compression": str(tel.get("kv_compression_ratio", 1.0)),
+                    "X-Apple-Silicon-Draft-Engine": str(tel.get("draft_engine", "uma_tree")),
                     "X-Apple-Silicon-NAX-Util-Pct": str(tel.get("nax_util_pct", 0.0)),
                     "X-Apple-Silicon-DVFS-Protected": "true" if tel.get("dvfs_protected", False) else "false",
                     "X-Apple-Silicon-UMA-Active-GiB": str(tel.get("uma_active_gib", 0.0)),
@@ -581,6 +687,9 @@ def run_http_server(
     draft_model: str | None = None,
     draft_k: int = 14,
     spec_mode: str = "linear",
+    kv_quant: str = "none",
+    eagle3_model: str | None = None,
+    eagle3_k: int = 6,
     dvfs_keepalive: bool = True,
     dvfs_interval_ms: float = 4.0,
     dvfs_idle_timeout_s: float = 30.0,
@@ -590,6 +699,9 @@ def run_http_server(
         draft_model=draft_model,
         draft_k=draft_k,
         spec_mode=spec_mode,
+        kv_quant=kv_quant,
+        eagle3_model=eagle3_model,
+        eagle3_k=eagle3_k,
         dvfs_keepalive=dvfs_keepalive,
         dvfs_interval_ms=dvfs_interval_ms,
         dvfs_idle_timeout_s=dvfs_idle_timeout_s,
@@ -598,8 +710,8 @@ def run_http_server(
     actual_port = srv.server_address[1]
     dvfs_tag = f"dvfs-guard={dvfs_interval_ms:.1f}ms (idle-pause={dvfs_idle_timeout_s:.0f}s)" if dvfs_keepalive else "dvfs-guard=off"
     print(
-        f"SiliconLLM v3.1.0 Local OpenAI Server listening on http://{host}:{actual_port}/v1 "
-        f"(model={model_path_or_repo}, spec_mode={spec_mode}, {dvfs_tag})",
+        f"SiliconLLM v3.3.0 Local OpenAI Server listening on http://{host}:{actual_port}/v1 "
+        f"(model={model_path_or_repo}, spec_mode={spec_mode}, kv_quant={kv_quant}, draft={runtime.draft_engine_kind}, {dvfs_tag})",
         flush=True,
     )
     try:
@@ -722,8 +834,11 @@ class DistributedTP2Runtime:
                 pass
 
         self.stats = {
-            "version": "3.1.0",
+            "version": "3.3.0",
             "spec_mode": self.spec_mode,
+            "kv_quant": self.kv_quant,
+            "kv_compression_ratio": round(self.kv_compression_ratio, 3),
+            "draft_engine": self.draft_engine_kind,
             "rdma_mode": self.rdma_mode,
             "tp_world_size": 2,
             "rdma_fabric": self.rdma_fabric,
@@ -1142,11 +1257,14 @@ def launch_tp2_http_server(
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="SiliconLLM v3.1.0 Local OpenAI HTTP Server (1-Node or 2-Node 3x TB5 TP=2)")
+    ap = argparse.ArgumentParser(description="SiliconLLM v3.3.0 Local OpenAI HTTP Server (1-Node or 2-Node 3x TB5 TP=2)")
     ap.add_argument("--model", required=True)
     ap.add_argument("--draft-model", default=None, help="Optional tiny replicated neural draft model (0 RDMA syncs in TP=2)")
     ap.add_argument("--draft-k", type=int, default=14, help="Draft depth K for linear neural speculation (default: 14)")
     ap.add_argument("--spec-mode", choices=["linear", "tree"], default="linear", help="Speculative decoding mode: linear (K=14) or tree (generate_tree_spec_b1)")
+    ap.add_argument("--kv-quant", choices=["none", "polar"], default="none", help="KV cache compression: none (FP16) or polar (DoubleKV 3.765x single-pass Metal PolarQuant)")
+    ap.add_argument("--eagle3-model", default=None, help="Optional pre-trained HF EAGLE-3 draft checkpoint path (e.g. EAGLE3-Llama-3.3-70B-Instruct)")
+    ap.add_argument("--eagle3-k", type=int, default=6, help="Draft steps K for pre-trained EAGLE-3 chain speculation (default: 6)")
     ap.add_argument("--dvfs-keepalive", action=argparse.BooleanOptionalAction, default=True, help="Enable MiniMesh <6ms GPU DVFS keepalive guard (default: enabled)")
     ap.add_argument("--dvfs-interval-ms", type=float, default=4.0, help="DVFS keepalive pulse interval in ms (must be <6 ms, default: 4.0)")
     ap.add_argument("--dvfs-idle-timeout-s", type=float, default=30.0, help="Auto-pause DVFS keepalive after N idle seconds for ~0W standby (default: 30.0)")
@@ -1194,6 +1312,9 @@ if __name__ == "__main__":
             draft_model=ns.draft_model,
             draft_k=ns.draft_k,
             spec_mode=ns.spec_mode,
+            kv_quant=ns.kv_quant,
+            eagle3_model=ns.eagle3_model,
+            eagle3_k=ns.eagle3_k,
             dvfs_keepalive=ns.dvfs_keepalive,
             dvfs_interval_ms=ns.dvfs_interval_ms,
             dvfs_idle_timeout_s=ns.dvfs_idle_timeout_s,

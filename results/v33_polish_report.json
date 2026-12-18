@@ -1,0 +1,72 @@
+{
+  "timestamp": "2026-12-18T17:50:56Z",
+  "basert_hybrid_qwen30b_e2e": {
+    "patched_layers": 48,
+    "stock": {
+      "prefill_128": {
+        "ms": 51.18,
+        "tps": 2501.0
+      },
+      "prefill_512": {
+        "ms": 106.42,
+        "tps": 4811.3
+      },
+      "prefill_2048": {
+        "ms": 337.06,
+        "tps": 6076.0
+      },
+      "batch32_len64": {
+        "ms": 321.16,
+        "tps": 6376.8
+      },
+      "decode_l1": {
+        "tps": 130.44,
+        "ms_per_tok": 7.667
+      }
+    },
+    "hybrid": {
+      "prefill_128": {
+        "ms": 48.01,
+        "tps": 2666.3
+      },
+      "prefill_512": {
+        "ms": 111.74,
+        "tps": 4582.2
+      },
+      "prefill_2048": {
+        "ms": 342.94,
+        "tps": 5971.9
+      },
+      "batch32_len64": {
+        "ms": 313.78,
+        "tps": 6526.9
+      },
+      "decode_l1": {
+        "tps": 134.71,
+        "ms_per_tok": 7.423
+      }
+    },
+    "speedups": {
+      "prefill_128": 1.066,
+      "prefill_512": 0.952,
+      "prefill_2048": 0.983,
+      "batch32_len64": 1.024,
+      "decode_l1": 1.033
+    },
+    "decode_l1_exact_parity": true
+  },
+  "llama70b_128k_polarquant_live": {
+    "model": "Llama-3.3-70B-Instruct-4bit (Single-Node 128 GiB M5 Max)",
+    "patched_attention_layers": 80,
+    "context_tokens": 131058,
+    "fp16_kv_gib": 39.99,
+    "polar_kv_gib": 10.622,
+    "kv_saved_gib": 29.368,
+    "compression_ratio": 3.765,
+    "model_weights_gib": 36.96,
+    "total_active_uma_with_128k_kv_gib": 46.97,
+    "decode_128k_tok_per_sec": 2.75,
+    "decode_128k_ms_per_tok": 363.81,
+    "gpu_watts": 52.92
+  }
+}

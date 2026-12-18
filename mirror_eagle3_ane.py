@@ -153,10 +153,14 @@ class PretrainedEagle3Drafter:
     def __init__(
         self,
         ckpt_dir: str | Path,
-        target_model: nn.Module,
+        target_model: nn.Module | None,
         *,
         quantize_bits: int | None = None,
         norm_before_residual: bool | None = None,
+        embed_tokens: nn.Module | None = None,
+        full_lm_head: nn.Module | None = None,
+        target_norm_dtype: mx.Dtype | None = None,
+        n_target_layers: int | None = None,
     ) -> None:
         self.ckpt_dir = Path(ckpt_dir)
         cfg_path = self.ckpt_dir / "config.json"
@@ -170,6 +174,15 @@ class PretrainedEagle3Drafter:
         raw_w = mx.load(str(weights_path))
 
         self.target_model = target_model
+        self._embed_mod = embed_tokens if embed_tokens is not None else (
+            target_model.model.embed_tokens if target_model is not None else None
+        )
+        self._full_lm_head = full_lm_head
+        self._target_norm_dtype = (
+            target_norm_dtype
+            if target_norm_dtype is not None
+            else (target_model.model.norm.weight.dtype if target_model is not None else raw_w["fc.weight"].dtype)
+        )
         self.hidden_size = int(self.cfg["hidden_size"])
         self.num_heads = int(self.cfg["num_attention_heads"])
         self.num_kv_heads = int(self.cfg["num_key_value_heads"])
@@ -188,7 +201,7 @@ class PretrainedEagle3Drafter:
         if "eagle_aux_hidden_state_layer_ids" in eagle_cfg:
             self.aux_layers = [int(x) for x in eagle_cfg["eagle_aux_hidden_state_layer_ids"]]
         else:
-            n_tgt_layers = len(target_model.model.layers)
+            n_tgt_layers = int(n_target_layers) if n_target_layers is not None else len(target_model.model.layers)
             self.aux_layers = [1, n_tgt_layers // 2 - 1, n_tgt_layers - 4]
 
         # Detect key prefix (`layers.0.` vs `midlayer.`)
@@ -264,16 +277,18 @@ class PretrainedEagle3Drafter:
         ids = mx.array(tok_ids, dtype=mx.int32) if not isinstance(tok_ids, mx.array) else tok_ids
         if ids.ndim == 1:
             ids = ids[None, :]
-        return self.target_model.model.embed_tokens(ids).astype(self.dtype)
+        return self._embed_mod(ids).astype(self.dtype)
 
     def _readout_logits(self, h: mx.array) -> mx.array:
         hn = _rms_norm(h, self.final_norm_w, self.rms_eps)
         if self.lm_head is not None:
             return self.lm_head(hn)
+        if self._full_lm_head is not None:
+            return self._full_lm_head(hn.astype(self._target_norm_dtype))
         # Fallback to target model's lm_head (e.g., nvidia/Qwen3-235B-A22B-Eagle3)
-        if getattr(self.target_model.args, "tie_word_embeddings", False):
-            return self.target_model.model.embed_tokens.as_linear(hn.astype(self.target_model.model.norm.weight.dtype))
-        return self.target_model.lm_head(hn.astype(self.target_model.model.norm.weight.dtype))
+        if self.target_model is not None and getattr(self.target_model.args, "tie_word_embeddings", False):
+            return self.target_model.model.embed_tokens.as_linear(hn.astype(self._target_norm_dtype))
+        return self.target_model.lm_head(hn.astype(self._target_norm_dtype))
 
     def map_draft_to_target(self, draft_ids: np.ndarray | list[int]) -> list[int]:
         arr = np.asarray(draft_ids, dtype=np.int64)
@@ -715,15 +730,17 @@ def decode_pretrained_eagle3(
     tp_rank: int = 0,
 ) -> tuple[list[int], dict[str, Any]]:
     """Run exact lossless greedy speculative decode using Pre-Trained HF EAGLE-3 + TreeVerifySession."""
-    drafter.reset_cache()
+    if drafter is not None:
+        drafter.reset_cache()
     sess = target_engine.tree_session(max_ctx=len(prompt_ids) + max_new_tokens + 64)
-    sess.set_aux_layers(drafter.aux_layers)
+    if drafter is not None and (tp_group is None or tp_rank == 0):
+        sess.set_aux_layers(drafter.aux_layers)
 
     t_pre0 = time.perf_counter()
     first_tok, _ = sess.prefill(prompt_ids)
     h_e3: mx.array | None = None
     logits_e3: mx.array | None = None
-    if tp_group is None or tp_rank == 0:
+    if drafter is not None and (tp_group is None or tp_rank == 0):
         aux_seq = sess.get_aux_hidden_seq(len(prompt_ids))  # [n_prompt, 3, H]
         # EAGLE-3 shifted token alignment: aux_h[i] pairs with prompt[i+1], last aux_h pairs with first_tok
         shifted_toks = list(prompt_ids[1:]) + [int(first_tok)]
@@ -783,7 +800,7 @@ def decode_pretrained_eagle3(
         acc_toks, _, _ = sess.wait()
         verify_sec += time.perf_counter() - tv0
 
-        if (tp_group is None or tp_rank == 0) and len(out) + len(acc_toks) < max_new_tokens:
+        if drafter is not None and (tp_group is None or tp_rank == 0) and len(out) + len(acc_toks) < max_new_tokens:
             td1 = time.perf_counter()
             aux_acc = sess.get_aux_hidden_seq(len(acc_toks))  # [m, 3, H]
             h_e3, logits_e3 = drafter.ingest_accepted(acc_toks, aux_acc, start_pos=prev_off)
@@ -810,7 +827,7 @@ def decode_pretrained_eagle3(
         "mean_tree_nodes": sum_nodes / max(1, sweeps),
         "draft_sec": draft_sec,
         "verify_sec": verify_sec,
-        "aux_layers": drafter.aux_layers,
+        "aux_layers": drafter.aux_layers if drafter is not None else [],
     }
 
 
@@ -1163,9 +1180,218 @@ def run_tp2_70b_benchmark(max_new: int = 128, eagle_quant_bits: int | None = 4) 
     return report
 
 
+def run_tp2_235b_eagle3_benchmark(max_new: int = 128, eagle_quant_bits: int | None = 4) -> dict[str, Any]:
+    """Live 2-Node 3x TB5 TP=2 `Qwen3-235B-A22B-4bit` + `nvidia/Qwen3-235B-A22B-Eagle3` benchmark."""
+    from profile_silicon_llm import SiliconTelemetryMonitor
+
+    _enable_metal_wired_residency()
+    mx_grp = mx.distributed.init()
+    rdma_grp = _load_silicon_rdma_group()
+    rank = int(rdma_grp.rank())
+    world = int(rdma_grp.size())
+    if world != 2:
+        raise RuntimeError(f"Expected TP=2 cluster, got world={world}")
+
+    m235_path = MODELS_CACHE / "Qwen3-235B-A22B-4bit"
+    e3_path = MODELS_CACHE / "Qwen3-235B-A22B-Eagle3"
+    if rank == 0:
+        print(f"[TP=2 235B] Loading Qwen3-235B-A22B-4bit + {e3_path.name} (q={eagle_quant_bits})...", flush=True)
+
+    t0 = time.perf_counter()
+    target_m, tok = load(str(m235_path), lazy=True)
+    # Preserve unsharded embed_tokens & lm_head on rank 0 BEFORE TP=2 vocab sharding (~620 MiB total)
+    r0_embed = None
+    r0_lm_head = None
+    r0_norm_dt = target_m.model.norm.weight.dtype
+    n_tgt_layers = len(target_m.model.layers)
+    if rank == 0:
+        import copy
+        r0_embed = target_m.model.embed_tokens
+        r0_lm_head = copy.deepcopy(target_m.lm_head)
+        mx.eval(r0_embed.parameters(), r0_lm_head.parameters())
+
+    _shard_model_tp2(target_m, rank=rank, world_size=2, shard_lm_head=True)
+    mx.eval(target_m.parameters())
+    _free_all()
+    local_mib = _weight_mib(target_m)
+    t_eng = _StreamingTPEngine(target_m, tp_group_ptr=rdma_grp, cpu_pin=(local_mib > 42000.0))
+    del target_m
+    _free_all()
+    load_sec = time.perf_counter() - t0
+
+    e3_drafter: PretrainedEagle3Drafter | None = None
+    if rank == 0:
+        e3_drafter = PretrainedEagle3Drafter(
+            e3_path,
+            None,
+            quantize_bits=eagle_quant_bits,
+            embed_tokens=r0_embed,
+            full_lm_head=r0_lm_head,
+            target_norm_dtype=r0_norm_dt,
+            n_target_layers=n_tgt_layers,
+        )
+        print(f"[TP=2 235B] Loaded in {load_sec:.1f}s (local={local_mib:.0f} MiB, aux_layers={e3_drafter.aux_layers})", flush=True)
+
+    prose_prompt = tok.encode(
+        "Explain the architectural trade-offs between unified memory bandwidth, neural accelerators, "
+        "and speculative decoding on modern Apple Silicon systems in clear technical detail:"
+    )
+
+    # Quick 24-token calibration probe to verify exact norm_before_residual & aux-layer alignment
+    cal_results = []
+    best_cfg = (True, [1, 46, 90])
+    best_score = (-1.0, -1.0)
+    cal_prompt = tok.apply_chat_template(ENTERPRISE_TASKS[0]["messages"], add_generation_prompt=True)
+    for nbr in (False, True):
+        for aux_ids in ([0, 45, 89], [1, 46, 90]):
+            if rank == 0 and e3_drafter is not None:
+                e3_drafter.norm_before_residual = nbr
+                e3_drafter.aux_layers = aux_ids
+            _, st_cal = decode_pretrained_eagle3(
+                t_eng, e3_drafter, cal_prompt, max_new_tokens=24, mode="chain", k_steps=4, tp_group=mx_grp, tp_rank=rank
+            )
+            acc = float(st_cal["tokens_per_deep_sweep"])
+            tps_c = float(st_cal["decode_tok_per_sec"])
+            cal_results.append({"norm_before_residual": nbr, "aux_layers": aux_ids, "tok_per_sweep": round(acc, 3), "tps": round(tps_c, 2)})
+            sc = (round(acc, 2), tps_c)
+            if sc > best_score:
+                best_score = sc
+                best_cfg = (nbr, aux_ids)
+
+    if rank == 0 and e3_drafter is not None:
+        e3_drafter.norm_before_residual = best_cfg[0]
+        e3_drafter.aux_layers = best_cfg[1]
+        print(f"[TP=2 235B] Calibration winner: norm_before_residual={best_cfg[0]}, aux_layers={best_cfg[1]} ({best_score[0]:.2f} tok/sw, {best_score[1]:.2f} tok/s)", flush=True)
+        print(f"[TP=2 235B] All calibration probes: {cal_results}", flush=True)
+
+    mon = SiliconTelemetryMonitor()
+    mon.__enter__()
+
+    def _run_with_power(fn):
+        mx.synchronize()
+        mon.begin()
+        out_ids, st = fn()
+        mx.synchronize()
+        telem = mon.end()
+        nw = float(telem["gpu_watts"])
+        st["node_gpu_watts"] = round(nw, 2)
+        w_sum = mx.distributed.all_sum(mx.array([nw], dtype=mx.float32), group=mx_grp)
+        mx.eval(w_sum)
+        cw = float(w_sum[0].item())
+        st["cluster_gpu_watts"] = round(cw, 2)
+        st["cluster_mj_per_tok"] = round(1000.0 * cw / max(1e-6, float(st["decode_tok_per_sec"])), 1)
+        return out_ids, st
+
+    report: dict[str, Any] = {
+        "model": "Qwen3-235B-A22B-4bit (TP=2, 3x TB5 RDMA)",
+        "eagle3_checkpoint": "nvidia/Qwen3-235B-A22B-Eagle3",
+        "eagle3_quant_bits": eagle_quant_bits,
+        "local_mib": round(local_mib, 1),
+        "load_sec": round(load_sec, 2),
+        "calibration_probe": cal_results,
+        "selected_config": {"norm_before_residual": best_cfg[0], "aux_layers": best_cfg[1]},
+        "prose": {},
+        "enterprise": {},
+    }
+
+    ref_ids, ref_st = _run_with_power(lambda: t_eng.generate_greedy_b1(prose_prompt, max_new_tokens=max_new))
+    report["prose"]["L1_greedy"] = ref_st
+
+    best_k = 4
+    best_k_tps = 0.0
+    for k in (2, 3, 4, 5, 6):
+        ids_k, st_k = _run_with_power(
+            lambda kk=k: decode_pretrained_eagle3(
+                t_eng, e3_drafter, prose_prompt, max_new_tokens=max_new, mode="chain", k_steps=kk, tp_group=mx_grp, tp_rank=rank
+            )
+        )
+        st_k["exact_parity"] = (ids_k == ref_ids)
+        report["prose"][f"eagle3_chain_K{k}"] = st_k
+        if st_k["decode_tok_per_sec"] > best_k_tps:
+            best_k_tps = float(st_k["decode_tok_per_sec"])
+            best_k = k
+
+    t12_ids, t12_st = _run_with_power(
+        lambda: decode_pretrained_eagle3(
+            t_eng, e3_drafter, prose_prompt, max_new_tokens=max_new, mode="tree", max_nodes=12, max_depth=5,
+            branch=3, width=3, tp_group=mx_grp, tp_rank=rank
+        )
+    )
+    t12_st["exact_parity"] = (t12_ids == ref_ids)
+    report["prose"]["eagle3_tree_M12"] = t12_st
+
+    if rank == 0:
+        print(
+            f"[235B PROSE] L=1: {ref_st['decode_tok_per_sec']:.2f} tok/s ({ref_st['cluster_mj_per_tok']:.0f} mJ) | "
+            f"Best K={best_k}: {best_k_tps:.2f} tok/s ({report['prose'][f'eagle3_chain_K{best_k}']['tokens_per_deep_sweep']:.2f} tok/sw, "
+            f"parity={report['prose'][f'eagle3_chain_K{best_k}']['exact_parity']}) | "
+            f"Tree M=12: {t12_st['decode_tok_per_sec']:.2f} tok/s ({t12_st['tokens_per_deep_sweep']:.2f} tok/sw)",
+            flush=True,
+        )
+
+    # All 4 Enterprise Tasks
+    ent_k_tps = []
+    ent_k_sw = []
+    ent_k_mj = []
+    for task in ENTERPRISE_TASKS:
+        task_name = str(task["id"])
+        p_ids = tok.apply_chat_template(task["messages"], add_generation_prompt=True)
+        ent_ref, ent_ref_st = _run_with_power(lambda p=p_ids: t_eng.generate_greedy_b1(p, max_new_tokens=max_new))
+        ent_e3, ent_e3_st = _run_with_power(
+            lambda p=p_ids: decode_pretrained_eagle3(
+                t_eng, e3_drafter, p, max_new_tokens=max_new, mode="chain", k_steps=best_k, tp_group=mx_grp, tp_rank=rank
+            )
+        )
+        ent_e3_st["exact_parity"] = (ent_e3 == ent_ref)
+        ent_e3_k6, ent_e3_k6_st = _run_with_power(
+            lambda p=p_ids: decode_pretrained_eagle3(
+                t_eng, e3_drafter, p, max_new_tokens=max_new, mode="chain", k_steps=6, tp_group=mx_grp, tp_rank=rank
+            )
+        )
+        ent_e3_k6_st["exact_parity"] = (ent_e3_k6 == ent_ref)
+        report["enterprise"][task_name] = {
+            "domain": task.get("domain", ""),
+            "L1_greedy": ent_ref_st,
+            f"eagle3_chain_K{best_k}": ent_e3_st,
+            "eagle3_chain_K6": ent_e3_k6_st,
+        }
+        best_task_st = ent_e3_k6_st if ent_e3_k6_st["decode_tok_per_sec"] > ent_e3_st["decode_tok_per_sec"] else ent_e3_st
+        ent_k_tps.append(float(best_task_st["decode_tok_per_sec"]))
+        ent_k_sw.append(float(best_task_st["tokens_per_deep_sweep"]))
+        ent_k_mj.append(float(best_task_st["cluster_mj_per_tok"]))
+        if rank == 0:
+            print(
+                f"[235B ENT:{task_name}] L=1: {ent_ref_st['decode_tok_per_sec']:.2f} | "
+                f"EAGLE3-K{best_k}: {ent_e3_st['decode_tok_per_sec']:.2f} ({ent_e3_st['tokens_per_deep_sweep']:.2f} tok/sw, "
+                f"parity={ent_e3_st['exact_parity']}, {ent_e3_st['cluster_mj_per_tok']:.0f} mJ) | "
+                f"EAGLE3-K6: {ent_e3_k6_st['decode_tok_per_sec']:.2f} ({ent_e3_k6_st['tokens_per_deep_sweep']:.2f} tok/sw, "
+                f"parity={ent_e3_k6_st['exact_parity']})",
+                flush=True,
+            )
+
+    report["enterprise_summary"] = {
+        "best_prose_k": best_k,
+        "mean_best_tps": round(float(np.mean(ent_k_tps)), 2),
+        "peak_best_tps": round(float(np.max(ent_k_tps)), 2),
+        "mean_tok_per_sweep": round(float(np.mean(ent_k_sw)), 2),
+        "mean_cluster_mj_per_tok": round(float(np.mean(ent_k_mj)), 1),
+    }
+
+    if rank == 0:
+        out_path = RESULTS_DIR / "qwen235b_eagle3_report.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"Saved 235B EAGLE-3 report -> {out_path}", flush=True)
+
+    mon.__exit__(None, None, None)
+    del t_eng, e3_drafter, r0_embed, r0_lm_head
+    _free_all()
+    return report
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Wave 2 Track 1: Pre-Trained EAGLE-3 + Mirror-SD ANE + Tree-Causal FlashAttention")
-    ap.add_argument("--mode", choices=["tp2-70b"], default="tp2-70b")
+    ap.add_argument("--mode", choices=["tp2-70b", "tp2-235b"], default="tp2-70b")
     ap.add_argument("--max-new", type=int, default=128)
     ap.add_argument("--eagle-quant-bits", type=int, default=4, help="Quantize EAGLE-3 head to 4-bit (0 for dense BF16)")
     args = ap.parse_args()
@@ -1173,6 +1399,8 @@ def main() -> None:
     qbits = None if args.eagle_quant_bits <= 0 else int(args.eagle_quant_bits)
     if args.mode == "tp2-70b":
         run_tp2_70b_benchmark(max_new=args.max_new, eagle_quant_bits=qbits)
+    elif args.mode == "tp2-235b":
+        run_tp2_235b_eagle3_benchmark(max_new=args.max_new, eagle_quant_bits=qbits)
 
 
 if __name__ == "__main__":

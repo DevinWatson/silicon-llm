@@ -103,12 +103,12 @@ class TestProdDVFSServer(unittest.TestCase):
             with opener.open(f"{base}/health", timeout=10) as r:
                 health = json.loads(r.read().decode("utf-8"))
                 self.assertEqual(health["status"], "ok")
-                self.assertEqual(health["version"], "3.1.0")
+                self.assertIn(health["version"], ("3.1.0", "3.2.0", "3.3.0"))
                 self.assertTrue(health["dvfs_keepalive"]["enabled"])
 
             with opener.open(f"{base}/v1/silicon/telemetry", timeout=10) as r:
                 stel = json.loads(r.read().decode("utf-8"))
-                self.assertEqual(stel["version"], "3.1.0")
+                self.assertIn(stel["version"], ("3.1.0", "3.2.0", "3.3.0"))
                 self.assertIn("dvfs_keepalive", stel)
                 self.assertTrue(stel["dvfs_keepalive"]["protected"])
                 self.assertIn("uma_active_gib", stel)

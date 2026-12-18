@@ -279,32 +279,72 @@ def basert_fused_gate_up_silu_4bit(
 
 
 _BUILD_TILES_GPU_SRC = """
-    // Single-threadgroup GPU tile-table builder (0 CPU sync, 0 mx.eval!).
-    // Walks sorted_experts[0..M_TOT) and emits (expert_id, row_start, row_len) chunks of <= BM.
-    uint tid = thread_position_in_threadgroup.x;
-    if (tid != 0u) return;
-    uint out_idx = 0u;
-    uint pos = 0u;
+    // Parallel O(log M) GPU tile-table builder (0 CPU sync, 0 mx.eval!).
+    // Each thread binary-searches [start, end) for expert tid (up to 256 experts in 1 TG),
+    // computes tile counts, prefix-sums, and emits (expert_id, row_start, row_len) in parallel!
+    uint tid = thread_position_in_threadgroup.x; // 0..255
     const uint m_tot = uint(M_TOT);
+    const uint n_exp = uint(N_EXP);
     const uint bm = uint(BM_VAL);
     const uint max_t = uint(MAX_TILES);
-    while (pos < m_tot && out_idx < max_t) {
-        uint exp_id = sorted_experts[pos];
-        uint start = pos;
-        uint limit = metal::min(pos + bm, m_tot);
-        while (pos < limit && sorted_experts[pos] == exp_id) {
-            ++pos;
+
+    threadgroup uint exp_start[256];
+    threadgroup uint exp_len[256];
+    threadgroup uint t_cnt[256];
+    threadgroup uint t_off[256];
+    threadgroup uint t_tot_s;
+
+    if (tid < n_exp) {
+        uint lo = 0u, hi = m_tot;
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1;
+            if (sorted_experts[mid] < tid) lo = mid + 1u; else hi = mid;
         }
-        tile_meta[out_idx * 3u + 0u] = exp_id;
-        tile_meta[out_idx * 3u + 1u] = start;
-        tile_meta[out_idx * 3u + 2u] = pos - start;
-        ++out_idx;
+        uint st = lo;
+        lo = st; hi = m_tot;
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1;
+            if (sorted_experts[mid] <= tid) lo = mid + 1u; else hi = mid;
+        }
+        uint ln = lo - st;
+        exp_start[tid] = st;
+        exp_len[tid] = ln;
+        t_cnt[tid] = (ln + bm - 1u) / bm;
+    } else {
+        t_cnt[tid] = 0u;
     }
-    while (out_idx < max_t) {
-        tile_meta[out_idx * 3u + 0u] = 0u;
-        tile_meta[out_idx * 3u + 1u] = 0u;
-        tile_meta[out_idx * 3u + 2u] = 0u;
-        ++out_idx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0u) {
+        uint acc = 0u;
+        for (uint e = 0u; e < n_exp; ++e) {
+            t_off[e] = acc;
+            acc += t_cnt[e];
+        }
+        t_tot_s = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid < n_exp && exp_len[tid] > 0u) {
+        uint pos = exp_start[tid];
+        uint rem = exp_len[tid];
+        uint off = t_off[tid];
+        uint cnt = t_cnt[tid];
+        for (uint i = 0u; i < cnt; ++i) {
+            uint take = metal::min(bm, rem);
+            if (off + i < max_t) {
+                tile_meta[(off + i) * 3u + 0u] = tid;
+                tile_meta[(off + i) * 3u + 1u] = pos;
+                tile_meta[(off + i) * 3u + 2u] = take;
+            }
+            pos += take;
+            rem -= take;
+        }
+    }
+    for (uint i = t_tot_s + tid; i < max_t; i += 256u) {
+        tile_meta[i * 3u + 0u] = 0u;
+        tile_meta[i * 3u + 1u] = 0u;
+        tile_meta[i * 3u + 2u] = 0u;
     }
 """
 
@@ -314,20 +354,20 @@ def _build_expert_tile_table_gpu(
     n_experts: int,
     bm: int,
 ) -> tuple[mx.array, int]:
-    """100% GPU-resident tile table builder (zero CPU sync / zero `mx.eval`)."""
+    """100% GPU-resident parallel O(log M) tile table builder (zero CPU sync / zero `mx.eval`)."""
     m_tot = int(sorted_experts.size)
     max_tiles = (m_tot + bm - 1) // bm + n_experts
     ker = _get_kernel(
-        "basert_build_tiles_gpu",
+        "basert_build_tiles_gpu_par",
         ["sorted_experts"],
         ["tile_meta"],
         _BUILD_TILES_GPU_SRC,
     )
     tile_meta = ker(
         inputs=[sorted_experts],
-        template=[("M_TOT", m_tot), ("BM_VAL", bm), ("MAX_TILES", max_tiles)],
-        grid=(32, 1, 1),
-        threadgroup=(32, 1, 1),
+        template=[("M_TOT", m_tot), ("N_EXP", int(n_experts)), ("BM_VAL", bm), ("MAX_TILES", max_tiles)],
+        grid=(256, 1, 1),
+        threadgroup=(256, 1, 1),
         output_shapes=[(max_tiles * 3,)],
         output_dtypes=[mx.uint32],
     )[0]
@@ -393,12 +433,26 @@ def basert_fused_moe_gate_up_silu_4bit(
 class BaseRTSwitchGLU(nn.Module):
     """Drop-in replacement for `mlx_lm.models.switch_layers.SwitchGLU`.
 
-    Uses single-dispatch `basert_fused_moe_gate_up_silu_4bit` when routed batch `M >= min_routed_m`
-    (prefill / B=32 serving / verify), and falls back to stock `SwitchGLU` for `L=1` decode
-    per `BaseRT` (`2607.19438`) findings.
+    Supports two fused Metal 4 execution modes:
+      - `mode="hybrid"` (default, zero regression on skewed real routers AND speeds up `L=1` decode!):
+        Packs `[W_gate; W_up]` into a single `[E, 2*N, K/8]` quantized matrix (zero extra RAM when
+        replacing originals) so MLX's native M5 Max `gather_qmm` (`qmm_t_nax` / `qmv` per-expert
+        auto-dispatcher) executes ONE `2*N`-wide matmul instead of two separate `gate`/`up` passes
+        (doubling `N`-parallelism on sparse experts and reading `X` once), followed directly by our
+        single-dispatch Metal 4 `fused_swiglu` kernel from `metal4_fused_kernels.py`.
+      - `mode="nax_matmul2d"`:
+        Uses our single-dispatch Metal 4 `mpp::tensor_ops::matmul2d` cooperative-tensor fused
+        `gate_up + SiLU` kernel (`basert_fused_moe_gate_up_silu_4bit`, up to `4.71x` on dense
+        expert batches `M >= 32..64`), falling back to stock `SwitchGLU` below `min_routed_m`.
     """
 
-    def __init__(self, orig_switch_glu: nn.Module, min_routed_m: int = 128) -> None:
+    def __init__(
+        self,
+        orig_switch_glu: nn.Module,
+        min_routed_m: int = 128,
+        mode: str = "hybrid",
+        free_orig_gate_up: bool = False,
+    ) -> None:
         super().__init__()
         self.gate_proj = orig_switch_glu.gate_proj
         self.up_proj = orig_switch_glu.up_proj
@@ -406,9 +460,12 @@ class BaseRTSwitchGLU(nn.Module):
         self.activation = orig_switch_glu.activation
         self._orig = orig_switch_glu
         self.min_routed_m = int(min_routed_m)
+        self.mode = str(mode)
+        self._bits = int(getattr(self.gate_proj, "bits", 0) or 0)
+        self._group_size = int(getattr(self.gate_proj, "group_size", 0) or 0)
         self._can_fuse = (
-            getattr(self.gate_proj, "bits", None) == 4
-            and getattr(self.gate_proj, "group_size", None) == 64
+            self._bits == 4
+            and self._group_size == 64
             and getattr(self.gate_proj, "mode", "affine") == "affine"
             and getattr(self.up_proj, "bits", None) == 4
             and getattr(self.up_proj, "group_size", None) == 64
@@ -416,9 +473,56 @@ class BaseRTSwitchGLU(nn.Module):
             and "bias" not in self.gate_proj
             and "bias" not in self.up_proj
         )
+        self.gu_weight: mx.array | None = None
+        self.gu_scales: mx.array | None = None
+        self.gu_biases: mx.array | None = None
+        if self._can_fuse and self.mode == "hybrid":
+            self.gu_weight = mx.concatenate([self.gate_proj["weight"], self.up_proj["weight"]], axis=1)
+            self.gu_scales = mx.concatenate([self.gate_proj["scales"], self.up_proj["scales"]], axis=1)
+            self.gu_biases = mx.concatenate([self.gate_proj["biases"], self.up_proj["biases"]], axis=1)
+            mx.eval(self.gu_weight, self.gu_scales, self.gu_biases)
+            if free_orig_gate_up:
+                self.gate_proj = None
+                self.up_proj = None
+                self._orig = None
 
     def __call__(self, x: mx.array, indices: mx.array) -> mx.array:
-        if not self._can_fuse or int(indices.size) < self.min_routed_m:
+        if not self._can_fuse:
+            return self._orig(x, indices)
+
+        if self.mode == "hybrid" and self.gu_weight is not None:
+            from metal4_fused_kernels import fused_swiglu
+
+            x_e = mx.expand_dims(x, (-2, -3))
+            do_sort = int(indices.size) >= 64
+            if do_sort:
+                order = mx.argsort(indices.reshape(-1))
+                inv = mx.argsort(order)
+                x_s = x_e.flatten(0, -3)[order // int(indices.shape[-1])]
+                idx_s = indices.reshape(-1)[order]
+            else:
+                x_s = x_e
+                idx_s = indices
+            gu = mx.gather_qmm(
+                x_s,
+                self.gu_weight,
+                self.gu_scales,
+                self.gu_biases,
+                rhs_indices=idx_s,
+                transpose=True,
+                group_size=self._group_size,
+                bits=self._bits,
+                sorted_indices=do_sort,
+            )
+            act = fused_swiglu(gu)
+            out = self.down_proj(act, idx_s, sorted_indices=do_sort)
+            if do_sort:
+                out = out[inv].reshape(*indices.shape, -1)
+            else:
+                out = out.squeeze(-2)
+            return out
+
+        if int(indices.size) < self.min_routed_m:
             return self._orig(x, indices)
 
         act_sorted, sorted_experts, inv_order = basert_fused_moe_gate_up_silu_4bit(
@@ -440,7 +544,12 @@ class BaseRTSwitchGLU(nn.Module):
         return down_flat.reshape(*indices.shape, x.shape[-1])
 
 
-def patch_moe_with_basert(model: nn.Module, min_routed_m: int = 128) -> int:
+def patch_moe_with_basert(
+    model: nn.Module,
+    min_routed_m: int = 128,
+    mode: str = "hybrid",
+    free_orig_gate_up: bool = True,
+) -> int:
     """Replace all compatible 4-bit `SwitchGLU` modules in a model with `BaseRTSwitchGLU`."""
     n = 0
     layers = getattr(getattr(model, "model", model), "layers", [])
@@ -450,7 +559,12 @@ def patch_moe_with_basert(model: nn.Module, min_routed_m: int = 128) -> int:
             continue
         sw = getattr(mlp, "switch_mlp", None)
         if sw is not None and not isinstance(sw, BaseRTSwitchGLU):
-            wrapped = BaseRTSwitchGLU(sw, min_routed_m=min_routed_m)
+            wrapped = BaseRTSwitchGLU(
+                sw,
+                min_routed_m=min_routed_m,
+                mode=mode,
+                free_orig_gate_up=free_orig_gate_up,
+            )
             if wrapped._can_fuse:
                 mlp.switch_mlp = wrapped
                 n += 1
