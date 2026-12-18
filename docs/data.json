@@ -6,7 +6,7 @@
     "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v3.1.0",
     "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
     "verification_badge": "147/147",
-    "generated_at": "2026-12-18T14:44:09Z",
+    "generated_at": "2026-12-18T14:45:45Z",
     "source_files": [
       "ane_gpu_overlap.json",
       "ane_tree_spec_report.json",
@@ -538,7 +538,7 @@
       },
       "tb5_training": {
         "label": "3× TB5 Training",
-        "desc": "2-Node 3× 80 Gbps TB5 RDMA Sovereign DDP (Qwen2.5-7B LoRA r=64): 100.2% linear scaling, 51.3 TFLOPS cluster NAX, and 18.87 GB/s sustained gradient all_sum.",
+        "desc": "2-Node 3× 80 Gbps TB5 RDMA Local DDP (Qwen2.5-7B LoRA r=64): 100.2% linear scaling, 51.3 TFLOPS cluster NAX, and 18.87 GB/s sustained gradient all_sum.",
         "values": [
           {
             "id": "dram",

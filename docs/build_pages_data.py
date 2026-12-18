@@ -540,7 +540,7 @@ def build_data() -> dict[str, Any]:
             },
             "tb5_training": {
                 "label": "3× TB5 Training",
-                "desc": "2-Node 3× 80 Gbps TB5 RDMA Sovereign DDP (Qwen2.5-7B LoRA r=64): 100.2% linear scaling, 51.3 TFLOPS cluster NAX, and 18.87 GB/s sustained gradient all_sum.",
+                "desc": "2-Node 3× 80 Gbps TB5 RDMA Local DDP (Qwen2.5-7B LoRA r=64): 100.2% linear scaling, 51.3 TFLOPS cluster NAX, and 18.87 GB/s sustained gradient all_sum.",
                 "values": [
                     {"id": "dram", "pct": 64.0, "measured": "Backprop + LoRA"},
                     {"id": "slc", "pct": 45.0, "measured": "LoRA adapters"},
@@ -666,7 +666,7 @@ def build_data() -> dict[str, Any]:
         },
     ]
 
-    # ── 5. Chart 4: 3× 80 Gbps TB5 RDMA Scaling & Sovereign DDP Training ─────
+    # ── 5. Chart 4: 3× 80 Gbps TB5 RDMA Scaling & Local DDP Training ─────────
     rdma_ddp = {
         "cable_scaling": [
             {"label": "1× TB5 (Ring)", "gbs": r2(get_col("1x_ring", 268435456).get("alg_bw_gbs", 6.15)), "lat_4k_us": r2(get_col("1x_ring", 4096).get("latency_us", 112.44)), "note": "TCP/Ring baseline"},

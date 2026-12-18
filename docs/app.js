@@ -585,7 +585,7 @@
     container.appendChild(svg);
   }
 
-  // ── Chart 4: 3x TB5 RDMA Scaling & Sovereign DDP Training ─────────────────
+  // ── Chart 4: 3x TB5 RDMA Scaling & Local DDP Training ─────────────────────
   function renderRdmaDdp() {
     const rdma = state.data.rdma_ddp;
 
