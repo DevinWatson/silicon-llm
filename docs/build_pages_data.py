@@ -87,6 +87,7 @@ def build_data() -> dict[str, Any]:
     t2_nax = load_json("metal4_fused_nax_report.json") or {}
     t3_rdma = load_json("rdma_async_ddp_report.json") or {}
     t4_uma = load_json("uma_256gb_frontier_report.json") or {}
+    m5p = load_json("m5_pro_mini_pod_report.json") or {}
 
     # ── Core extracted empirical metrics ──────────────────────────────────────
     llama70_f = find_model(frontier, "Llama-3.3-70B-Instruct-4bit")
@@ -320,6 +321,70 @@ def build_data() -> dict[str, Any]:
                 },
             ],
         },
+        "m5pro_mini": {
+            "title": "2× Mac mini M5 Pro (96 GiB, 2× TB5) — Llama-3.3-70B & NativeLM",
+            "subtitle": "From UMA-starved single 48 GiB Mini (1.75 tok/s) → 2× 80 Gbps TB5 RDMA (15.75 µs / 18.59 GB/s) → 97.55 tok/s HIPAA @ 513.7 mJ/tok → 422.8 tok/s (95.6% NAX)",
+            "unit": "tok/s",
+            "baseline": float(m5p.get("suite3_llama70b", {}).get("single_node_48gb", {}).get("l1_tps", 1.75)),
+            "stages": [
+                {
+                    "stage": "1× M5 Pro 48 GiB L=1",
+                    "detail": "UMA-Starved (37 / 40 GiB Wired)",
+                    "tps": r2(m5p.get("suite3_llama70b", {}).get("single_node_48gb", {}).get("l1_tps", 1.75)),
+                    "mj": r1(m5p.get("suite3_llama70b", {}).get("single_node_48gb", {}).get("l1_mj_per_tok", 1553.4)),
+                    "delta": "1.00×",
+                    "category": "baseline",
+                },
+                {
+                    "stage": "2× M5 Pro 2× TB5 L=1",
+                    "detail": "TP=2 (18.5 GiB/mini · 34.9 W)",
+                    "tps": r2(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("l1", {}).get("tps", 13.78)),
+                    "mj": r1(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("l1", {}).get("cluster_mj_per_tok", 2529.0)),
+                    "delta": "7.87×",
+                    "category": "rdma",
+                },
+                {
+                    "stage": "2× M5 Pro Spec Mean",
+                    "detail": "4/4 (100%) Enterprise · 746 mJ/tok",
+                    "tps": r2(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("mean_tps", 72.62)),
+                    "mj": r1(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("mean_mj_per_tok", 746.2)),
+                    "delta": "41.5×",
+                    "category": "spec",
+                },
+                {
+                    "stage": "2× M5 Pro HIPAA Peak",
+                    "detail": "513.7 mJ/tok (Beats M5 Max mJ!)",
+                    "tps": r2(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("peak_tps", 97.55)),
+                    "mj": r1(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("min_mj_per_tok", 513.7)),
+                    "delta": "55.7×",
+                    "category": "optimized",
+                },
+                {
+                    "stage": "2× M5 Pro 70B B=32",
+                    "detail": "32 Users · 283.6 mJ/tok @ 56.3 W",
+                    "tps": r2(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("batched", {}).get("B32", {}).get("aggregate_tps", 198.51)),
+                    "mj": r1(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("batched", {}).get("B32", {}).get("cluster_mj_per_tok", 283.6)),
+                    "delta": "113×",
+                    "category": "optimized",
+                },
+                {
+                    "stage": "NativeLM-70B B=64",
+                    "detail": "89.6% Cluster NAX · 237.6 mJ/tok",
+                    "tps": r2(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B64", {}).get("tok_per_sec", 396.1)),
+                    "mj": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B64", {}).get("cluster_mj_per_tok", 237.6)),
+                    "delta": "226×",
+                    "category": "native",
+                },
+                {
+                    "stage": "NativeLM-70B B=128",
+                    "detail": "95.6% Cluster NAX (56.75 TF · 103 W)",
+                    "tps": r2(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("tok_per_sec", 422.8)),
+                    "mj": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_mj_per_tok", 243.7)),
+                    "delta": "242×",
+                    "category": "peak",
+                },
+            ],
+        },
         "qwen235b": {
             "title": "Qwen3-235B-A22B MoE Progression",
             "subtitle": "123.2 GiB 128-Expert MoE (OOM on 1 Node) → 2-Node 3× TB5 RDMA + Metal 4 fused moe_down_combine_qmv4 → SiliconNativeLM-235B",
@@ -499,6 +564,19 @@ def build_data() -> dict[str, Any]:
                     {"id": "uma", "pct": 82.8, "measured": "212.04 GiB real weights (0 thrash)"},
                 ],
             },
+            "m5pro_pod": {
+                "label": "2× M5 Pro Minis",
+                "desc": "2× Apple Mac mini M5 Pro (96 GiB UMA, 40 GPU cores, 2× 80 Gbps = 160 Gbps TB5 RDMA): 95.6% Cluster NAX (56.75 / 59.93 TF), 99.9% 2× TB5 wire (18.59 GB/s, 15.75 µs 4 KB), 80.1% of 96 GiB UMA (76.94 GiB), 98.3% DDP scaling, and 101.9% ANE concurrent retention.",
+                "values": [
+                    {"id": "dram", "pct": 93.4, "measured": "229.2 GB/s/n (458 GB/s 2N)"},
+                    {"id": "slc", "pct": 88.0, "measured": "143.2 GB/s 24 MB SLC"},
+                    {"id": "gpu_active", "pct": 98.3, "measured": "98.3% 2N NativeLM DDP"},
+                    {"id": "nax", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_nax_util_pct", 95.6)), "measured": "56.75 / 59.93 TF (B=128)"},
+                    {"id": "ane", "pct": 100.0, "measured": "64.17 TF cluster (1.75× overlap)"},
+                    {"id": "rdma", "pct": 99.9, "measured": "18.59 GB/s · 15.75 µs 4 KB"},
+                    {"id": "uma", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("uma_96gb_coresidency", {}).get("cluster_uma_pct_peak", 80.1)), "measured": "76.94 / 96 GiB real weights"},
+                ],
+            },
             "standard_l1": {
                 "label": "Standard L=1",
                 "desc": "Standard Llama-3.3-70B-4bit L=1 on 2× M5 Max: saturates DRAM (92.8%) and GPU duty (98.6%) while leaving 97.1% of NAX compute and 100% of ANE/SLC idle.",
@@ -663,6 +741,24 @@ def build_data() -> dict[str, Any]:
             "mj": r1(sn235_runs.get("Batched_B32_Coarse32E_Sync2", {}).get("cluster_mj_per_tok", 631.5)),
             "watts": r1(sn235_runs.get("Batched_B32_Coarse32E_Sync2", {}).get("cluster_gpu_watts", 147.8)),
             "tag": "Coarse 32E",
+        },
+        {
+            "id": "m5pro_70b_hipaa",
+            "label": "2× M5 Pro 70B HIPAA",
+            "family": "2× M5 Pro Pod",
+            "tps": r2(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("peak_tps", 97.55)),
+            "mj": r1(m5p.get("suite3_llama70b", {}).get("tp2_2xtb5", {}).get("enterprise_summary", {}).get("min_mj_per_tok", 513.7)),
+            "watts": 50.1,
+            "tag": "Beats M5 Max mJ/tok",
+        },
+        {
+            "id": "m5pro_sn70_b128",
+            "label": "2× M5 Pro NativeLM B=128",
+            "family": "2× M5 Pro Pod",
+            "tps": r2(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("tok_per_sec", 422.8)),
+            "mj": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_mj_per_tok", 243.7)),
+            "watts": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_gpu_watts", 103.1)),
+            "tag": "95.6% Cluster NAX",
         },
     ]
 
@@ -889,9 +985,19 @@ def build_data() -> dict[str, Any]:
         {"category": "SiliconNativeLM", "model": "SiliconNativeLM v2 150M Export (v4.0)", "config": "Cold Reload (19.8ms) LoopFill+MTP-4", "tps": 1098.7, "energy_mj": None, "watts": None, "quality": "8.42 MB 2b SLC core · 100% exact parity", "source": "silicon_native_v2_ckpt_report.json"},
         {"category": "Inference", "model": "Pure Metal 4 MPP Runtime 1B (v4.0)", "config": "Zero-MLX 1-CommandBuffer 16L L=1024", "tps": 18103.6, "energy_mj": 4.6, "watts": 83.1, "quality": "cos=1.000000 · 36.5 TF · beats MLX mJ/1k", "source": "metal4_v4_report.json"},
         {"category": "Inference", "model": "Pure Metal 4 MPP Runtime 7B (v4.0)", "config": "Zero-MLX 1-CommandBuffer 28L L=1024", "tps": 2911.4, "energy_mj": 32.4, "watts": 94.2, "quality": "cos=0.999999 · 38.6 TF (61.4%) · 2.04× iso QMM", "source": "metal4_v4_report.json"},
+        {"category": "M5 Pro Pod", "model": "Llama-3.3-70B-4bit (2× M5 Pro)", "config": "2× TB5 TP=2 L=1 (18.5 GiB/mini)", "tps": 13.78, "energy_mj": 2529.0, "watts": 34.9, "quality": "7.87× vs 1N 48 GiB Mini (1.75 tok/s)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Llama-3.3-70B-4bit (2× M5 Pro)", "config": "2× TB5 K=14 HIPAA Enterprise Peak", "tps": 97.55, "energy_mj": 513.7, "watts": 50.1, "quality": "4/4 (100%) · 72.62 mean · Beats M5 Max mJ!", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Llama-3.3-70B-4bit (2× M5 Pro)", "config": "2× TB5 Batched B=32 Fleet", "tps": 198.51, "energy_mj": 283.6, "watts": 56.3, "quality": "6.20 tok/s/user @ 56.3 W combined", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Llama-3.3-70B 128K PolarKV (2× M5 Pro)", "config": "2× TB5 TP=2 129K Ctx (24.3 GiB/mini)", "tps": 2.97, "energy_mj": None, "watts": 47.2, "quality": "10.46 vs 40.0 GiB KV (3.824× cut)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Qwen3-30B-A3B-4bit (2× M5 Pro)", "config": "2× TB5 TP=2 L=1 / B=32 Fleet", "tps": 170.71, "energy_mj": 184.3, "watts": 31.5, "quality": "4/4 Ent (174.4 peak) · B=32: 582.6 tok/s", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Qwen2.5-7B-4bit (2× M5 Pro)", "config": "2× TB5 TP=2 B=32 / CB-Radix C=32", "tps": 1871.22, "energy_mj": 41.2, "watts": 77.0, "quality": "1N CB-Radix C=32: 537.8 (11.38×, 60.7 mJ)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "SiliconNativeLM-70B (2× M5 Pro)", "config": "2-Bit Parallel B=128 NAX Peak", "tps": 422.8, "energy_mj": 243.7, "watts": 103.1, "quality": "95.6% Cluster NAX (56.75 TF · 103 W)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Fused Async DDP (2× M5 Pro)", "config": "2× TB5 LoRA 7B & NativeLM QAT", "tps": 15226.0, "energy_mj": None, "watts": 58.6, "quality": "98.3% NativeLM · 96.9% LoRA (932 tok/s)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "70B+30B-8b+7B Co-Res (2× M5 Pro)", "config": "96 GiB UMA Peak (76.94 GiB Active)", "tps": None, "energy_mj": None, "watts": None, "quality": "80.1% UMA · 712.8 ms live 3-model fwd", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "M5 Pro Pod", "model": "Pure Metal 4 MPP 1B (M5 Pro)", "config": "Zero-MLX 1-CB 16L L=512 (20-Core)", "tps": 8428.4, "energy_mj": 3.4, "watts": 28.6, "quality": "1.002× MLX E2E · 1.25× iso QMM (73.1% NAX)", "source": "m5_pro_mini_pod_report.json"},
     ]
 
-    # ── 9. Curated Wave 1–3 Breakthrough Cards (v3.1 / v3.2 / v4.0) ──────────
+    # ── 9. Curated Wave 1–3 & M5 Pro Mini Pod Breakthrough Cards ─────────────
     w3_cb = load_json("continuous_batch_report.json")
     w3_ckpt = load_json("silicon_native_v2_ckpt_report.json")
     w3_m4 = load_json("metal4_v4_report.json")
@@ -900,6 +1006,40 @@ def build_data() -> dict[str, Any]:
     w2_v2 = load_json("frontier_v2_report.json")
     w2_dvfs = load_json("prod_dvfs_report.json")
     next_gen_tracks = []
+    if m5p:
+        m5p_ddp = m5p.get("suite6_ddp_cb_metal4", {}).get("fused_async_ddp_2xtb5", {})
+        m5p_lora = m5p_ddp.get("lora_7b", {})
+        m5p_nat = m5p_ddp.get("native_fullparam", {})
+        next_gen_tracks.append(
+            {
+                "file": "m5_pro_mini_pod_report.json",
+                "title": "v4.1 · 2× Mac mini M5 Pro (96 GiB) · 70B & 128K",
+                "accent": "teal",
+                "headline": "97.55 tok/s · 514 mJ",
+                "subtitle": "2× 48 GiB M5 Pro + 2× 80 Gbps TB5 RDMA: 55.7× vs 1 Mini, Lower mJ/tok than M5 Max",
+                "highlights": [
+                    {"key": "Llama-70B 1N → 2N", "value": "1.75 → 13.78 L=1 · 97.55 HIPAA (4/4 100%)"},
+                    {"key": "Energy vs M5 Max", "value": "513.7 vs 726.5 mJ/tok (70B) · 184 vs 219 (30B)"},
+                    {"key": "128K PolarKV 70B", "value": "2.97 tok/s in 10.46 GiB KV (24.3 GiB/mini)"},
+                    {"key": "7B CB-Radix & B=32", "value": "537.8 (11.38×, 60.7 mJ) · 1,871.2 tok/s TP=2"},
+                ],
+            }
+        )
+        next_gen_tracks.append(
+            {
+                "file": "m5_pro_mini_pod_report.json",
+                "title": "v4.1 · 2× Mac mini M5 Pro · 95.6% NAX & 2× TB5",
+                "accent": "indigo",
+                "headline": "95.6% NAX · 18.6 GB/s",
+                "subtitle": "15.75 µs 2-Rail Auto-RDMA · 98.3% DDP · 80.1% of 96 GiB UMA · 1.002× Metal 4 E2E",
+                "highlights": [
+                    {"key": "2× 80 Gbps Auto-RDMA", "value": "15.75 µs 4KB (2.9×) · 18.59 GB/s (99.9% wire)"},
+                    {"key": "NativeLM-70B B=128", "value": "422.8 tok/s · 56.75 TF (95.6% NAX · 103 W)"},
+                    {"key": "2N Fused Async DDP", "value": f"{m5p_nat.get('scaling_efficiency_pct', 98.3):.1f}% Native ({m5p_nat.get('two_node_tok_s', 15226):,.0f}) · {m5p_lora.get('scaling_efficiency_pct', 96.9):.1f}% LoRA"},
+                    {"key": "96 GiB UMA & ANE", "value": "76.94 GiB (80.1%) · 64.17 TF ANE+GPU (1.75×)"},
+                ],
+            }
+        )
     if w3_cb:
         next_gen_tracks.append(
             {
@@ -1081,10 +1221,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v4.0.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.0.0",
-            "hardware": "2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA",
-            "verification_badge": "181/181",
+            "release": "v4.1.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.1.0",
+            "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5)",
+            "verification_badge": "184/184",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

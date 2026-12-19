@@ -15,7 +15,7 @@
       <a href="#top" class="brand" aria-label="SiliconLLM Home">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-title">SiliconLLM</span>
-        <span class="brand-version" id="nav-release">v4.0.0</span>
+        <span class="brand-version" id="nav-release">v4.1.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Dashboard Sections">
@@ -47,12 +47,12 @@
           <p class="eyebrow">Apple Silicon Local AI Telemetry</p>
           <h1 class="hero-title">Pure M5 Max.<br />Measured to the microsecond.</h1>
           <p class="hero-subtitle" id="hero-hardware">
-            2× Apple Mac Studio · M5 Max · 256 GiB Combined UMA · 3× 80 Gbps (240 Gbps) TB5 RDMA
+            2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5)
           </p>
           <div class="hero-badges">
-            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">181/181</span> Automated Tests Passing</span>
+            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">184/184</span> Automated Tests Passing</span>
             <span class="pill pill-neutral" id="badge-sources">100% Empirical JSON Telemetry</span>
-            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.0.0" target="_blank" rel="noopener noreferrer">Release v4.0.0 ↗</a>
+            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.1.0" target="_blank" rel="noopener noreferrer">Release v4.1.0 ↗</a>
           </div>
         </div>
 
@@ -75,6 +75,7 @@
           </div>
           <div class="segmented-control" id="hc-switcher" role="tablist" aria-label="Hill-climb model family">
             <button type="button" class="seg-btn active" data-hc="llama70b" role="tab" aria-selected="true">Llama-3.3-70B</button>
+            <button type="button" class="seg-btn" data-hc="m5pro_mini" role="tab" aria-selected="false">2× M5 Pro Minis</button>
             <button type="button" class="seg-btn" data-hc="qwen235b" role="tab" aria-selected="false">Qwen3-235B MoE</button>
             <button type="button" class="seg-btn" data-hc="qwen30b" role="tab" aria-selected="false">Qwen3-30B MoE</button>
             <button type="button" class="seg-btn" data-hc="enterprise" role="tab" aria-selected="false">Enterprise 4-Task</button>
@@ -103,9 +104,9 @@
             </p>
           </div>
           <div class="segmented-control" id="sc-switcher" role="tablist" aria-label="Silicon utilization regime">
-            <button type="button" class="seg-btn active" data-sc="v31_push" role="tab" aria-selected="true">v4.0 Peak Push</button>
+            <button type="button" class="seg-btn active" data-sc="v31_push" role="tab" aria-selected="true">M5 Max Peak</button>
+            <button type="button" class="seg-btn" data-sc="m5pro_pod" role="tab" aria-selected="false">2× M5 Pro Minis</button>
             <button type="button" class="seg-btn" data-sc="standard_l1" role="tab" aria-selected="false">Standard L=1</button>
-            <button type="button" class="seg-btn" data-sc="v3_optimized" role="tab" aria-selected="false">v3.0 Optimized</button>
             <button type="button" class="seg-btn" data-sc="silicon_native" role="tab" aria-selected="false">SiliconNativeLM</button>
             <button type="button" class="seg-btn" data-sc="tb5_training" role="tab" aria-selected="false">3× TB5 Training</button>
           </div>
@@ -283,6 +284,7 @@
           <div class="explorer-controls">
             <div class="segmented-control" id="explorer-filter" role="tablist" aria-label="Filter category">
               <button type="button" class="seg-btn active" data-cat="All" role="tab" aria-selected="true">All</button>
+              <button type="button" class="seg-btn" data-cat="M5 Pro Pod" role="tab" aria-selected="false">2× M5 Pro</button>
               <button type="button" class="seg-btn" data-cat="Inference" role="tab" aria-selected="false">Inference</button>
               <button type="button" class="seg-btn" data-cat="SiliconNativeLM" role="tab" aria-selected="false">NativeLM</button>
               <button type="button" class="seg-btn" data-cat="Training" role="tab" aria-selected="false">Training</button>
@@ -329,11 +331,11 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.0.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v4.0.0 Release Notes</a>
+        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.1.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v4.1.0 Release Notes</a>
         <a href="./data.json" target="_blank" rel="noopener noreferrer">Raw docs/data.json</a>
       </div>
       <div class="footer-meta">
-        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">181/181</span> Automated Verification</span>
+        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">184/184</span> Automated Verification</span>
         <span class="mono-caption" id="footer-generated">Generated from results/*.json</span>
       </div>
     </div>

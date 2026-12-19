@@ -128,3 +128,20 @@ Standard NVIDIA-designed LLMs leave **`97–98%` of M5 Max `NAX` compute, `100%`
    - Talks directly to `MTLDevice` → `MTLCommandQueue` → **ONE single `MTLCommandBuffer` & `MTLComputeCommandEncoder`** (`MTLLanguageVersion4_0`, `#include <metal_tensor>`, `mpp::tensor_ops::matmul2d`) with **ZERO MLX dependency** at load or execution time.
    - Full-model exact prefill parity: 16L `Llama-3.2-1B-Instruct-4bit` (**`cos = 1.000000`**, exact argmax) and 28L `Qwen2.5-7B-Instruct-4bit` (**`cos = 0.999999`**, exact argmax).
    - Beats stock MLX **`2.04×`** on `128×3584×3584` 4-bit QMM, **`1.67×`** at `512×3584×3584`, **`1.60×`** at `1024×3584×3584`, and **`1.13×`** on `128×8192×2048` fused `gate_up+SiLU`; reaches **`42.53 TFLOPS` (`67.6%` peak)** isolated and **`38.60 TFLOPS` (`61.4%` peak)** full-model 28L prefill (`18,103.6 tok/s` on 1B `L=1024` with lower energy `4,587` vs `4,793 mJ/1k` than MLX; `2,911.4 tok/s` on 7B `L=1024`). On huge `512×18944` projections and `L=2048` attention, MLX's double-buffered NAX (`54.9 TF` / `37.4 TF` SDPA) remains `1.2–1.4×` faster, pinpointing exact double-buffering headroom for `v4.1`.
+
+---
+
+## 7. `v4.1.0` Dual Mac mini M5 Pro (`96 GiB`, `2× 80 Gbps` TB5 RDMA) vs. Dual Mac Studio M5 Max (`256 GiB`, `3× 80 Gbps` TB5 RDMA)
+
+| Metric / Workload | **`2× Mac mini M5 Pro`** (`96 GiB`, `40` GPU cores, `2× TB5`) | **`2× Mac Studio M5 Max`** (`256 GiB`, `80` GPU cores, `3× TB5`) | Key Finding |
+|---|---:|---:|---|
+| **`4 KB` `all_sum` / Bulk `BF16` Wire** | **`15.75 µs` / `18.59 GB/s` (`99.9%` wire)** | **`14.83 µs` / `27.80 GB/s` (`100.3%` wire)** | Dynamic `ibv_query_port` auto-discovery saturates both `2×` & `3×` TB5 (`0 ULP`) |
+| **`Llama-3.3-70B-4bit` (`1N → 2N L=1`)** | `1.75` → **`13.78 tok/s` (`7.87×`, `34.9 W`)** | `13.88` → **`24.68 tok/s` (`1.78×`, `53.3 W`)** | 2× M5 Pro Minis rescue `70B` from UMA starvation to match `1×` M5 Max Studio |
+| **`Llama-3.3-70B-4bit` `K=14` Enterprise (`4/4`)** | **`97.55` peak / `72.62` mean (`513.7 mJ/tok`!)** | **`152.15` peak / `121.00` mean (`726.5 mJ/tok`)** | **2× M5 Pro beats Dual M5 Max on energy/token (`-29.3%` `mJ/tok`)!** |
+| **`Llama-3.3-70B` Live `128K` PolarQuant KV** | **`2.97 tok/s`** (`10.46 GiB` KV, `24.3 GiB`/mini) | **`2.75 tok/s`** (`10.62 GiB` KV, 1-node) | `3.82×` KV cut unlocks `128K` `70B` comfortably inside `48 GiB`/mini |
+| **`Qwen3-30B-A3B-4bit` (`TP=2 L=1` / `B=32`)** | **`170.7` (`184.3 mJ`)** / **`582.6 tok/s`** | **`210.8` (`210.4 mJ`)** / **`1,484` (`DP B=64`)** | Lower `mJ/tok` (`184.3` vs `210.4`) on M5 Pro at `31.5 W` combined |
+| **`Qwen2.5-7B-4bit` `CB-Radix C=32` (1N)** | **`537.8 tok/s` (`11.38×`, `60.7 mJ/tok`)** | **`861.5 tok/s` (`10.47×`, `64.9 mJ/tok`)** | `18.86×` lower P50 TTFT & lower energy/tok than M5 Max |
+| **`SiliconNativeLM-70B` `B=128` Cluster `NAX`** | **`422.8 tok/s` (`56.75 TF` = `95.6%` NAX, `243.7 mJ`)** | **`817.0 tok/s` (`111.85 TF` = `91.8%` NAX, `269.6 mJ`)** | Higher `NAX` utilization % & lower `mJ/tok` on M5 Pro pod (`103 W` total) |
+| **2-Node Fused Async DDP (`NativeLM` / `LoRA`)** | **`98.3%` (`15,226`) / `96.9%` (`932 tok/s`)** | **`96.8%` (`31,747`) / `99.3%` (`2,001 tok/s`)** | Near-perfect linear scaling over `2× TB5` at `54–59 W` combined |
+| **Real Open-Weight Combined UMA Peak** | **`76.94 GiB` (`80.1%` of `96 GiB`, `70B+30B-8b+7B`)** | **`212.04 GiB` (`82.8%` of `256 GiB`, `235B+70B+30B-8b`)** | Both pods exceed `80%` real-weight UMA utilization cleanly |
+| **Pure Metal 4 MPP `1B L=512` (Zero MLX)** | **`8,428.4 tok/s` (`1.002×` MLX E2E, `73.1%` iso)** | **`16,410.8 tok/s` (`0.79–0.84×` MLX E2E, `67.6%` iso)** | Direct Metal 4 runtime beats stock MLX end-to-end on M5 Pro 20-core GPU |

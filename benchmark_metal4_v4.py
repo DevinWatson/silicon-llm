@@ -35,7 +35,21 @@ from metal4_v4_runtime import Metal4V4Runtime
 ROOT = Path(__file__).resolve().parent
 RESULTS_DIR = ROOT / "results"
 REPORT_PATH = RESULTS_DIR / "metal4_v4_report.json"
-M5_MAX_PEAK_TFLOPS = 62.9  # Apple M5 Max FP16/NAX 1-node peak
+def _detect_peak_nax_tflops() -> float:
+    try:
+        name = str(mx.device_info().get("device_name", "")).lower()
+    except Exception:
+        name = ""
+    if "m5 pro" in name:
+        return 29.96  # Empirically measured Apple M5 Pro (20-core NAX) 1-node FP16 peak
+    if "m5 ultra" in name:
+        return 125.8
+    if "m4 max" in name:
+        return 54.6
+    return 62.9  # Apple M5 Max (40-core NAX) 1-node FP16 peak
+
+
+M5_MAX_PEAK_TFLOPS = _detect_peak_nax_tflops()
 
 
 def _models_root() -> Path:

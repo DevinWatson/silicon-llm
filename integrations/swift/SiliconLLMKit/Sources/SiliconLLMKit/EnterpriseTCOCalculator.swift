@@ -77,7 +77,7 @@ public struct EnterpriseTCOCalculator: Sendable {
 
         let cables = max(1, min(3, input.tb5CablesPerPair))
         let fabricGbps = cables * 80
-        let peakGBps: Double = (cables == 3) ? 27.71 : ((cables == 2) ? 18.12 : 9.29)
+        let peakGBps: Double = (cables == 3) ? 27.71 : ((cables == 2) ? 18.60 : 9.29)
 
         let nodeCount: Int
         let configTitle: String

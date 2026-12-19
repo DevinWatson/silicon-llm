@@ -41,6 +41,8 @@
       "Qwen3-235B": "--accent-indigo",
       "Qwen3-30B": "--accent-green",
       SiliconNativeLM: "--accent-teal",
+      "2× M5 Pro Pod": "--accent-orange",
+      orange: "--accent-orange",
     };
     return cssVar(map[key] || "--accent-blue");
   }
@@ -510,6 +512,8 @@
       sn235_b32: { dx: 20, dy: -16, anchor: "start", leader: true },
       sn70_mtp15: { dx: 20, dy: 16, anchor: "start", leader: true },
       sn70_b32: { dx: -16, dy: -16, anchor: "end", leader: true },
+      m5pro_70b_hipaa: { dx: -14, dy: -18, anchor: "end", leader: true },
+      m5pro_sn70_b128: { dx: -16, dy: -18, anchor: "end", leader: true },
     };
 
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Speed vs Energy Pareto Scatter" });

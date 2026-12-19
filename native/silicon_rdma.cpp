@@ -2,6 +2,7 @@
 
 #include <arm_neon.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <infiniband/verbs.h>
 #include <stdlib.h>
 #include <sys/sysctl.h>
@@ -670,6 +671,50 @@ static std::vector<std::string> parse_devices_from_json_file(
   return devs;
 }
 
+static std::vector<std::string> discover_active_ibv_devices() {
+  std::vector<std::string> active;
+  void* lib = dlopen("/usr/lib/librdma.dylib", RTLD_LAZY | RTLD_LOCAL);
+  if (!lib) lib = RTLD_DEFAULT;
+  using fn_get_list = ibv_device** (*)(int*);
+  using fn_free_list = void (*)(ibv_device**);
+  using fn_get_name = const char* (*)(ibv_device*);
+  using fn_open = ibv_context* (*)(ibv_device*);
+  using fn_close = int (*)(ibv_context*);
+  using fn_query = int (*)(ibv_context*, uint8_t, ibv_port_attr*);
+  auto p_get_list = reinterpret_cast<fn_get_list>(dlsym(lib, "ibv_get_device_list"));
+  auto p_free_list = reinterpret_cast<fn_free_list>(dlsym(lib, "ibv_free_device_list"));
+  auto p_get_name = reinterpret_cast<fn_get_name>(dlsym(lib, "ibv_get_device_name"));
+  auto p_open = reinterpret_cast<fn_open>(dlsym(lib, "ibv_open_device"));
+  auto p_close = reinterpret_cast<fn_close>(dlsym(lib, "ibv_close_device"));
+  auto p_query = reinterpret_cast<fn_query>(dlsym(lib, "ibv_query_port"));
+  if (!p_get_list || !p_free_list || !p_get_name || !p_open || !p_close || !p_query) {
+    if (lib != RTLD_DEFAULT) dlclose(lib);
+    return active;
+  }
+  int num_devices = 0;
+  ibv_device** dev_list = p_get_list(&num_devices);
+  if (!dev_list || num_devices <= 0) {
+    if (dev_list) p_free_list(dev_list);
+    if (lib != RTLD_DEFAULT) dlclose(lib);
+    return active;
+  }
+  for (int i = 0; i < num_devices; ++i) {
+    const char* name = p_get_name(dev_list[i]);
+    if (!name || std::strncmp(name, "rdma_", 5) != 0) continue;
+    ibv_context* ctx = p_open(dev_list[i]);
+    if (!ctx) continue;
+    ibv_port_attr pattr{};
+    if (p_query(ctx, 1, &pattr) == 0 && pattr.state == IBV_PORT_ACTIVE) {
+      active.emplace_back(name);
+    }
+    p_close(ctx);
+  }
+  p_free_list(dev_list);
+  if (lib != RTLD_DEFAULT) dlclose(lib);
+  std::sort(active.begin(), active.end());
+  return active;
+}
+
 static std::vector<std::string> resolve_devices(
     int rank,
     const char* explicit_csv) {
@@ -697,6 +742,8 @@ static std::vector<std::string> resolve_devices(
       if (!d.empty()) return d;
     }
   }
+  auto discovered = discover_active_ibv_devices();
+  if (!discovered.empty()) return discovered;
   return {"rdma_en9", "rdma_en3", "rdma_en4"};
 }
 

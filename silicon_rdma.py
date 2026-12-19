@@ -488,7 +488,8 @@ def bulk_bench(grp: SiliconRDMAGroup, sizes_mib: list[float], iters: int = 8) ->
 
     rank = grp.rank()
     lib = grp._lib
-    wire = 27.71
+    n_rails = grp.num_rails()
+    wire = {1: 9.29, 2: 18.60, 3: 27.71}.get(n_rails, round(9.24 * n_rails, 2))
     rows = []
 
     def timed(fn, n_iter: int) -> float:
@@ -562,7 +563,12 @@ def bulk_bench(grp: SiliconRDMAGroup, sizes_mib: list[float], iters: int = 8) ->
         ):
             sec = timed(fn, n_it)
             gbs = n_bytes / sec / 1e9
-            res[name] = {"ms": round(sec * 1e3, 3), "gbs": round(gbs, 2), "pct_of_27p71_wire": round(100 * gbs / wire, 1)}
+            res[name] = {
+                "ms": round(sec * 1e3, 3),
+                "gbs": round(gbs, 2),
+                "pct_of_wire": round(100 * gbs / wire, 1),
+                "pct_of_27p71_wire": round(100 * gbs / 27.71, 1),
+            }
         # correctness spot-check of the persistent MLX output buffer
         grp.all_sum_bf16_ptr(in_ptr, out_ptr, n, 0.5)
         ref = (mx.array(o_np).view(mx.bfloat16) * 0.5)
@@ -576,7 +582,7 @@ def bulk_bench(grp: SiliconRDMAGroup, sizes_mib: list[float], iters: int = 8) ->
                 flush=True,
             )
         del k1, k2, packed, out_mx
-    payload = {"rank": rank, "wire_ceiling_gbs": wire, "rows": rows}
+    payload = {"rank": rank, "num_rails": n_rails, "wire_ceiling_gbs": wire, "rows": rows}
     print("BULK_BENCH_JSON:" + json.dumps(payload), flush=True)
     return payload
 
