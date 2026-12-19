@@ -144,6 +144,13 @@ class Metal4V4Runtime:
         ]
         lib.metal4_v4_run_rmsnorm_rope.restype = ct.c_double
 
+        lib.metal4_v4_generate_greedy.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p, ct.c_uint32, ct.c_uint32,
+            ct.c_void_p, ct.POINTER(ct.c_double), ct.POINTER(ct.c_double),
+        ]
+        lib.metal4_v4_generate_greedy.restype = ct.c_int
+
         lib.metal4_v4_model_create.argtypes = [
             ct.c_void_p,
             ct.c_uint32, ct.c_uint32, ct.c_uint32,
@@ -397,6 +404,26 @@ class Metal4V4Model:
             self._handle, _ptr(toks), int(toks.size), _ptr(logits), iters, warmup,
         )
         return logits, float(sec)
+
+    def generate_greedy(
+        self,
+        token_ids: np.ndarray | list[int],
+        max_new_tokens: int = 128,
+    ) -> tuple[list[int], float, float]:
+        """Zero-MLX Single-CommandBuffer autoregressive greedy generation!
+        Returns (generated_token_ids, prefill_sec, decode_sec).
+        """
+        toks = np.ascontiguousarray(token_ids, dtype=np.int32).reshape(-1)
+        out_ids = np.empty((max_new_tokens,), dtype=np.int32)
+        p_sec = ct.c_double(0.0)
+        d_sec = ct.c_double(0.0)
+        rc = self.rt._lib.metal4_v4_generate_greedy(
+            self._handle, _ptr(toks), int(toks.size), int(max_new_tokens),
+            _ptr(out_ids), ct.byref(p_sec), ct.byref(d_sec),
+        )
+        if rc != 0:
+            raise RuntimeError(f"metal4_v4_generate_greedy failed with rc={rc}")
+        return out_ids.tolist(), float(p_sec.value), float(d_sec.value)
 
     def close(self) -> None:
         if getattr(self, "_handle", None):

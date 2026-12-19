@@ -995,9 +995,20 @@ def build_data() -> dict[str, Any]:
         {"category": "M5 Pro Pod", "model": "Fused Async DDP (2× M5 Pro)", "config": "2× TB5 LoRA 7B & NativeLM QAT", "tps": 15226.0, "energy_mj": None, "watts": 58.6, "quality": "98.3% NativeLM · 96.9% LoRA (932 tok/s)", "source": "m5_pro_mini_pod_report.json"},
         {"category": "M5 Pro Pod", "model": "70B+30B-8b+7B Co-Res (2× M5 Pro)", "config": "96 GiB UMA Peak (76.94 GiB Active)", "tps": None, "energy_mj": None, "watts": None, "quality": "80.1% UMA · 712.8 ms live 3-model fwd", "source": "m5_pro_mini_pod_report.json"},
         {"category": "M5 Pro Pod", "model": "Pure Metal 4 MPP 1B (M5 Pro)", "config": "Zero-MLX 1-CB 16L L=512 (20-Core)", "tps": 8428.4, "energy_mj": 3.4, "watts": 28.6, "quality": "1.002× MLX E2E · 1.25× iso QMM (73.1% NAX)", "source": "m5_pro_mini_pod_report.json"},
+        {"category": "Inference", "model": "Pure Metal 4 1-CB Decode 1B (v4.2)", "config": "Zero-MLX 128-Tok 1-CommandBuffer (M5 Max)", "tps": 400.19, "energy_mj": 64.8, "watts": 25.9, "quality": "+39.2% vs v4.0 · 0.965× stock MLX (zero MLX)", "source": "metal4_v42_decode_report.json"},
+        {"category": "Inference", "model": "Pure Metal 4 1-CB Decode 7B (v4.2)", "config": "Zero-MLX 128-Tok 1-CommandBuffer (M5 Max)", "tps": 92.92, "energy_mj": 352.6, "watts": 32.8, "quality": "128/128 BIT-EXACT · +35.6% · 0.983× MLX", "source": "metal4_v42_decode_report.json"},
+        {"category": "Inference", "model": "Qwen3-30B-A3B Fused CB-Polar (v4.2)", "config": "Single-Pass Left-Padded Metal PolarSDPA C=32", "tps": 212.78, "energy_mj": 225.7, "watts": 48.0, "quality": "2.43× vs v4.0 CB-Polar · cos=1.000000 · 696 MiB KV", "source": "fused_polar_cb_report.json"},
+        {"category": "M5 Pro Pod", "model": "Llama-3.3-70B EAGLE-3 (2× M5 Pro, v4.2)", "config": "2× TB5 HF EAGLE-3 K=4 Prose / K=6 Ent", "tps": 49.17, "energy_mj": 1341.0, "watts": 65.9, "quality": "Prose 20.39 (+47%, exact) · 42.44 Ent mean · 40.3% NAX", "source": "disagg_3node_and_m5pro_eagle3_report.json"},
+        {"category": "Inference", "model": "3-Node 224 GiB Disagg 70B (v4.2)", "config": "Studio M5 Max 4K Prefill || 2× M5 Pro TP=2", "tps": 381.25, "energy_mj": None, "watts": 145.5, "quality": "16/16 Exact BF16 & PolarKV · 62.6× lower p99 ITL (0.51% delta)", "source": "disagg_3node_and_m5pro_eagle3_report.json"},
+        {"category": "ANE+GPU", "model": "Apple M5 NAX INT8 Roofline (v4.2)", "config": "MSL 4.0 matmul2d INT8→INT32 (128×64×128)", "tps": None, "energy_mj": None, "watts": None, "quality": "104.97 TOPS M5 Max (1.82× FP16) · 56.92 TOPS M5 Pro (2.00×)", "source": "m5_nax_precision_report.json"},
+        {"category": "Inference", "model": "3-Node TB5 PolarQuant KV Handoff (v4.2)", "config": "L=16,384 80L 70B KV (5,120 → 1,360 MiB)", "tps": None, "energy_mj": None, "watts": None, "quality": "593.9 → 176.3 ms E2E (3.85× wire · 3.37× E2E · 9.25 GB/s)", "source": "disagg_3node_and_m5pro_eagle3_report.json"},
     ]
 
-    # ── 9. Curated Wave 1–3 & M5 Pro Mini Pod Breakthrough Cards ─────────────
+    # ── 9. Curated Wave 1–3, M5 Pro Pod & v4.2 Breakthrough Cards ────────────
+    v42_nax = load_json("m5_nax_precision_report.json")
+    v42_m4 = load_json("metal4_v42_decode_report.json")
+    v42_polar = load_json("fused_polar_cb_report.json")
+    v42_disagg = load_json("disagg_3node_and_m5pro_eagle3_report.json")
     w3_cb = load_json("continuous_batch_report.json")
     w3_ckpt = load_json("silicon_native_v2_ckpt_report.json")
     w3_m4 = load_json("metal4_v4_report.json")
@@ -1006,6 +1017,56 @@ def build_data() -> dict[str, Any]:
     w2_v2 = load_json("frontier_v2_report.json")
     w2_dvfs = load_json("prod_dvfs_report.json")
     next_gen_tracks = []
+    if v42_disagg:
+        d3_p1 = v42_disagg.get("heterogeneous_3node_disaggregated", {}).get("phase1_kv_handoff_parity", {})
+        d3_p3 = v42_disagg.get("heterogeneous_3node_disaggregated", {}).get("phase3_concurrent_serving", {}).get("summary", {})
+        e3_s = v42_disagg.get("m5_pro_2node_eagle3", {}).get("summary", {})
+        next_gen_tracks.append(
+            {
+                "file": "disagg_3node_and_m5pro_eagle3_report.json",
+                "title": "v4.2 · 3-Node (224 GiB) Disaggregated TB5 Serving",
+                "accent": "teal",
+                "headline": f"{d3_p3.get('p99_itl_reduction_x', 62.6):.1f}× p99 ITL · 16/16 Exact",
+                "subtitle": "Mac Studio M5 Max (128 GiB) 4K Prefill → Live 80 Gbps TB5 RDMA KV → 2× M5 Pro (96 GiB) TP=2 Decode",
+                "highlights": [
+                    {"key": "Zero-Prefill BF16 KV", "value": f"{d3_p1.get('raw_exact_token_match', '16/16')} EXACT tokens · {d3_p1.get('raw_rdma_ms', 38.6):.1f} ms (320 MiB)"},
+                    {"key": "3.765× PolarQuant KV", "value": f"{d3_p1.get('polar_token_match', '16/16')} tokens (cos={d3_p1.get('polar_first_logit_cosine', 0.9979):.4f}) · {d3_p1.get('polar_rdma_ms', 10.3):.1f} ms"},
+                    {"key": "16K KV Migration", "value": "593.9 → 176.3 ms E2E (3.85× wire · 3.37× E2E)"},
+                    {"key": "Concurrent 4K ITL", "value": f"p99 {d3_p3.get('colocated_p99_itl_ms', 4636):,.0f} → {d3_p3.get('disaggregated_p99_itl_ms', 74.0):.1f} ms · {d3_p3.get('decode_tps_interference_pct', 0.51):.2f}% delta"},
+                ],
+            }
+        )
+        next_gen_tracks.append(
+            {
+                "file": "metal4_v42_decode_report.json",
+                "title": "v4.2 · Zero-MLX 1-CB Decode + 2× M5 Pro EAGLE-3",
+                "accent": "blue",
+                "headline": "400.2 tok/s · 0 MLX",
+                "subtitle": "Vectorized 128-bit uint4 Single-MTLCommandBuffer Autoregressive Decode & Live M5 Pro EAGLE-3",
+                "highlights": [
+                    {"key": "Pure Metal 4 1B Decode", "value": "400.2 tok/s (+39.2% · 0.965× MLX · 64.8 mJ/tok)"},
+                    {"key": "Pure Metal 4 7B Decode", "value": "92.9 tok/s (+35.6% · 128/128 BIT-EXACT · 0.983× MLX)"},
+                    {"key": "2× M5 Pro EAGLE-3 Prose", "value": f"13.87 → {e3_s.get('prose_best_eagle3_tps', 20.39):.2f} tok/s (+47%, exact · 40.3% NAX)"},
+                    {"key": "2× M5 Pro EAGLE-3 Ent", "value": f"{e3_s.get('enterprise_peak_best_tps', 49.17):.2f} HIPAA · {e3_s.get('enterprise_mean_best_tps', 42.44):.2f} mean ({e3_s.get('enterprise_mean_tok_per_sweep', 4.47):.2f} tok/sw)"},
+                ],
+            }
+        )
+    if v42_nax and v42_polar:
+        next_gen_tracks.append(
+            {
+                "file": "m5_nax_precision_report.json",
+                "title": "v4.2 · M5 INT8 NAX (105 TOPS) + 2.43× Fused CB-Polar",
+                "accent": "indigo",
+                "headline": "105 TOPS · 2.43× MoE",
+                "subtitle": "MSL 4.0 matmul2d Precision Roofline (M5 Max & Pro) + Left-Padded Fused Metal PolarQuant SDPA",
+                "highlights": [
+                    {"key": "M5 Max INT8→INT32 NAX", "value": "104.97 TOPS (1.82× FP16 · 210 TOPS dual Studio)"},
+                    {"key": "M5 Pro INT8→INT32 NAX", "value": "56.92 TOPS (2.00× FP16 · 114 TOPS dual Minis)"},
+                    {"key": "MSL 4.0 Feature Mask", "value": "INT4B=Yes · FP8/FP4/INT2B=0 (macOS 27.2 stubs)"},
+                    {"key": "Fused CB-Polar 30B MoE", "value": "87.7 → 212.8 tok/s (2.43× · cos=1.000000 · 48 W)"},
+                ],
+            }
+        )
     if m5p:
         m5p_ddp = m5p.get("suite6_ddp_cb_metal4", {}).get("fused_async_ddp_2xtb5", {})
         m5p_lora = m5p_ddp.get("lora_7b", {})
@@ -1221,10 +1282,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v4.1.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.1.0",
-            "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5)",
-            "verification_badge": "184/184",
+            "release": "v4.2.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0",
+            "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 3-Node 224 GiB TB5 Triangle",
+            "verification_badge": "188/188",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

@@ -1,0 +1,60 @@
+{
+  "parity": {
+    "cos": 1.0,
+    "max_err": 6e-05
+  },
+  "models": {
+    "Qwen2.5-7B-Instruct-4bit": {
+      "C16": {
+        "concurrency": 16,
+        "aggregate_tok_s": 237.14,
+        "per_user_tok_s": 14.82,
+        "p50_ttft_ms": 266.7,
+        "p95_ttft_ms": 466.6,
+        "active_kv_mib": 203.1,
+        "gpu_watts": 24.8,
+        "mj_per_tok": 104.7,
+        "prev_v40_c32_tok_s": 356.3,
+        "speedup_vs_v40_polar": 0.67
+      },
+      "C32": {
+        "concurrency": 32,
+        "aggregate_tok_s": 322.13,
+        "per_user_tok_s": 10.07,
+        "p50_ttft_ms": 358.8,
+        "p95_ttft_ms": 659.1,
+        "active_kv_mib": 406.3,
+        "gpu_watts": 39.6,
+        "mj_per_tok": 122.9,
+        "prev_v40_c32_tok_s": 356.3,
+        "speedup_vs_v40_polar": 0.9
+      }
+    },
+    "Qwen3-30B-A3B-4bit": {
+      "C16": {
+        "concurrency": 16,
+        "aggregate_tok_s": 153.01,
+        "per_user_tok_s": 9.56,
+        "p50_ttft_ms": 643.2,
+        "p95_ttft_ms": 1005.7,
+        "active_kv_mib": 348.2,
+        "gpu_watts": 40.4,
+        "mj_per_tok": 263.9,
+        "prev_v40_c32_tok_s": 87.7,
+        "speedup_vs_v40_polar": 1.74
+      },
+      "C32": {
+        "concurrency": 32,
+        "aggregate_tok_s": 212.78,
+        "per_user_tok_s": 6.65,
+        "p50_ttft_ms": 450.9,
+        "p95_ttft_ms": 1075.9,
+        "active_kv_mib": 696.5,
+        "gpu_watts": 48.0,
+        "mj_per_tok": 225.7,
+        "prev_v40_c32_tok_s": 87.7,
+        "speedup_vs_v40_polar": 2.43
+      }
+    }
+  }
+}

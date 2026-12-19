@@ -802,14 +802,15 @@ _POLAR_SDPA_DECODE_SRC = """
     float q2 = tg_q[s_off + 2u];
     float q3 = tg_q[s_off + 3u];
 
-    // 2. 8 simdgroups stride in parallel across [0, seq_len) with LUT polar unpack
+    // 2. 8 simdgroups stride in parallel across [left_pads[b], seq_len) with LUT polar unpack
     const size_t kv_head_off = (size_t(b) * size_t(H_KV_U) + size_t(h_kv)) * size_t(CAP);
+    const uint t_start = uint(left_pads[b]);
 
     float m_max = -INFINITY;
     float l_sum = 0.0f;
     float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;
 
-    for (uint t = sg; t < seq_len; t += 8u) {
+    for (uint t = t_start + sg; t < seq_len; t += 8u) {
         size_t vec_idx = kv_head_off + size_t(t);
 
         uint kp      = uint(k_packed[vec_idx * 32u + size_t(lane)]);
@@ -989,24 +990,33 @@ def polarquant_sdpa_decode_metal(
     seq_len: int,
     scale: float,
     signs: mx.array | None = None,
+    left_padding: mx.array | None = None,
 ) -> mx.array:
-    """Single-pass fused GQA decode attention (`L_q = 1`) directly over PolarQuant-compressed KV."""
+    """Single-pass fused GQA decode attention (`L_q = 1`) directly over PolarQuant-compressed KV.
+
+    Supports both `B = 1` unpadded caches and `B > 1` left-padded `BatchPolarQuantKVCache`
+    with zero FP16 KV decompression.
+    """
     bsz, h_q, l_q, d = q.shape
     assert l_q == 1 and d == 128, f"Expected [B, H_q, 1, 128], got {q.shape}"
     h_kv = int(k_packed.shape[1])
     cap = int(k_packed.shape[2])
     if signs is None:
         signs = get_polar_signs(128)
+    if left_padding is None:
+        left_pads = mx.zeros((bsz,), dtype=mx.int32)
+    else:
+        left_pads = mx.contiguous(left_padding.astype(mx.int32))
     ker = _get_kernel(
-        "doublekv_polarquant_sdpa_decode_128",
-        ["q_in", "k_packed", "k_meta", "v_packed", "v_meta", "signs", "scale_arr", "len_arr"],
+        "doublekv_polarquant_sdpa_decode_128_v2",
+        ["q_in", "k_packed", "k_meta", "v_packed", "v_meta", "signs", "scale_arr", "len_arr", "left_pads"],
         ["out"],
         _POLAR_SDPA_DECODE_SRC,
     )
     scale_arr = mx.array([float(scale)], dtype=mx.float32)
     len_arr = mx.array([int(seq_len)], dtype=mx.int32)
     return ker(
-        inputs=[q, k_packed, k_meta, v_packed, v_meta, signs, scale_arr, len_arr],
+        inputs=[q, k_packed, k_meta, v_packed, v_meta, signs, scale_arr, len_arr, left_pads],
         template=[("T", q.dtype), ("H_Q", h_q), ("H_KV", h_kv), ("CAP", cap)],
         grid=(h_q * 256, bsz, 1),
         threadgroup=(256, 1, 1),
@@ -1146,7 +1156,7 @@ def patch_attention_with_polarquant(model: nn.Module) -> int:
 
         def _make_wrapped(a_mod, orig_fn):
             def _wrapped(x: mx.array, mask: mx.array | None = None, cache: Any = None) -> mx.array:
-                if not isinstance(cache, PolarQuantKVCache):
+                if cache is None or not hasattr(cache, "fused_sdpa"):
                     return orig_fn(x, mask=mask, cache=cache)
                 B, L, _ = x.shape
                 queries, keys, values = a_mod.q_proj(x), a_mod.k_proj(x), a_mod.v_proj(x)

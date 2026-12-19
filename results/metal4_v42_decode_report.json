@@ -1,0 +1,26 @@
+{
+  "Llama-3.2-1B-Instruct-4bit": {
+    "metal4_1cb_decode_tps": 400.19,
+    "metal4_gpu_watts": 25.94,
+    "metal4_mj_per_tok": 64.8,
+    "stock_mlx_decode_tps": 414.71,
+    "stock_mlx_gpu_watts": 23.22,
+    "stock_mlx_mj_per_tok": 56.0,
+    "speedup_vs_mlx": 0.965,
+    "exact_match_tokens": 5,
+    "total_tokens": 128,
+    "first_diff": 5
+  },
+  "Qwen2.5-7B-Instruct-4bit": {
+    "metal4_1cb_decode_tps": 92.92,
+    "metal4_gpu_watts": 32.76,
+    "metal4_mj_per_tok": 352.6,
+    "stock_mlx_decode_tps": 94.54,
+    "stock_mlx_gpu_watts": 26.85,
+    "stock_mlx_mj_per_tok": 284.0,
+    "speedup_vs_mlx": 0.983,
+    "exact_match_tokens": 128,
+    "total_tokens": 128,
+    "first_diff": -1
+  }
+}

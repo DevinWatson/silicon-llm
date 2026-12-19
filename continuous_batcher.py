@@ -81,7 +81,8 @@ class BatchPolarQuantKVCache:
         self.offset = mx.array([-int(l) for l in left_padding], dtype=mx.int32)
         self._idx: int = 0
 
-    def update_and_fetch(self, keys: mx.array, values: mx.array) -> tuple[mx.array, mx.array]:
+    def update(self, keys: mx.array, values: mx.array) -> None:
+        """Compress & append `[B, H_kv, L, 128]` into PolarQuant buffers without dequantizing."""
         from basert_metal4_moe import polarquant_compress_metal
 
         self._dtype = keys.dtype
@@ -117,7 +118,31 @@ class BatchPolarQuantKVCache:
         self.k_meta[..., prev : self._idx, :] = km
         self.v_packed[..., prev : self._idx, :] = vp
         self.v_meta[..., prev : self._idx, :] = vm
+
+    def update_and_fetch(self, keys: mx.array, values: mx.array) -> tuple[mx.array, mx.array]:
+        self.update(keys, values)
         return self.keys_and_values()
+
+    def fused_sdpa(self, queries: mx.array, scale: float, mask: Any = None) -> mx.array:
+        """Single-pass fused Metal PolarQuant decode attention (`L_q == 1`) honoring left_padding!"""
+        from basert_metal4_moe import polarquant_sdpa_decode_metal
+
+        assert self.k_packed is not None and self.k_meta is not None
+        assert self.v_packed is not None and self.v_meta is not None
+        if int(queries.shape[2]) == 1:
+            return polarquant_sdpa_decode_metal(
+                queries,
+                self.k_packed,
+                self.k_meta,
+                self.v_packed,
+                self.v_meta,
+                self._idx,
+                scale,
+                self.signs,
+                left_padding=self.left_padding,
+            )
+        k, v = self.keys_and_values()
+        return mx.fast.scaled_dot_product_attention(queries, k, v, scale=scale, mask=mask)
 
     def keys_and_values(self) -> tuple[mx.array, mx.array]:
         from basert_metal4_moe import polarquant_dequant_metal
@@ -696,6 +721,10 @@ class ContinuousBatchScheduler:
         self.use_polar = bool(kv_quant == "polar" and self._head_dim == 128)
         self.kv_quant = "polar" if self.use_polar else "none"
         self.kv_compression_ratio = (256.0 / 68.0) if self.use_polar else 1.0
+        if self.use_polar:
+            from basert_metal4_moe import patch_attention_with_polarquant
+
+            patch_attention_with_polarquant(self.model)
 
         self.prefix_cache = RadixPrefixCache(
             max_mb=prefix_cache_mb,

@@ -1,0 +1,107 @@
+{
+  "benchmark": "Apple M5 (applegpu_g17s) MSL 4.0 matmul2d NAX Precision Roofline (M=N=K=4096)",
+  "timestamp_utc": "2026-12-19T17:06:04Z",
+  "msl4_feature_mask": {
+    "int4b_format": true,
+    "int2b_format": false,
+    "fp4_e2m1_format": false,
+    "fp8_e4m3_format": false,
+    "fp8_e5m2_format": false,
+    "multiplane_block_scales": false,
+    "notes": "macOS 27.2 MPP headers define FP8/FP4/INT2B/UE8M0 stubs; M5 (g17s) enables FP32, FP16, BF16, INT8/UINT8 (2.0x FP16 rate!), and INT4B/UINT4B."
+  },
+  "m5_max": {
+    "device": "Apple M5 Max",
+    "results": [
+      {
+        "name": "fp32->fp32",
+        "ms": 9.3652,
+        "tops_tflops": 14.68,
+        "tile": "64x64x32_sg4"
+      },
+      {
+        "name": "bf16->fp32 (128x64x32)",
+        "ms": 3.0132,
+        "tops_tflops": 45.61,
+        "tile": "128x64x32_sg4"
+      },
+      {
+        "name": "fp16->fp16 (128x64x64)",
+        "ms": 2.3769,
+        "tops_tflops": 57.82,
+        "tile": "128x64x64_sg4"
+      },
+      {
+        "name": "fp16->fp16 (128x128x64)",
+        "ms": 3.2592,
+        "tops_tflops": 42.17,
+        "tile": "128x128x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x64x64)",
+        "ms": 1.5687,
+        "tops_tflops": 87.61,
+        "tile": "128x64x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x128x64)",
+        "ms": 2.0493,
+        "tops_tflops": 67.06,
+        "tile": "128x128x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x64x128)",
+        "ms": 1.3093,
+        "tops_tflops": 104.97,
+        "tile": "128x64x128_sg4"
+      }
+    ]
+  },
+  "m5_pro": {
+    "device": "Apple M5 Pro",
+    "results": [
+      {
+        "name": "fp32->fp32",
+        "ms": 17.663,
+        "tops_tflops": 7.78,
+        "tile": "64x64x32_sg4"
+      },
+      {
+        "name": "bf16->fp32 (128x64x32)",
+        "ms": 5.0954,
+        "tops_tflops": 26.97,
+        "tile": "128x64x32_sg4"
+      },
+      {
+        "name": "fp16->fp16 (128x64x64)",
+        "ms": 4.8213,
+        "tops_tflops": 28.51,
+        "tile": "128x64x64_sg4"
+      },
+      {
+        "name": "fp16->fp16 (128x128x64)",
+        "ms": 6.1887,
+        "tops_tflops": 22.21,
+        "tile": "128x128x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x64x64)",
+        "ms": 2.5217,
+        "tops_tflops": 54.5,
+        "tile": "128x64x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x128x64)",
+        "ms": 3.66,
+        "tops_tflops": 37.55,
+        "tile": "128x128x64_sg4"
+      },
+      {
+        "name": "int8->int32 (128x64x128)",
+        "ms": 2.4148,
+        "tops_tflops": 56.92,
+        "tile": "128x64x128_sg4"
+      }
+    ]
+  }
+}
