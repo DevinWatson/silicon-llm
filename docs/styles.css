@@ -29,6 +29,7 @@
   --accent-green-soft: rgba(36, 138, 61, 0.11);
   --accent-indigo-soft: rgba(94, 92, 230, 0.11);
   --accent-teal-soft: rgba(50, 173, 230, 0.12);
+  --accent-orange-soft: rgba(217, 119, 6, 0.12);
 
   --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
   --shadow-card-hover: 0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
@@ -69,6 +70,7 @@
     --accent-green-soft: rgba(48, 209, 88, 0.16);
     --accent-indigo-soft: rgba(94, 92, 230, 0.18);
     --accent-teal-soft: rgba(50, 173, 230, 0.16);
+    --accent-orange-soft: rgba(255, 159, 10, 0.18);
 
     --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.4);
     --shadow-card-hover: 0 14px 36px rgba(0, 0, 0, 0.65);
@@ -102,6 +104,7 @@
   --accent-green-soft: rgba(48, 209, 88, 0.16);
   --accent-indigo-soft: rgba(94, 92, 230, 0.18);
   --accent-teal-soft: rgba(50, 173, 230, 0.16);
+  --accent-orange-soft: rgba(255, 159, 10, 0.18);
 
   --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.4);
   --shadow-card-hover: 0 14px 36px rgba(0, 0, 0, 0.65);
@@ -751,7 +754,9 @@ a {
 .cat-Inference { background: var(--accent-blue-soft); color: var(--accent-blue); }
 .cat-SiliconNativeLM { background: var(--accent-teal-soft); color: var(--accent-teal); }
 .cat-Training { background: var(--accent-green-soft); color: var(--accent-green); }
-.cat-ANE { background: var(--accent-indigo-soft); color: var(--accent-indigo); }
+.cat-ANE, .cat-ANEGPU { background: var(--accent-indigo-soft); color: var(--accent-indigo); }
+.cat-M5ProPod { background: var(--accent-orange-soft, rgba(217, 119, 6, 0.14)); color: var(--accent-orange); }
+.cat-MacBookNeo { background: var(--accent-green-soft); color: var(--accent-green); }
 
 /* Floating Tooltip */
 .chart-tooltip {
