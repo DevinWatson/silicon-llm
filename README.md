@@ -1,13 +1,13 @@
 # `SiliconLLM` — Local Open-Weight LLM Runtime & Hybrid Enterprise Reference Stack for Apple Silicon
 
-> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Release `v4.2.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0)** · **`188/188` Automated Tests Passing**
+> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Release `v4.2.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0)** · **`192/192` Automated Tests Passing**
 >
 > **Architecture Split (2026 Release):**
 > - **Zero-Python Inference, Pure Metal 4 & RDMA Runtimes (`native/libsilicon_engine.dylib`, `native/libmetal4_v4.dylib`, `native/libsilicon_rdma.dylib`, `native/libfast_gptq.dylib`, `native/libane_eagle.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, framework-free pure C++20/ObjC++ **Metal 4 `MPP matmul2d` runtime (`libmetal4_v4.dylib`, zero MLX)** executing full multi-layer prefill AND **`128`-token autoregressive greedy generation (`400.2 tok/s` 1B, `92.9 tok/s` 7B `128/128` bit-exact)** inside ONE `MTLCommandBuffer`, lock-free adaptive **3-Rail Thunderbolt 5 (`240 Gbps`) RDMA** transport (`Silicon3RailGroupImpl`), C++20 `TP=2` sharding + Vocab-Parallel Argmax, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
 > - **Python Tooling & Evaluation Layer (top-level `.py` files):** Offline `.safetensors` quantization/conversion, reproducible single-node, 2-node, & **heterogeneous 3-node (`224 GiB`) disaggregated TB5** benchmark harnesses, OpenAI-compatible HTTP (`server.py`), and JSON-RPC 2.0 `stdio` MCP (`mcp_server.py`) servers.
 > - **Native Swift 6 Integration (`integrations/swift/SiliconLLMKit`):** `FoundationModels` + `PrivateCloudCompute` + `AppIntents` hybrid router, PII/PHI redaction kit, and executive TCO/sizing tools.
 >
-> **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE), Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA, **`3x 80 Gbps = 240 Gbps`** TB5 RDMA), Dual-Node **`2x` Mac mini M5 Pro (`96 GiB` UMA, `2x 20-core` GPU, `2x 80 Gbps = 160 Gbps` TB5 RDMA)**, & **Heterogeneous 3-Node M5 TB5 Triangle (`224 GiB` Combined UMA, `4x 80 Gbps` TB5 RDMA: Studio M5 Max Prefill → `2x` Mini M5 Pro `TP=2` Decode)** with dynamic `ibv_query_port` active-rail auto-discovery. Portable build supports `M1–M5` Macs on macOS 15+.
+> **Reference Hardware:** Apple M5 Max (`128 GiB` UMA, `40-core` GPU, `16-core` ANE), Dual-Node `2x` Mac Studio M5 Max (`256 GiB` UMA, **`3x 80 Gbps = 240 Gbps`** TB5 RDMA), Dual-Node **`2x` Mac mini M5 Pro (`96 GiB` UMA, `2x 20-core` GPU, `2x 80 Gbps = 160 Gbps` TB5 RDMA)**, **Heterogeneous 3-Node M5 TB5 Triangle (`224 GiB` Combined UMA, `4x 80 Gbps` TB5 RDMA: Studio M5 Max Prefill → `2x` Mini M5 Pro `TP=2` Decode)**, & **Entry-Tier Fanless MacBook Neo (`$599`, `Mac17,5`, Apple A18 Pro: `6-core` CPU, `5-core` Metal 4 GPU `applegpu_g17p`, `16-core` ANE, `8 GiB` UMA)**. Portable build supports `A18/A19` & `M1–M5` Macs on macOS 15+.
 
 ![SiliconLLM Apple Enterprise Sovereign AI Briefing Cockpit](docs/assets/sovereign_ai_cockpit.jpg)
 
@@ -44,7 +44,11 @@
     - **Single-Pass Left-Padded Fused Batched `PolarQuant` Metal SDPA (`basert_metal4_moe.py`, `continuous_batcher.py`, `results/fused_polar_cb_report.json`):** Verified ragged `B=8` left-padded parity (`cos = 1.000000`, `max_err = 0.00006`) and lifted live `C=32` `CB-Polar` serving on `Qwen3-30B-A3B-4bit` **`2.43x`** (`87.7` $\to$ **`212.8 tok/s`**, `225.7 mJ/tok`, `48.0 W`, `696.5 MiB` KV).
     - **Live `EAGLE-3` on `2x` Mac mini M5 Pro (`TP=2`, `2x TB5`) & Heterogeneous 3-Node (`224 GiB`) Disaggregated Prefill $\to$ Decode (`results/disagg_3node_and_m5pro_eagle3_report.json`):**
       - `nebius/EAGLE3-Llama-3.3-70B-Instruct` on `2x` M5 Pro lifted open prose **`+47.0%`** (`13.87` $\to$ **`20.39 tok/s`**, exact parity; `Tree M=24` hits `24.12 TF = 40.3%` NAX) and Enterprise tasks to **`49.17 tok/s` HIPAA / `42.44` mean (`4.47 tok/sw`, `1,456 mJ/tok`)**.
-      - Across the live **3-Node `224 GiB` TB5 Triangle (`Mac Studio M5 Max` Prefill $\to$ `80 Gbps` TB5 RDMA $\to$ `2x` `Mac mini M5 Pro` `TP=2` Decode Pod)**: transferred `Llama-3.3-70B` `L=1024` KV caches achieved **`16/16` (`100%`) EXACT greedy tokens** with ZERO prefill on the Minis for **BOTH Raw BF16 (`320 MiB`, `38.6 ms`) AND `3.765x` `PolarQuant` (`85 MiB`, `10.3 ms` wire, `cos=0.99787`, zero decompression!)**; at `L=16,384` (`5,120` $\to$ `1,360 MiB`), `PolarQuant` cut KV migration **`3.85x` on wire (`593.9` $\to$ `154.1 ms`) / `3.37x` E2E (`176.3 ms`)**; and under live concurrent `Studio 4K` prefill waves (`371.9 tok/s`, `115.5 W`), the `2x` M5 Pro decode pod stayed locked at **`13.59 tok/s` (`0.51%` interference)** with **`62.6x` lower `p99 ITL` (`4,636` $\to$ `74.03 ms`)** and **`167.5x` lower `max ITL` (`12,402` $\to$ `74.04 ms`)** (`188/188` tests passing).
+      - Across the live **3-Node `224 GiB` TB5 Triangle (`Mac Studio M5 Max` Prefill $\to$ `80 Gbps` TB5 RDMA $\to$ `2x` `Mac mini M5 Pro` `TP=2` Decode Pod)**: transferred `Llama-3.3-70B` `L=1024` KV caches achieved **`16/16` (`100%`) EXACT greedy tokens** with ZERO prefill on the Minis for **BOTH Raw BF16 (`320 MiB`, `38.6 ms`) AND `3.765x` `PolarQuant` (`85 MiB`, `10.3 ms` wire, `cos=0.99787`, zero decompression!)**; at `L=16,384` (`5,120` $\to$ `1,360 MiB`), `PolarQuant` cut KV migration **`3.85x` on wire (`593.9` $\to$ `154.1 ms`) / `3.37x` E2E (`176.3 ms`)**; and under live concurrent `Studio 4K` prefill waves (`371.9 tok/s`, `115.5 W`), the `2x` M5 Pro decode pod stayed locked at **`13.59 tok/s` (`0.51%` interference)** with **`62.6x` lower `p99 ITL` (`4,636` $\to$ `74.03 ms`)** and **`167.5x` lower `max ITL` (`12,402` $\to$ `74.04 ms`)**.
+  - **Fanless `$599` MacBook Neo (`Mac17,5` — Apple A18 Pro, `8 GiB` UMA) Edge Endpoint Benchmarks ([MACBOOK_NEO_RESULTS.md](MACBOOK_NEO_RESULTS.md), [benchmark_macbook_neo.py](benchmark_macbook_neo.py), [results/macbook_neo_report.json](results/macbook_neo_report.json)):**
+    - **Asymmetric `16-Core ANE` + `5-Core Metal 4 GPU` (`applegpu_g17p`) Co-Execution:** Measured **`48.86 GB/s`** DRAM copy / **`45.82 GB/s`** `4-bit QMV` streaming read at **`3.28 W` (`71.5 pJ/byte`)**; because A18 Pro pairs a `5-core` Metal 4 GPU (`1.51 TFLOPS` FP16 @ `7.5 W`) with Apple's full **`16-Core ANE` (`4.89 TFLOPS` FP16 — `3.24x` the GPU!)**, concurrent ANE+GPU execution hits **`4.64 TFLOPS` (`3.08x` GPU-only)**, with live `Mirror-SD` Layer-8/16 + Orion ANE overlap achieving **`100%` bit-exact greedy parity** and on-device CoreML compilation (`ane_compile_mlmodel`) requiring zero Xcode install.
+    - **`397.3 tok/s` (`0.5B` @ `10.77 mJ/tok`), `322.5 tok/s` (`0.6B`), `156.2 tok/s` (`1B`), & `49.3 tok/s` (`Qwen3-4B-3bit` @ `82.7 mJ/tok`):** 3-bit Hadamard-GPTQ (`286.7 tok/s`, `76.29` PPL) beats stock 4-bit perplexity (`78.63` PPL) on `Qwen2.5-0.5B`; Pure Metal 4 Zero-MLX single-`MTLCommandBuffer` 128-token decode hits **`63.9 tok/s` (`3.21 W`, `0.909x` stock MLX)** on `Llama-3.2-1B-4bit`; and **`Qwen3-4B-4bit` passes `4/4` (`100%`) programmatically verified Enterprise tasks** (`174.9–211.5 mJ/tok` at `3.1–4.0 W`).
+    - **Breaking the `8 GB` Laptop Memory Wall (`4.13x` Continuous Batching + Live `32K` `PolarQuant` KV):** `C=4` shared-RAG `ContinuousBatchScheduler + RadixPrefixCache + PolarQuant` on `Qwen3-4B-3bit` boosts throughput **`4.13x` (`8.15` $\to$ `33.71 tok/s`)** and cuts median TTFT **`6.90x` (`3,694` $\to$ `535.7 ms`)**; `3.765x` `DoubleKV PolarQuant` shrinks `32,768`-token (`32K`) KV from **`4,608 MiB` (`OOM` > `5.33 GiB` working set) $\to$ `1,224 MiB` (`2.99 GiB` active UMA co-resident with `Qwen3-4B-3bit`)**, executing a full 36-layer `32K` fused Metal SDPA sweep in **`11.29 ms` (`88.6 tok/s` attention ceiling)**.
 - **Full Apple Platform & Enterprise Stack:**
   - **Instant `<0.2s` `.safetensors` Checkpoint Reload** (`191 ms` cold load on `7.6B` 3-bit) & portable `M1–M5` C++20/Metal build (`silicon-llm convert | chat | serve | mcp | sizing`).
   - **OpenAI-Compatible HTTP Server (`server.py`) & JSON-RPC 2.0 `stdio` MCP Server (`mcp_server.py`)** streaming live `X-Apple-Silicon-Tok-Per-Sec`, `GPU Watts`, and `mJ/token` headers to Xcode Agentic Coding, Claude Desktop, and enterprise apps.
@@ -115,6 +119,9 @@ python benchmark_scale_moe.py
 
 # Reproduce 2-node 3x Thunderbolt 5 (240 Gbps) RDMA roofline & 7B-235B TP=2 benchmarks (-> CLUSTER_SIZING.md)
 python benchmark_3xtb5_hillclimb.py
+
+# Reproduce fanless $599 MacBook Neo (Apple A18 Pro, 8 GB UMA) 0.5B-4B, Enterprise & 32K PolarQuant benchmarks
+python benchmark_macbook_neo.py
 ```
 
 ### 2. Convert Any Open-Weight Donor Once $\to$ Reload in `<0.2s` Forever
@@ -190,6 +197,7 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 ## Documentation & Deep-Dive Reports
 
 - **[RESULTS.md](RESULTS.md)** — Full `0.5B–1.5B` dense single-stream, `B = 1..32` batched, 4K long-context, and ablation tables (`results/report.json`).
+- **[MACBOOK_NEO_RESULTS.md](MACBOOK_NEO_RESULTS.md)** — Fanless `$599` MacBook Neo (`Mac17,5`, Apple A18 Pro, `8 GB` UMA): `3.08x` asymmetric `16-Core ANE + 5-Core Metal 4 GPU` co-execution, `0.5B–4B` (`397.3 tok/s` @ `10.8 mJ/tok`), Pure Metal 4 Zero-MLX 1-CB decode, `4/4` (`100%`) `Qwen3-4B` Enterprise verification, and live `32K` `PolarQuant` KV inside `2.99 GiB` UMA (`results/macbook_neo_report.json`).
 - **[SCALE_MOE_RESULTS.md](SCALE_MOE_RESULTS.md)** — `7.6B` dense (`Qwen2.5-7B`), `6.9B` 64-expert MoE (`OLMoE-1B-7B`), and `30.5B` 128-expert frontier MoE (`Qwen3-30B-A3B`) benchmarks (`results/scale_moe_report.json`).
 - **[CLUSTER_SIZING.md](CLUSTER_SIZING.md)** — Single-Node (`128 GiB`) vs. Dual-Node `1x/2x/3x` (`240 Gbps`) Thunderbolt 5 Lock-Free RDMA (`Silicon3RailRDMA`) + C++20 `TP=2` sovereign cluster benchmarks across real open-weight `Llama-3.3-70B-Instruct` & `Qwen3-235B-A22B-3bit` (`95.81 GiB`) and up to `133.4 GiB` `70B` `BF16` & `180B` Dense (`results/real_frontier_report.json`, `results/cluster_3xtb5_report.json`).
 - **[OVERNIGHT_MINMAX_RESULTS.md](OVERNIGHT_MINMAX_RESULTS.md)** — Autonomous overnight Pareto min/max ledger: real open-weight `70B` & `235B-A22B` `TP=2`, live 12-point `3x TB5` RDMA coordinate ascent, and mixed-domain `3-bit` / `1:1 O(1)` `GatedDeltaNet` climbs to **`4/4` (`93.8–100%`)** enterprise verification (`results/overnight_pareto.json`).
@@ -201,11 +209,11 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 
 ---
 
-## Running the Verification Suite (`184/184` Automated Tests)
+## Running the Verification Suite (`192/192` Automated Tests)
 
 ```sh
-# Core + Enterprise + Live 2-Node TB5 RDMA + Wave 1–3 & v4.1.0 M5 Pro Pod Suites (176 Python + 8 Swift = 184 tests)
-python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_uma_256gb_frontier.py test_basert_polar.py test_prod_dvfs_server.py test_v33_polish.py test_continuous_batch.py test_m5_pro_mini_pod.py -v
+# Core + Enterprise + Live 2-Node TB5 RDMA + Wave 1–3, M5 Pro Pod, v4.2 & MacBook Neo Suites (184 Python + 8 Swift = 192 tests)
+python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_uma_256gb_frontier.py test_basert_polar.py test_prod_dvfs_server.py test_v33_polish.py test_continuous_batch.py test_m5_pro_mini_pod.py test_v42_breakthroughs.py test_macbook_neo.py -v
 for s in test_ane_tree_spec.py test_metal4_fused_nax.py test_mirror_eagle3.py test_silicon_native_v2.py test_native_v2_checkpoint.py test_metal4_v4.py; do python "$s"; done
 SILICON_RUN_2NODE_RDMA_TESTS=1 python -m unittest test_3xtb5_tp.py test_rdma_async_ddp.py -v
 (cd integrations/swift/SiliconLLMKit && swift test --quiet)

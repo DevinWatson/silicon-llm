@@ -319,4 +319,34 @@ double ane_eagle_total_ane_ms(void* handle, long long* out_count) {
     return h->total_ane_ms;
 }
 
+// Compile a raw .mlmodel / .mlpackage to `<out_dir>/<stem>.mlmodelc` via CoreML.framework
+// (works on CommandLineTools-only Macs without Xcode.app's coremlcompiler CLI installed).
+int ane_compile_mlmodel(const char* mlmodel_path, const char* out_dir) {
+    @autoreleasepool {
+        if (!mlmodel_path || !out_dir) return -1;
+        NSURL* src_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:mlmodel_path]];
+        NSError* err = nil;
+        NSURL* compiled_tmp = [MLModel compileModelAtURL:src_url error:&err];
+        if (!compiled_tmp || err) {
+            NSLog(@"[libane_eagle] compileModelAtURL error: %@", err);
+            return -2;
+        }
+        NSString* stem = [[src_url lastPathComponent] stringByDeletingPathExtension];
+        NSString* dst_dir = [NSString stringWithUTF8String:out_dir];
+        NSFileManager* fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:dst_dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString* dst_path = [dst_dir stringByAppendingPathComponent:[stem stringByAppendingPathExtension:@"mlmodelc"]];
+        [fm removeItemAtPath:dst_path error:nil];
+        if (![fm moveItemAtPath:[compiled_tmp path] toPath:dst_path error:&err]) {
+            err = nil;
+            if (![fm copyItemAtPath:[compiled_tmp path] toPath:dst_path error:&err]) {
+                NSLog(@"[libane_eagle] copyItemAtPath error: %@", err);
+                return -3;
+            }
+            [fm removeItemAtURL:compiled_tmp error:nil];
+        }
+        return 0;
+    }
+}
+
 }  // extern "C"

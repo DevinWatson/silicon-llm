@@ -707,8 +707,8 @@ def export_orion_fused_ane_model(head: OrionFusedANEHead, out_dir: Path, seq_len
     stem = f"orion_ane_h{H}_d{head.bottleneck}_r{head.n_res}_s{seq_len}"
     mlmodel_path = out_dir / f"{stem}.mlmodel"
     mlmodel_path.write_bytes(model_msg)
-    subprocess.run([COREMLCOMPILER, "compile", str(mlmodel_path), str(out_dir)], check=True, capture_output=True)
-    return out_dir / f"{stem}.mlmodelc", w_mb
+    from eagle_ane_drafter import compile_mlmodel_to_mlmodelc
+    return compile_mlmodel_to_mlmodelc(mlmodel_path, out_dir), w_mb
 
 
 # ---------------------------------------------------------------------------

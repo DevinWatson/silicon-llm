@@ -42,6 +42,7 @@
       "Qwen3-30B": "--accent-green",
       SiliconNativeLM: "--accent-teal",
       "2× M5 Pro Pod": "--accent-orange",
+      "MacBook Neo": "--accent-green",
       orange: "--accent-orange",
     };
     return cssVar(map[key] || "--accent-blue");

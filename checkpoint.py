@@ -73,7 +73,11 @@ def convert_and_save_checkpoint(
     donor_str = str(donor_repo_or_path)
     src_path = Path(donor_str).expanduser()
     if not src_path.exists():
-        src_path = hf_repo_to_path(donor_str)
+        try:
+            src_path = hf_repo_to_path(donor_str)
+        except Exception:
+            from huggingface_hub import snapshot_download
+            src_path = Path(snapshot_download(donor_str))
 
     model, tokenizer = load(str(src_path))
 

@@ -161,12 +161,25 @@ def recommend_apple_silicon_sizing(
     os_headroom_gib = 6.0
     required_uma_gib = weight_gib + total_kv_gib + os_headroom_gib
 
-    # Calibrated throughput & energy curves from measured M5 Max (`614 GB/s` DRAM) benchmarks
+    # Calibrated throughput & energy curves from measured M5 Max (`614 GB/s` DRAM) & MacBook Neo A18 Pro (`48.9 GB/s`) benchmarks
     base_single_node_agg_tps = min(6000.0, (420.0 / max(0.35, weight_gib)) * (concurrent_users ** 0.62))
     base_single_node_prefill_tps = min(24000.0, 5600.0 / max(0.25, model_params_b / 7.0))
     per_user_1node = base_single_node_agg_tps / max(1, concurrent_users)
 
-    if required_uma_gib <= 26.0 and concurrent_users <= 2 and per_user_1node >= min_tok_per_sec_per_user:
+    neo_agg_tps = min(450.0, (80.0 / max(0.20, weight_gib)) * (concurrent_users ** 0.55))
+    neo_per_user = neo_agg_tps / max(1, concurrent_users)
+    is_macbook_neo = False
+
+    if (weight_gib + total_kv_gib) <= 3.5 and concurrent_users <= 2 and neo_per_user >= min_tok_per_sec_per_user:
+        tier = "Single MacBook Neo (Apple A18 Pro, 8 GB Unified Memory, Fanless ~8 W)"
+        nodes = 1
+        capex_usd = 599
+        avg_wall_watts = 8.0
+        interconnect = "On-Die Unified Memory (Zero Interconnect)"
+        base_single_node_agg_tps = neo_agg_tps
+        base_single_node_prefill_tps = min(2400.0, 620.0 / max(0.25, model_params_b / 1.24))
+        is_macbook_neo = True
+    elif required_uma_gib <= 26.0 and concurrent_users <= 2 and per_user_1node >= min_tok_per_sec_per_user:
         tier = "Single MacBook Pro 14/16-inch (M5 Pro / M5 Max, 36-48 GB Unified Memory)"
         nodes = 1
         capex_usd = 3499
@@ -235,7 +248,7 @@ def recommend_apple_silicon_sizing(
         "interconnect": interconnect,
         "tb5_cables_per_pair": active_cables_out,
         "tb5_fabric_gbps": fabric_gbps_out,
-        "tb5_effective_bw_gb_s": effective_bw_out,
+        "tb5_effective_bw_gb_s": 48.9 if is_macbook_neo else effective_bw_out,
         "tb5_cables_source": cables_source,
         "detected_tb5_rdma_links": detected_links,
         "tp_decode_scaling_factor": tp_decode_scaling,

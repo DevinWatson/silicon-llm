@@ -1,0 +1,695 @@
+{
+  "suite4_8gb_uma_frontier": {
+    "continuous_batching_radix_polar": {
+      "model": "Qwen3-4B-3bit",
+      "concurrency": 4,
+      "shared_prefix_tokens": 521,
+      "serialized_b1_tps": 8.15,
+      "serialized_median_ttft_ms": 3694.1,
+      "serialized_mj_per_tok": 674.7,
+      "cb_radix_polar_tps": 33.71,
+      "cb_radix_polar_speedup": 4.13,
+      "cb_median_ttft_ms": 535.7,
+      "ttft_reduction_factor": 6.9,
+      "prefix_cache_hit_pct": 96.64,
+      "cb_gpu_watts": 4.64,
+      "cb_mj_per_tok": 137.5,
+      "prefix_cache_snapshot": {
+        "enabled": true,
+        "kv_quant": "polar",
+        "compression_ratio": 3.765,
+        "max_mb": 256.0,
+        "current_mb": 29.733,
+        "current_bytes": 31177728,
+        "num_nodes": 11,
+        "evictions": 0,
+        "total_lookups": 5,
+        "total_hits": 4,
+        "total_prompt_tokens": 2706,
+        "total_cached_tokens": 2094,
+        "hit_rate_pct": 77.38
+      }
+    },
+    "polarquant_32k_8gb_uma_proof": {
+      "model": "Qwen3-4B-3bit",
+      "context_tokens": 32768,
+      "n_layers": 36,
+      "n_kv_heads": 8,
+      "head_dim": 128,
+      "weights_mib": 1678.6,
+      "fp16_32k_kv_mib": 4608.0,
+      "fp16_total_weights_plus_kv_gib": 6.14,
+      "fp16_exceeds_5_33gib_working_set": true,
+      "polarquant_32k_kv_mib": 1224.0,
+      "kv_compression_ratio": 3.765,
+      "kv_saved_gib": 3.3,
+      "live_co_resident_active_uma_gib": 2.99,
+      "live_co_resident_peak_uma_gib": 2.99,
+      "full_36layer_32k_fused_sdpa_ms": 11.29,
+      "sdpa_32k_attention_ceiling_tps": 88.55,
+      "gpu_watts": 4.3,
+      "swapouts_delta": 2888,
+      "total_suite_swapouts_delta": 204700
+    }
+  },
+  "meta": {
+    "benchmark": "SiliconLLM v4.2+ Empirical Benchmark Suite on Apple MacBook Neo (Mac17,5 \u2014 A18 Pro, 8 GB UMA)",
+    "timestamp_utc": "2026-12-20T16:38:21Z",
+    "elapsed_seconds": 37.1,
+    "mlx_version": "0.33.0"
+  },
+  "suite1_silicon_ceilings": {
+    "model_name": "MacBook Neo",
+    "model_identifier": "Mac17,5",
+    "chip": "Apple A18 Pro",
+    "gpu_architecture": "applegpu_g17p",
+    "cpu_cores_total": 6,
+    "cpu_perf_cores": 2,
+    "cpu_eff_cores": 4,
+    "gpu_cores": 5,
+    "ane_cores": 16,
+    "macos_version": "27.0",
+    "memory_gib": 8.0,
+    "metal_recommended_working_set_gib": 5.33,
+    "max_buffer_length_gib": 4.0,
+    "gpu_dvfs_table_mhz": [
+      338,
+      492,
+      618,
+      796,
+      928,
+      952,
+      1056,
+      1053,
+      1170,
+      1152,
+      1278,
+      1204,
+      1338,
+      1326,
+      1470
+    ],
+    "gpu_sustained_freq_mhz": 1357.0,
+    "dram_copy_gbs": 48.86,
+    "dram_qmv4_read_gbs": 45.82,
+    "dram_qmv4_gpu_watts": 3.28,
+    "dram_qmv4_pj_per_byte": 71.51,
+    "slc_sweep_gbs": {
+      "1MB": 7.2,
+      "2MB": 11.2,
+      "4MB": 16.7,
+      "6MB": 22.0,
+      "8MB": 24.4,
+      "12MB": 27.7,
+      "16MB": 19.7,
+      "24MB": 32.0
+    },
+    "gpu_fp16_gemm_tflops": 1.51,
+    "gpu_fp16_gemm_watts": 7.5,
+    "gpu_tflops_per_watt": 0.201,
+    "ane_gpu_overlap": {
+      "gpu_solo_tflops": 1.51,
+      "ane_solo_tflops": 4.89,
+      "ane_to_gpu_tflops_ratio": 3.24,
+      "gpu_concurrent_tflops": 1.38,
+      "ane_concurrent_tflops": 3.26,
+      "combined_heterogeneous_tflops": 4.64,
+      "heterogeneous_vs_gpu_only_multiplier": 3.08,
+      "gpu_retention_pct": 91.8,
+      "ane_retention_pct": 66.6,
+      "ane_solo_gpu_watts": 0.038,
+      "concurrent_gpu_watts": 6.57
+    }
+  },
+  "suite2_models": {
+    "qwen25_0_5b": {
+      "stock_python_mlx_4bit": {
+        "decode_tps": 144.7,
+        "gpu_watts": 3.89,
+        "mj_per_tok": 26.86
+      },
+      "arms": [
+        {
+          "arm": "Qwen2.5-0.5B BF16 Baseline",
+          "weights_mib": 942.3,
+          "heldout_ppl": 64.31,
+          "l1_decode_tps": 49.62,
+          "l1_gpu_watts": 3.09,
+          "l1_mj_per_tok": 62.36,
+          "treespec_decode_tps": 49.62,
+          "treespec_tokens_per_sweep": 1.0,
+          "treespec_gpu_watts": 3.09,
+          "treespec_mj_per_tok": 62.36,
+          "batched_serving": {
+            "B=1": {
+              "aggregate_tok_per_sec": 77.0,
+              "per_user_tok_per_sec": 77.0,
+              "gpu_watts": 5.4,
+              "mj_per_tok": 70.12
+            },
+            "B=4": {
+              "aggregate_tok_per_sec": 245.7,
+              "per_user_tok_per_sec": 61.4,
+              "gpu_watts": 4.81,
+              "mj_per_tok": 19.57
+            },
+            "B=8": {
+              "aggregate_tok_per_sec": 397.5,
+              "per_user_tok_per_sec": 49.7,
+              "gpu_watts": 4.82,
+              "mj_per_tok": 12.13
+            },
+            "B=16": {
+              "aggregate_tok_per_sec": 500.2,
+              "per_user_tok_per_sec": 31.3,
+              "gpu_watts": 4.72,
+              "mj_per_tok": 9.43
+            }
+          }
+        },
+        {
+          "arm": "Qwen2.5-0.5B Stock 4-Bit + C++20 TreeSpec",
+          "weights_mib": 265.1,
+          "heldout_ppl": 78.63,
+          "l1_decode_tps": 148.41,
+          "l1_gpu_watts": 3.05,
+          "l1_mj_per_tok": 20.58,
+          "treespec_decode_tps": 236.68,
+          "treespec_tokens_per_sweep": 2.31,
+          "treespec_gpu_watts": 3.71,
+          "treespec_mj_per_tok": 15.67,
+          "batched_serving": {
+            "B=1": {
+              "aggregate_tok_per_sec": 187.9,
+              "per_user_tok_per_sec": 187.9,
+              "gpu_watts": 4.2,
+              "mj_per_tok": 22.36
+            },
+            "B=4": {
+              "aggregate_tok_per_sec": 349.8,
+              "per_user_tok_per_sec": 87.5,
+              "gpu_watts": 4.42,
+              "mj_per_tok": 12.63
+            },
+            "B=8": {
+              "aggregate_tok_per_sec": 364.5,
+              "per_user_tok_per_sec": 45.6,
+              "gpu_watts": 4.45,
+              "mj_per_tok": 12.2
+            },
+            "B=16": {
+              "aggregate_tok_per_sec": 737.9,
+              "per_user_tok_per_sec": 46.1,
+              "gpu_watts": 4.59,
+              "mj_per_tok": 6.22
+            }
+          }
+        },
+        {
+          "arm": "Qwen2.5-0.5B SiliconLLM-Fast (3-Bit Hadamard-GPTQ + TreeSpec)",
+          "weights_mib": 223.1,
+          "heldout_ppl": 76.29,
+          "l1_decode_tps": 171.66,
+          "l1_gpu_watts": 3.73,
+          "l1_mj_per_tok": 21.74,
+          "treespec_decode_tps": 286.74,
+          "treespec_tokens_per_sweep": 3.34,
+          "treespec_gpu_watts": 4.28,
+          "treespec_mj_per_tok": 14.94,
+          "batched_serving": {
+            "B=1": {
+              "aggregate_tok_per_sec": 174.6,
+              "per_user_tok_per_sec": 174.6,
+              "gpu_watts": 4.37,
+              "mj_per_tok": 25.02
+            },
+            "B=4": {
+              "aggregate_tok_per_sec": 407.4,
+              "per_user_tok_per_sec": 101.9,
+              "gpu_watts": 4.76,
+              "mj_per_tok": 11.68
+            },
+            "B=8": {
+              "aggregate_tok_per_sec": 397.1,
+              "per_user_tok_per_sec": 49.6,
+              "gpu_watts": 4.72,
+              "mj_per_tok": 11.89
+            },
+            "B=16": {
+              "aggregate_tok_per_sec": 587.9,
+              "per_user_tok_per_sec": 36.7,
+              "gpu_watts": 4.76,
+              "mj_per_tok": 8.1
+            }
+          }
+        },
+        {
+          "arm": "Qwen2.5-0.5B SiliconLLM-UltraFast (2-Bit Hadamard-GPTQ + TreeSpec)",
+          "weights_mib": 180.5,
+          "heldout_ppl": 142.73,
+          "l1_decode_tps": 184.97,
+          "l1_gpu_watts": 3.4,
+          "l1_mj_per_tok": 18.39,
+          "treespec_decode_tps": 397.25,
+          "treespec_tokens_per_sweep": 4.38,
+          "treespec_gpu_watts": 4.28,
+          "treespec_mj_per_tok": 10.77,
+          "batched_serving": {
+            "B=1": {
+              "aggregate_tok_per_sec": 351.7,
+              "per_user_tok_per_sec": 351.7,
+              "gpu_watts": 4.65,
+              "mj_per_tok": 13.22
+            },
+            "B=4": {
+              "aggregate_tok_per_sec": 516.4,
+              "per_user_tok_per_sec": 129.1,
+              "gpu_watts": 4.87,
+              "mj_per_tok": 9.44
+            },
+            "B=8": {
+              "aggregate_tok_per_sec": 498.6,
+              "per_user_tok_per_sec": 62.3,
+              "gpu_watts": 4.84,
+              "mj_per_tok": 9.71
+            },
+            "B=16": {
+              "aggregate_tok_per_sec": 665.2,
+              "per_user_tok_per_sec": 41.6,
+              "gpu_watts": 4.79,
+              "mj_per_tok": 7.2
+            }
+          }
+        },
+        {
+          "arm": "Qwen2.5-0.5B SiliconLLM-O1 (3-Bit GPTQ + 18/24 O(1) DeltaNet + TreeSpec)",
+          "weights_mib": 223.6,
+          "heldout_ppl": 77.49,
+          "l1_decode_tps": 159.95,
+          "l1_gpu_watts": 3.39,
+          "l1_mj_per_tok": 21.21,
+          "treespec_decode_tps": 254.41,
+          "treespec_tokens_per_sweep": 3.02,
+          "treespec_gpu_watts": 3.92,
+          "treespec_mj_per_tok": 15.41,
+          "batched_serving": {
+            "B=1": {
+              "aggregate_tok_per_sec": 124.1,
+              "per_user_tok_per_sec": 124.1,
+              "gpu_watts": 3.81,
+              "mj_per_tok": 30.68
+            },
+            "B=4": {
+              "aggregate_tok_per_sec": 390.1,
+              "per_user_tok_per_sec": 97.5,
+              "gpu_watts": 4.25,
+              "mj_per_tok": 10.89
+            },
+            "B=8": {
+              "aggregate_tok_per_sec": 470.9,
+              "per_user_tok_per_sec": 58.9,
+              "gpu_watts": 4.43,
+              "mj_per_tok": 9.41
+            },
+            "B=16": {
+              "aggregate_tok_per_sec": 505.7,
+              "per_user_tok_per_sec": 31.6,
+              "gpu_watts": 4.43,
+              "mj_per_tok": 8.76
+            }
+          }
+        }
+      ]
+    },
+    "qwen3_0_6b": [
+      {
+        "arm": "Qwen3-0.6B 4-Bit (C++20 + TreeSpec)",
+        "weights_mib": 319.8,
+        "heldout_ppl": 107.75,
+        "l1_decode_tps": 128.53,
+        "l1_gpu_watts": 3.35,
+        "l1_mj_per_tok": 26.09,
+        "treespec_decode_tps": 232.68,
+        "treespec_tokens_per_sweep": 3.02,
+        "treespec_gpu_watts": 3.93,
+        "treespec_mj_per_tok": 16.91,
+        "batched_serving": {
+          "B=1": {
+            "aggregate_tok_per_sec": 143.6,
+            "per_user_tok_per_sec": 143.6,
+            "gpu_watts": 4.05,
+            "mj_per_tok": 28.21
+          },
+          "B=4": {
+            "aggregate_tok_per_sec": 337.7,
+            "per_user_tok_per_sec": 84.4,
+            "gpu_watts": 4.82,
+            "mj_per_tok": 14.28
+          },
+          "B=8": {
+            "aggregate_tok_per_sec": 259.0,
+            "per_user_tok_per_sec": 32.4,
+            "gpu_watts": 4.57,
+            "mj_per_tok": 17.65
+          },
+          "B=16": {
+            "aggregate_tok_per_sec": 671.6,
+            "per_user_tok_per_sec": 42.0,
+            "gpu_watts": 4.88,
+            "mj_per_tok": 7.27
+          }
+        }
+      },
+      {
+        "arm": "Qwen3-0.6B 3-Bit (C++20 + TreeSpec)",
+        "weights_mib": 248.8,
+        "heldout_ppl": 241.04,
+        "l1_decode_tps": 142.09,
+        "l1_gpu_watts": 3.42,
+        "l1_mj_per_tok": 24.06,
+        "treespec_decode_tps": 322.5,
+        "treespec_tokens_per_sweep": 4.23,
+        "treespec_gpu_watts": 4.18,
+        "treespec_mj_per_tok": 12.95,
+        "batched_serving": {
+          "B=1": {
+            "aggregate_tok_per_sec": 223.1,
+            "per_user_tok_per_sec": 223.1,
+            "gpu_watts": 4.61,
+            "mj_per_tok": 20.65
+          },
+          "B=4": {
+            "aggregate_tok_per_sec": 426.8,
+            "per_user_tok_per_sec": 106.7,
+            "gpu_watts": 4.76,
+            "mj_per_tok": 11.15
+          },
+          "B=8": {
+            "aggregate_tok_per_sec": 270.0,
+            "per_user_tok_per_sec": 33.7,
+            "gpu_watts": 4.71,
+            "mj_per_tok": 17.45
+          },
+          "B=16": {
+            "aggregate_tok_per_sec": 448.7,
+            "per_user_tok_per_sec": 28.0,
+            "gpu_watts": 4.81,
+            "mj_per_tok": 10.72
+          }
+        }
+      }
+    ],
+    "llama32_1b_4bit": {
+      "stock_python_mlx": {
+        "decode_tps": 70.28,
+        "gpu_watts": 4.12,
+        "mj_per_tok": 58.55
+      },
+      "cpp20_engine": {
+        "arm": "Llama-3.2-1B-Instruct-4bit (C++20 + TreeSpec)",
+        "weights_mib": 663.0,
+        "heldout_ppl": 66.88,
+        "l1_decode_tps": 65.83,
+        "l1_gpu_watts": 2.68,
+        "l1_mj_per_tok": 40.64,
+        "treespec_decode_tps": 156.23,
+        "treespec_tokens_per_sweep": 3.26,
+        "treespec_gpu_watts": 3.88,
+        "treespec_mj_per_tok": 24.82,
+        "batched_serving": {
+          "B=1": {
+            "aggregate_tok_per_sec": 190.0,
+            "per_user_tok_per_sec": 190.0,
+            "gpu_watts": 4.47,
+            "mj_per_tok": 23.51
+          },
+          "B=4": {
+            "aggregate_tok_per_sec": 198.2,
+            "per_user_tok_per_sec": 49.6,
+            "gpu_watts": 4.6,
+            "mj_per_tok": 23.23
+          },
+          "B=8": {
+            "aggregate_tok_per_sec": 186.5,
+            "per_user_tok_per_sec": 23.3,
+            "gpu_watts": 4.56,
+            "mj_per_tok": 24.47
+          },
+          "B=16": {
+            "aggregate_tok_per_sec": 347.4,
+            "per_user_tok_per_sec": 21.7,
+            "gpu_watts": 4.57,
+            "mj_per_tok": 13.15
+          }
+        }
+      },
+      "pure_metal4_zero_mlx_1cb": {
+        "prefill": {
+          "L=128": {
+            "ms": 213.71,
+            "prefill_tok_per_sec": 598.9,
+            "gpu_watts": 5.17
+          },
+          "L=512": {
+            "ms": 850.15,
+            "prefill_tok_per_sec": 602.2,
+            "gpu_watts": 4.94
+          },
+          "L=1024": {
+            "ms": 1780.68,
+            "prefill_tok_per_sec": 575.1,
+            "gpu_watts": 4.78
+          }
+        },
+        "decode_128tok_1cb_tps": 63.9,
+        "decode_gpu_watts": 3.21,
+        "decode_mj_per_tok": 50.17,
+        "speedup_vs_stock_mlx": 0.909,
+        "exact_greedy_prefix_tokens": 128,
+        "total_tokens": 128
+      },
+      "mirror_sd_16core_ane_overlap": {
+        "orion_ane_head_mb": 3.5,
+        "split_layer": "8/16",
+        "exact_greedy_parity": true,
+        "ane_mean_ms": 0.755,
+        "ane_wait_ms": 0.3715,
+        "ane_hidden_pct": 50.77
+      }
+    },
+    "qwen3_4b": [
+      {
+        "arm": "Qwen3-4B 4-Bit (C++20 + TreeSpec)",
+        "weights_mib": 2158.1,
+        "heldout_ppl": 55.56,
+        "l1_decode_tps": 15.55,
+        "l1_gpu_watts": 2.88,
+        "l1_mj_per_tok": 185.4,
+        "treespec_decode_tps": 17.41,
+        "treespec_tokens_per_sweep": 1.32,
+        "treespec_gpu_watts": 3.13,
+        "treespec_mj_per_tok": 180.02,
+        "batched_serving": {
+          "B=1": {
+            "aggregate_tok_per_sec": 11.2,
+            "per_user_tok_per_sec": 11.2,
+            "gpu_watts": 3.67,
+            "mj_per_tok": 327.64
+          },
+          "B=2": {
+            "aggregate_tok_per_sec": 25.2,
+            "per_user_tok_per_sec": 12.6,
+            "gpu_watts": 3.82,
+            "mj_per_tok": 151.41
+          },
+          "B=4": {
+            "aggregate_tok_per_sec": 40.1,
+            "per_user_tok_per_sec": 10.0,
+            "gpu_watts": 4.53,
+            "mj_per_tok": 112.75
+          },
+          "B=8": {
+            "aggregate_tok_per_sec": 35.7,
+            "per_user_tok_per_sec": 4.5,
+            "gpu_watts": 5.54,
+            "mj_per_tok": 155.1
+          }
+        },
+        "stock_python_mlx_tps": 21.06,
+        "stock_python_mlx_watts": 3.27,
+        "stock_python_mlx_mj_per_tok": 155.43,
+        "swapouts_delta": 51796
+      },
+      {
+        "arm": "Qwen3-4B 3-Bit (C++20 + TreeSpec)",
+        "weights_mib": 1678.6,
+        "heldout_ppl": 75.74,
+        "l1_decode_tps": 24.29,
+        "l1_gpu_watts": 3.47,
+        "l1_mj_per_tok": 142.78,
+        "treespec_decode_tps": 49.32,
+        "treespec_tokens_per_sweep": 3.28,
+        "treespec_gpu_watts": 4.08,
+        "treespec_mj_per_tok": 82.73,
+        "batched_serving": {
+          "B=1": {
+            "aggregate_tok_per_sec": 11.6,
+            "per_user_tok_per_sec": 11.6,
+            "gpu_watts": 4.03,
+            "mj_per_tok": 346.52
+          },
+          "B=2": {
+            "aggregate_tok_per_sec": 25.8,
+            "per_user_tok_per_sec": 12.9,
+            "gpu_watts": 5.19,
+            "mj_per_tok": 200.92
+          },
+          "B=4": {
+            "aggregate_tok_per_sec": 63.0,
+            "per_user_tok_per_sec": 15.8,
+            "gpu_watts": 4.96,
+            "mj_per_tok": 78.6
+          },
+          "B=8": {
+            "aggregate_tok_per_sec": 40.0,
+            "per_user_tok_per_sec": 5.0,
+            "gpu_watts": 5.0,
+            "mj_per_tok": 125.06
+          }
+        },
+        "stock_python_mlx_tps": 24.92,
+        "stock_python_mlx_watts": 3.73,
+        "stock_python_mlx_mj_per_tok": 149.62,
+        "swapouts_delta": 4780
+      }
+    ]
+  },
+  "suite3_enterprise": {
+    "Qwen3-4B-4bit": {
+      "passed": 4,
+      "total": 4,
+      "pass_rate_pct": 100.0,
+      "mean_l1_tps": 15.07,
+      "mean_treespec_tps": 17.72,
+      "mean_speedup": 1.18,
+      "mean_mj_per_tok": 193.6,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 197,
+          "l1_decode_tps": 15.77,
+          "treespec_decode_tps": 19.25,
+          "speedup_vs_l1": 1.22,
+          "tokens_per_sweep": 1.45,
+          "gpu_watts": 3.37,
+          "mj_per_tok": 174.9
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 112,
+          "l1_decode_tps": 15.75,
+          "treespec_decode_tps": 14.5,
+          "speedup_vs_l1": 0.92,
+          "tokens_per_sweep": 1.2,
+          "gpu_watts": 3.07,
+          "mj_per_tok": 211.5
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 71,
+          "l1_decode_tps": 15.36,
+          "treespec_decode_tps": 15.84,
+          "speedup_vs_l1": 1.03,
+          "tokens_per_sweep": 1.24,
+          "gpu_watts": 3.15,
+          "mj_per_tok": 198.7
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "passed": true,
+          "score": 0.75,
+          "prompt_tokens": 1347,
+          "l1_decode_tps": 13.42,
+          "treespec_decode_tps": 21.29,
+          "speedup_vs_l1": 1.59,
+          "tokens_per_sweep": 1.75,
+          "gpu_watts": 4.03,
+          "mj_per_tok": 189.1
+        }
+      ]
+    },
+    "Qwen3-4B-3bit": {
+      "passed": 3,
+      "total": 4,
+      "pass_rate_pct": 75.0,
+      "mean_l1_tps": 22.81,
+      "mean_treespec_tps": 32.5,
+      "mean_speedup": 1.42,
+      "mean_mj_per_tok": 128.7,
+      "tasks": [
+        {
+          "id": "healthcare_hipaa_json",
+          "domain": "Healthcare (HIPAA) Structured JSON",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 197,
+          "l1_decode_tps": 23.37,
+          "treespec_decode_tps": 29.33,
+          "speedup_vs_l1": 1.26,
+          "tokens_per_sweep": 1.9,
+          "gpu_watts": 4.24,
+          "mj_per_tok": 144.7
+        },
+        {
+          "id": "finance_sql_warehouse",
+          "domain": "Financial Analytics Executable SQL",
+          "passed": false,
+          "score": 0.0,
+          "prompt_tokens": 112,
+          "l1_decode_tps": 24.46,
+          "treespec_decode_tps": 30.45,
+          "speedup_vs_l1": 1.25,
+          "tokens_per_sweep": 2.01,
+          "gpu_watts": 4.09,
+          "mj_per_tok": 134.2
+        },
+        {
+          "id": "engineering_python_algo",
+          "domain": "Software Engineering Code Synthesis",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 71,
+          "l1_decode_tps": 22.14,
+          "treespec_decode_tps": 32.01,
+          "speedup_vs_l1": 1.45,
+          "tokens_per_sweep": 2.08,
+          "gpu_watts": 3.7,
+          "mj_per_tok": 115.6
+        },
+        {
+          "id": "regulated_policy_rag",
+          "domain": "Long-Context Governance Policy RAG",
+          "passed": true,
+          "score": 1.0,
+          "prompt_tokens": 1347,
+          "l1_decode_tps": 21.3,
+          "treespec_decode_tps": 38.21,
+          "speedup_vs_l1": 1.79,
+          "tokens_per_sweep": 2.52,
+          "gpu_watts": 4.59,
+          "mj_per_tok": 120.2
+        }
+      ]
+    }
+  }
+}
