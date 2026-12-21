@@ -9,6 +9,7 @@ UMA residency, cluster swap, and RDMA mode on every response.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -1065,11 +1066,18 @@ class SiliconInferenceRuntime:
 
 def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+            super().setup()
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
         def _send_json(self, code: int, payload: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
-            body = (json.dumps(payload) + "\n").encode("utf-8")
+            body = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -1078,6 +1086,115 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(body)
+
+        def _stream_chat_completion(
+            self,
+            messages: list[dict[str, str]],
+            max_tokens: int,
+            kwargs_cc: dict[str, Any],
+        ) -> None:
+            """Zero-overhead OpenAI SSE streaming with pre-formatted prefix/suffix bytes & lock-free queue coalescing."""
+            cmpl_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+            created = int(time.time())
+            model_json = json.dumps(runtime.model_id)
+            chunk_prefix = (
+                f'data: {{"id":"{cmpl_id}","object":"chat.completion.chunk","created":{created},'
+                f'"model":{model_json},"choices":[{{"index":0,"delta":{{"content":'
+            ).encode("utf-8")
+            chunk_suffix = b'},"finish_reason":null}]}\n\n'
+            final_stop = (
+                f'data: {{"id":"{cmpl_id}","object":"chat.completion.chunk","created":{created},'
+                f'"model":{model_json},"choices":[{{"index":0,"delta":{{}},"finish_reason":"stop"}}]}}\n\n'
+                "data: [DONE]\n\n"
+            ).encode("utf-8")
+            final_length = (
+                f'data: {{"id":"{cmpl_id}","object":"chat.completion.chunk","created":{created},'
+                f'"model":{model_json},"choices":[{{"index":0,"delta":{{}},"finish_reason":"length"}}]}}\n\n'
+                "data: [DONE]\n\n"
+            ).encode("utf-8")
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header(
+                "X-Apple-Silicon-Continuous-Batch",
+                "true" if getattr(runtime, "batch_scheduler", None) is not None else "false",
+            )
+            self.end_headers()
+
+            sched = getattr(runtime, "batch_scheduler", None)
+            if sched is not None and int(kwargs_cc.get("n", 1)) <= 1:
+                prompt_ids = runtime._render_messages_to_prompt_ids(messages)
+                max_new = max(1, min(int(max_tokens), 2048))
+                tok_q: deque[int | None] = deque()
+                tok_evt = threading.Event()
+                fut = sched.submit(prompt_ids, max_tokens=max_new, token_queue=tok_q, token_event=tok_evt)
+
+                emitted_ids: list[int] = []
+                prev_text = ""
+                done_stream = False
+                write = self.wfile.write
+                flush = self.wfile.flush
+                decode_fn = runtime.tokenizer.decode
+                dumps_fn = json.dumps
+
+                while not done_stream:
+                    if not tok_q:
+                        tok_evt.wait(timeout=0.05)
+                        tok_evt.clear()
+                    # Coalesce ALL buffered tokens already available in the lock-free deque in one flush!
+                    batch_new: list[int] = []
+                    while tok_q:
+                        item = tok_q.popleft()
+                        if item is None:
+                            done_stream = True
+                            break
+                        batch_new.append(item)
+                    if batch_new:
+                        emitted_ids.extend(batch_new)
+                        full_text = decode_fn(emitted_ids)
+                        # Guard against incomplete trailing UTF-8 replacement char until stream ends
+                        if not done_stream and full_text.endswith("\ufffd"):
+                            piece = ""
+                        elif full_text.startswith(prev_text):
+                            piece = full_text[len(prev_text):]
+                            prev_text = full_text
+                        else:
+                            piece = decode_fn(batch_new)
+                            prev_text = full_text
+                        if piece:
+                            write(chunk_prefix + dumps_fn(piece, ensure_ascii=False).encode("utf-8") + chunk_suffix)
+                            flush()
+
+                # Flush any held trailing text on EOF
+                if emitted_ids:
+                    final_full = decode_fn(emitted_ids)
+                    if len(final_full) > len(prev_text):
+                        rem_piece = final_full[len(prev_text):]
+                        if rem_piece:
+                            write(chunk_prefix + dumps_fn(rem_piece, ensure_ascii=False).encode("utf-8") + chunk_suffix)
+
+                res = fut.result()
+                finish_reason = res.finish_reason
+                with runtime._stats_lock:
+                    runtime.stats["requests_served"] += 1
+                    runtime.stats["cumulative_prompt_tokens"] += len(prompt_ids)
+                    runtime.stats["cumulative_completion_tokens"] += len(emitted_ids)
+                    runtime.stats["cumulative_gpu_joules"] += res.gpu_joules
+                    runtime.stats["last_decode_tps"] = round(res.decode_tok_per_sec, 2)
+                write(final_stop if finish_reason == "stop" else final_length)
+                flush()
+                return
+
+            # Fallback for non-continuous-batching or n > 1
+            resp = runtime.complete_chat(messages, **kwargs_cc)
+            choice0 = resp["choices"][0]
+            content = choice0["message"]["content"]
+            if content:
+                self.wfile.write(chunk_prefix + json.dumps(content, ensure_ascii=False).encode("utf-8") + chunk_suffix)
+            self.wfile.write(final_stop if choice0.get("finish_reason") == "stop" else final_length)
+            self.wfile.flush()
 
         def do_GET(self) -> None:
             dvfs_snap = runtime.dvfs_snapshot() if hasattr(runtime, "dvfs_snapshot") else {"enabled": False, "protected": False, "state": "disabled"}
@@ -1247,6 +1364,9 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                         kwargs_cc["verifier"] = str(req["verifier"])
                     if req.get("verifier_config") is not None:
                         kwargs_cc["verifier_config"] = req["verifier_config"]
+                if bool(req.get("stream", False)):
+                    self._stream_chat_completion(messages, max_tokens, kwargs_cc)
+                    return
                 resp = runtime.complete_chat(messages, **kwargs_cc)
                 tel = resp["apple_silicon_telemetry"]
                 headers = {

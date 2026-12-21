@@ -420,6 +420,22 @@ def _cmd_cluster(args: argparse.Namespace) -> None:
             disc.stop_advertising()
 
 
+def _cmd_crowd_bench(args: argparse.Namespace) -> None:
+    import subprocess
+
+    root_dir = Path(__file__).resolve().parent
+    script_sh = root_dir / "crowd_bench.sh"
+    extra = list(getattr(args, "bench_args", []) or [])
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+    if script_sh.exists():
+        rc = subprocess.call(["bash", str(script_sh), "--python", sys.executable, *extra])
+    else:
+        rc = subprocess.call([sys.executable, str(root_dir / "benchmarks" / "community_bench.py"), *extra])
+    if rc != 0:
+        raise SystemExit(rc)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="silicon-llm", description="Apple-Silicon-Native Rearchitected LLM Runtime")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -485,7 +501,18 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_sz.set_defaults(func=_cmd_sizing)
 
-    args = parser.parse_args(argv)
+    p_cb = sub.add_parser(
+        "crowd-bench",
+        add_help=False,
+        help="Run crowdsourced Apple Silicon & cluster benchmark + omni-telemetry forensics kit (./crowd_bench.sh)",
+    )
+    p_cb.set_defaults(func=_cmd_crowd_bench)
+
+    args, unknown_args = parser.parse_known_args(argv)
+    if args.cmd == "crowd-bench":
+        args.bench_args = unknown_args
+    elif unknown_args:
+        parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
     if args.cmd == "serve":
         try:
             from server import launch_tp2_http_server, run_http_server

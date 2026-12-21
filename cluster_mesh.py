@@ -35,6 +35,8 @@ import subprocess
 import time
 from typing import Any, Sequence
 
+import numpy as np
+
 _NATIVE_DIR = Path(__file__).resolve().parent / "native"
 _RDMA_DYLIB_PATH = _NATIVE_DIR / "libsilicon_rdma.dylib"
 
@@ -196,10 +198,14 @@ class SiliconMeshGroup:
         strict: bool = True,
     ) -> None:
         self._lib = _load_rdma_lib()
+        self._rank = int(rank)
+        self._world_size = int(world_size)
+        self._staging_out: dict[tuple[int, int], np.ndarray] = {}
+        self._zero_i32_cache: dict[int, np.ndarray] = {}
         payload = mesh_config if isinstance(mesh_config, str) else json.dumps(mesh_config)
         raw = self._lib.silicon_rdma_init_mesh(
-            int(rank),
-            int(world_size),
+            self._rank,
+            self._world_size,
             payload.encode("utf-8"),
             1 if strict else 0,
         )
@@ -209,6 +215,33 @@ class SiliconMeshGroup:
             self._handle = ctypes.c_void_p(0)
         else:
             self._handle = ctypes.c_void_p(raw)
+        # Pre-allocate pinned staging buffers for common [1, 1, D] decode hidden shapes
+        # (D=2048, 4096, 8192 in BF16/FP16) and small int32 speculative broadcasts.
+        for d in (2048, 4096, 8192):
+            self._staging_out[(d, DTYPE_BFLOAT16)] = np.empty(d, dtype=np.uint16)
+            self._staging_out[(d, DTYPE_FLOAT16)] = np.empty(d, dtype=np.float16)
+        for k in (5, 7, 9, 11, 16):
+            self._staging_out[(k, DTYPE_INT32)] = np.empty(k, dtype=np.int32)
+            self._zero_i32_cache[k] = np.zeros(k, dtype=np.int32)
+
+    def _get_staging_buf(self, n_elems: int, dtype_code: int, np_dtype: Any) -> np.ndarray:
+        key = (n_elems, dtype_code)
+        buf = self._staging_out.get(key)
+        if buf is None:
+            if len(self._staging_out) >= 64:
+                self._staging_out.clear()
+            buf = np.empty(n_elems, dtype=np_dtype)
+            self._staging_out[key] = buf
+        return buf
+
+    def _get_zero_i32_buf(self, n_elems: int) -> np.ndarray:
+        buf = self._zero_i32_cache.get(n_elems)
+        if buf is None:
+            if len(self._zero_i32_cache) >= 32:
+                self._zero_i32_cache.clear()
+            buf = np.zeros(n_elems, dtype=np.int32)
+            self._zero_i32_cache[n_elems] = buf
+        return buf
 
     @property
     def handle(self) -> ctypes.c_void_p:
@@ -244,6 +277,61 @@ class SiliconMeshGroup:
         )
         if rc != 0:
             raise RuntimeError(f"silicon_rdma_mesh_all_sum_raw failed: rc={rc}")
+
+    def all_sum_mlx(self, x: Any) -> Any:
+        """Zero-input-copy MLX all_sum over TB5 RDMA using pre-allocated staging buffers."""
+        if not getattr(self, "_handle", None) or not self._handle.value or self._world_size <= 1:
+            return x
+        import mlx.core as mx
+
+        dt = x.dtype
+        if dt == mx.bfloat16:
+            dtype_code, np_dtype = DTYPE_BFLOAT16, np.uint16
+        elif dt == mx.float16:
+            dtype_code, np_dtype = DTYPE_FLOAT16, np.float16
+        elif dt == mx.float32:
+            dtype_code, np_dtype = DTYPE_FLOAT32, np.float32
+        elif dt == mx.int32:
+            dtype_code, np_dtype = DTYPE_INT32, np.int32
+        else:
+            # Fallback: cast to float32, reduce, cast back
+            y_f32 = self.all_sum_mlx(x.astype(mx.float32))
+            return y_f32.astype(dt)
+
+        x_c = mx.contiguous(x)
+        mx.eval(x_c)
+        n_elems = int(x_c.size)
+        if n_elems == 0:
+            return x_c
+
+        # Read UMA pointer directly without intermediate NumPy copy
+        u8 = mx.view(x_c, mx.uint8)
+        mv = memoryview(u8)
+        in_ptr = ctypes.addressof(ctypes.c_uint8.from_buffer(mv))
+        out_np = self._get_staging_buf(n_elems, dtype_code, np_dtype)
+        self.all_sum_raw(in_ptr, int(out_np.ctypes.data), n_elems, dtype_code)
+
+        if dtype_code == DTYPE_BFLOAT16:
+            return mx.view(mx.array(out_np), mx.bfloat16).reshape(x.shape)
+        return mx.array(out_np).reshape(x.shape)
+
+    def broadcast_int32(
+        self,
+        values: Sequence[int] | np.ndarray,
+        root: int = 0,
+    ) -> np.ndarray:
+        """Deadlock-free int32 broadcast (e.g. [K+1] speculative token IDs = 44B) via RDMA all_sum."""
+        arr = np.ascontiguousarray(values, dtype=np.int32).reshape(-1)
+        n = int(arr.size)
+        if n == 0 or not getattr(self, "_handle", None) or not self._handle.value or self._world_size <= 1:
+            return arr.copy()
+        send_buf = arr if self._rank == int(root) else self._get_zero_i32_buf(n)
+        out_buf = self._get_staging_buf(n, DTYPE_INT32, np.int32)
+        self.all_sum_raw(int(send_buf.ctypes.data), int(out_buf.ctypes.data), n, DTYPE_INT32)
+        return out_buf.copy()
+
+    def __call__(self, x: Any) -> Any:
+        return self.all_sum_mlx(x)
 
     def register_ring_mr(self, addr: int, n_bytes: int) -> None:
         rc = int(

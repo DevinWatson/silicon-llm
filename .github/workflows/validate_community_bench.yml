@@ -1,0 +1,25 @@
+name: Validate Community Benchmark Submissions
+
+on:
+  pull_request:
+    paths:
+      - "community_results/submissions/**"
+      - "benchmarks/aggregate_community.py"
+      - "benchmarks/community_bench.py"
+  workflow_dispatch:
+
+jobs:
+  validate-submissions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate community benchmark JSON schema & zero-PII compliance
+        run: |
+          python3 benchmarks/aggregate_community.py --validate-only --submissions-dir community_results/submissions

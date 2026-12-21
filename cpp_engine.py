@@ -330,12 +330,16 @@ class NativeSiliconEngine:
         vocab_offset: int | None = None,
         vocab_local: int | None = None,
         vocab_parallel_lm: bool | None = None,
+        release_split_weights: bool = False,
     ):
         self._lib = _get_engine_lib()
         self._model = model
         self._pinned: list[mx.array] = []
         self._tp_group_ref = tp_group_ptr
         self._ptr = ct.c_void_p(0)
+        self._release_split_weights = bool(release_split_weights)
+        self.fused_qkv_layers = 0
+        self.fused_gu_layers = 0
 
         layers = model.model.layers
         n_layers = len(layers)
@@ -390,6 +394,17 @@ class NativeSiliconEngine:
             quant_mode = 2
             trunk_bits = int(m0.bits)
             group_size = int(m0.group_size)
+        elif getattr(m0, "gate_up_proj", None) is not None:
+            gu0 = m0.gate_up_proj
+            inter_size = int(getattr(m0, "inter_dim", gu0.weight.shape[0] // 2))
+            if isinstance(gu0, nn.QuantizedLinear) or (hasattr(gu0, "scales") and gu0.weight.dtype == mx.uint32):
+                quant_mode = 1
+                trunk_bits = int(gu0.bits)
+                group_size = int(gu0.group_size)
+            else:
+                quant_mode = 0
+                trunk_bits = 16
+                group_size = 64
         elif isinstance(m0.gate_proj, nn.QuantizedLinear) or (hasattr(m0.gate_proj, "scales") and m0.gate_proj.weight.dtype == mx.uint32):
             inter_size = int(m0.gate_proj.weight.shape[0])
             quant_mode = 1
@@ -623,10 +638,16 @@ class NativeSiliconEngine:
 
         if getattr(attn, "qkv_proj", None) is not None:
             qkv_w_p, qkv_r, qkv_c, qkv_s_p, qkv_sc, qkv_b_p, qkv_bias_p = self._extract_proj(attn.qkv_proj)
+            self.fused_qkv_layers += 1
         else:
             qkv_w_p, qkv_r, qkv_c, qkv_s_p, qkv_sc, qkv_b_p, qkv_bias_p = self._concat_projs(
                 [attn.q_proj, attn.k_proj, attn.v_proj]
             )
+            self.fused_qkv_layers += 1
+            if self._release_split_weights:
+                for _attr in ("q_proj", "k_proj", "v_proj"):
+                    if hasattr(attn, _attr):
+                        setattr(attn, _attr, None)
 
         o_w_p, o_r, o_c, o_s_p, o_sc, o_b_p, o_bias_p = self._extract_proj(attn.o_proj)
         o_in_dim = int(attn.n_heads) * self.head_dim
@@ -644,10 +665,21 @@ class NativeSiliconEngine:
             gu_w_p, gu_r, gu_c, gu_s_p, gu_sc, gu_b_p, _ = self._extract_proj(mlp.gate_up_proj)
             s_mid_p = self._pin_1d(mlp.s_mid)
             dn_w_p, dn_r, dn_c, dn_s_p, dn_sc, dn_b_p, _ = self._extract_proj(mlp.down_proj)
+            self.fused_gu_layers += 1
+        elif getattr(mlp, "gate_up_proj", None) is not None:
+            gu_w_p, gu_r, gu_c, gu_s_p, gu_sc, gu_b_p, _ = self._extract_proj(mlp.gate_up_proj)
+            s_mid_p = ct.c_void_p(0)
+            dn_w_p, dn_r, dn_c, dn_s_p, dn_sc, dn_b_p, _ = self._extract_proj(mlp.down_proj)
+            self.fused_gu_layers += 1
         else:
             gu_w_p, gu_r, gu_c, gu_s_p, gu_sc, gu_b_p, _ = self._concat_projs([mlp.gate_proj, mlp.up_proj])
             s_mid_p = ct.c_void_p(0)
             dn_w_p, dn_r, dn_c, dn_s_p, dn_sc, dn_b_p, _ = self._extract_proj(mlp.down_proj)
+            self.fused_gu_layers += 1
+            if self._release_split_weights:
+                for _attr in ("gate_proj", "up_proj"):
+                    if hasattr(mlp, _attr):
+                        setattr(mlp, _attr, None)
 
         self._lib.silicon_engine_set_layer(
             self._ptr,

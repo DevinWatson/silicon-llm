@@ -159,6 +159,23 @@ swift run silicon-hybrid-demo
 swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Briefing Cockpit
 ```
 
+### 5. Crowdsourced Apple Silicon & Cluster Benchmarking + Deep Hardware Forensics (`M1–M5`, `8–512 GiB`)
+Have any Apple Silicon Mac (`M1..M5` Base/Pro/Max/Ultra) or multi-Mac cluster (Thunderbolt 4/5 IP, TB5 RDMA, or Ethernet)? Run one command to profile your chip's empirical DRAM/SLC bandwidth, FP16/4-bit TFLOPS roofline, Metal dispatch floor, DVFS wake latency, `libIOReport` W/MHz/CLTM/AFR counters, Mach `rusage_info_v6` physical/neural footprint & CPU IPC, `vm_stat` WKdm compressor deltas, and sanitized memory/trace dumps — then submit a 100% zero-PII GitHub Issue or PR (full guide: [community_results/README.md](community_results/README.md)):
+```sh
+# Fast ~60s auto-tiered run + open/copy a sanitized GitHub Issue
+./crowd_bench.sh --quick --submit-issue
+
+# Full auto-tiered run + memory dumps (vmmap/footprint + 20ms power/clock curves) or full deep forensics (1ms sample + xctrace Metal System Trace)
+./crowd_bench.sh --dump-memory --submit-pr
+./crowd_bench.sh --quick --deep-profile --submit-issue
+
+# Multi-Mac cluster or side-by-side comparison vs. locally installed ollama / llama-bench
+./crowd_bench.sh --cluster mini2.local,mini3.local --compare-installed --submit-pr
+
+# Internal H2H / regression runs also support omni-telemetry dumps via environment flags:
+SILICON_DUMP_MEMORY=1 SILICON_CAPTURE_TIMESERIES=1 python benchmarks/head_to_head_suite.py --models qwen25-7b --engines siliconllm_metal4
+```
+
 ---
 
 ## Master Empirical Results

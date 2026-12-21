@@ -18,7 +18,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -164,6 +166,7 @@ struct MetalKernels {
     mx::fast::CustomKernelFunction moe_down_combine_qmv4;
     mx::fast::CustomKernelFunction transpose_bhld_fwht_multi;
     mx::fast::CustomKernelFunction tree_causal_sdpa;
+    mx::fast::CustomKernelFunction dvfs_pacer;
 
     MetalKernels()
         : fwht_multi(mx::fast::metal_kernel(
@@ -1441,6 +1444,41 @@ struct MetalKernels {
                     }
                     if (g + 1u < GBLK) threadgroup_barrier(mem_flags::mem_threadgroup);
                 }
+              )")),
+          dvfs_pacer(mx::fast::metal_kernel(
+              "cpp_dvfs_pacer",
+              {"h_in"},
+              {"h_out"},
+              R"(
+                uint tid = thread_position_in_grid.x;
+                // Pure register-only FMA burst across all GPU cores (0 DRAM reads)
+                // to keep macOS GPU DVFS pinned near peak P-state on deep B=1 decode.
+                float a0 = 1.0f + float(tid & 31u) * 1e-4f;
+                float a1 = 1.0f - float((tid >> 5) & 31u) * 1e-4f;
+                float a2 = 1.0002f + float(tid & 15u) * 1e-4f;
+                float a3 = 0.9998f - float((tid >> 4) & 15u) * 1e-4f;
+                constexpr float c0 = 0.9999f;
+                constexpr float d0 = 0.0001f;
+                constexpr float c1 = 0.9998f;
+                constexpr float d1 = 0.0002f;
+                #pragma unroll 8
+                for (int it = 0; it < PACER_ITERS; ++it) {
+                    a0 = metal::fma(a0, c0, d0);
+                    a1 = metal::fma(a1, c1, d1);
+                    a2 = metal::fma(a2, c0, d0);
+                    a3 = metal::fma(a3, c1, d1);
+                    a0 = metal::fma(a0, c1, d1);
+                    a1 = metal::fma(a1, c0, d0);
+                    a2 = metal::fma(a2, c1, d1);
+                    a3 = metal::fma(a3, c0, d0);
+                }
+                if (tid < uint(N_ELEMS)) {
+                    T val = h_in[tid];
+                    // Bounded in ~[3.9, 4.1], never equals 1.2345678e38f; prevents DCE
+                    // while guaranteeing 100% bit-exact pass-through.
+                    float s = a0 + a1 + a2 + a3;
+                    h_out[tid] = (s == 1.2345678e38f) ? T(s) : val;
+                }
               )")) {}
 };
 
@@ -1881,6 +1919,48 @@ struct CppSiliconEngine {
             {n_blocks * 32, 1, 1},
             {32, 1, 1},
             {{"T", dtype}, {"BPR", bpr}, {"BLOCK", blk}, {"USE_SIGNS", is_had ? 1 : 0}, {"DO_FWHT", is_had ? 1 : 0}},
+            std::nullopt,
+            false,
+            {}
+        )[0];
+    }
+
+    bool dvfs_pacer_enabled() const {
+        if (const char* v = std::getenv("SILICON_DVFS_PACER")) {
+            return std::atoi(v) != 0;
+        }
+        return (cfg.n_layers >= 60 && cfg.hidden_size >= 6144);
+    }
+
+    static int dvfs_pacer_stride() {
+        if (const char* v = std::getenv("SILICON_DVFS_PACER_STRIDE")) {
+            int s = std::atoi(v);
+            if (s >= 1 && s <= 64) return s;
+        }
+        return 16;
+    }
+
+    static int dvfs_pacer_iters() {
+        if (const char* v = std::getenv("SILICON_DVFS_PACER_ITERS")) {
+            int it = std::atoi(v);
+            if (it >= 8 && it <= 512) return it;
+        }
+        return 64;
+    }
+
+    mx::array run_dvfs_pacer(const mx::array& x) const {
+        int B = x.shape(0), L = x.shape(1), D = x.shape(2);
+        int n_elems = B * L * D;
+        // 40 M5 Max GPU cores * 4 threadgroups/core * 256 threads = 40,960 threads (<12 us pure register FMA)
+        int grid_threads = std::max(40960, ((n_elems + 255) / 256) * 256);
+        int iters = dvfs_pacer_iters();
+        return get_kernels().dvfs_pacer(
+            {x},
+            {{B, L, D}},
+            {dtype},
+            {grid_threads, 1, 1},
+            {256, 1, 1},
+            {{"T", dtype}, {"N_ELEMS", n_elems}, {"PACER_ITERS", iters}},
             std::nullopt,
             false,
             {}
@@ -2405,6 +2485,9 @@ struct CppSiliconEngine {
         );
         const int scale_nano = static_cast<int>(std::llround(double(cfg.attn_scale) * 1e9));
 
+        const bool use_dvfs_pacer = (B == 1 && L == 1 && !is_prefill_chunk && dvfs_pacer_enabled());
+        const int pacer_stride = use_dvfs_pacer ? dvfs_pacer_stride() : 0;
+
         mx::array nx = init_nx.has_value()
             ? *init_nx
             : run_rmsnorm_or_fwht(h, *layers[lay_start].in_norm_w);
@@ -2639,6 +2722,9 @@ struct CppSiliconEngine {
                         (*captured_h)[ci] = h;
                     }
                 }
+            }
+            if (use_dvfs_pacer && ((idx + 1) % pacer_stride == 0) && (idx + 1 < lay_end)) {
+                nx = run_dvfs_pacer(nx);
             }
         }
         if (out_raw_h) *out_raw_h = h;
@@ -3756,34 +3842,47 @@ int silicon_engine_generate_multi_user(
         }
         auto t_dec0 = std::chrono::steady_clock::now();
         int cur_off = prompt_len;
-        mx::array y(cur_toks.begin(), {B, 1}, mx::int32);
+        const int total_dec_steps = max_new_tokens - 1;
+        int pipe_depth = (eng->cfg.n_layers >= 60) ? 2 : 1;
+        if (const char* pv = std::getenv("SILICON_ASYNC_PIPE_DEPTH")) {
+            int pd = std::atoi(pv);
+            if (pd >= 1 && pd <= 4) pipe_depth = pd;
+        }
+        const int prefill_depth = std::min(pipe_depth, total_dec_steps);
+
+        mx::array last_tok(cur_toks.begin(), {B, 1}, mx::int32);
         std::vector<int32_t> bo_v(1 + B, cur_off);
         bo_v[0] = 1;
-        mx::array b_offs(bo_v.begin(), {1 + B}, mx::int32);
-        auto h_nxt = eng->forward_layers(eng->embed(y), caches, 2, b_offs, "", std::nullopt, std::nullopt, false, false);
-        auto nxt = mx::astype(eng->readout_argmax(h_nxt), mx::int32);  // [B, 1]
-        mx::async_eval({nxt});
-        cur_off += 1;
+        std::deque<mx::array> pending;
 
-        for (int step = 1; step < max_new_tokens - 1; ++step) {
-            mx::array prev_y = nxt;
+        auto enqueue_step = [&]() {
             std::fill(bo_v.begin() + 1, bo_v.end(), cur_off);
             mx::array step_offs(bo_v.begin(), {1 + B}, mx::int32);
-            auto h_s = eng->forward_layers(eng->embed(prev_y), caches, 2, step_offs, "", std::nullopt, std::nullopt, false, false);
-            nxt = mx::astype(eng->readout_argmax(h_s), mx::int32);
-            mx::async_eval({nxt});
+            auto h_s = eng->forward_layers(
+                eng->embed(last_tok), caches, 2, step_offs, "", std::nullopt, std::nullopt, false, false
+            );
+            last_tok = mx::astype(eng->readout_argmax(h_s), mx::int32);  // [B, 1]
+            mx::async_eval({last_tok});
+            pending.push_back(last_tok);
             cur_off += 1;
+        };
 
-            prev_y.eval();
-            const int32_t* p_ptr = prev_y.data<int32_t>();
+        int submitted = 0;
+        for (; submitted < prefill_depth; ++submitted) {
+            enqueue_step();
+        }
+        for (int step = 1; step <= total_dec_steps; ++step) {
+            if (submitted < total_dec_steps) {
+                enqueue_step();
+                ++submitted;
+            }
+            mx::array ready = std::move(pending.front());
+            pending.pop_front();
+            ready.eval();
+            const int32_t* p_ptr = ready.data<int32_t>();
             for (int b = 0; b < B; ++b) {
                 out_tokens_flat[b * max_new_tokens + step] = p_ptr[b];
             }
-        }
-        nxt.eval();
-        const int32_t* last_ptr = nxt.data<int32_t>();
-        for (int b = 0; b < B; ++b) {
-            out_tokens_flat[b * max_new_tokens + (max_new_tokens - 1)] = last_ptr[b];
         }
         double t_dec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dec0).count();
         int dec_steps = max_new_tokens - 1;

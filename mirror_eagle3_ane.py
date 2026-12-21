@@ -1006,6 +1006,36 @@ def _nax_tflops_70b(tok_per_sec: float, tok_per_sweep: float, mean_m: float) -> 
     return tflops, 100.0 * tflops / CLUSTER_NAX_TFLOPS
 
 
+def discover_pretrained_eagle3_checkpoint(
+    model_id: str | None = None,
+    hidden_size: int | None = None,
+) -> Path | None:
+    """Auto-discover a cached pre-trained EAGLE-3 checkpoint (e.g. Llama-3.3-70B / Qwen3-235B)."""
+    from online_ane_distiller import discover_pretrained_eagle3
+    return discover_pretrained_eagle3(model_id=model_id, hidden_size=hidden_size)
+
+
+def create_ane_mirror_assist(
+    model: nn.Module,
+    *,
+    model_id: str | None = None,
+    bottleneck: int = 512,
+    top_vocab: int = 4096,
+    min_confidence: float = 0.35,
+    compute_units: int = 1,
+) -> Any:
+    """Create a `<24 MB` Orion-SRAM concurrent 16-core ANE Mirror-SD assist for any model."""
+    from online_ane_distiller import ANEMirrorDraftAssist
+    return ANEMirrorDraftAssist.from_model(
+        model,
+        model_id=model_id,
+        bottleneck=bottleneck,
+        top_vocab=top_vocab,
+        min_confidence=min_confidence,
+        compute_units=compute_units,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Phase 2 Live 2-Node TP=2 Benchmark Runner
 # ---------------------------------------------------------------------------

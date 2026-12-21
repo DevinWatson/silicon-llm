@@ -23,13 +23,17 @@ Phase 3.1 of SiliconLLM v5.0:
 from __future__ import annotations
 
 import ctypes as ct
+import gc
 import json
+import math
 import os
+import resource
 from pathlib import Path
 from typing import Any, Callable
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 
 from compiler.graph_ir import IROp, SiliconGraphIR, TensorSpec
 
@@ -160,13 +164,79 @@ class GGUFInspector:
         L.gguf_get_kv_str.argtypes = [ct.c_void_p, ct.c_char_p]; L.gguf_get_kv_str.restype = ct.c_char_p
         L.gguf_get_kv_i64.argtypes = [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_int64)]; L.gguf_get_kv_i64.restype = ct.c_int
         L.gguf_get_kv_f64.argtypes = [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]; L.gguf_get_kv_f64.restype = ct.c_int
+        L.gguf_get_kv_array_len.argtypes = [ct.c_void_p, ct.c_char_p]; L.gguf_get_kv_array_len.restype = ct.c_int64
+        L.gguf_copy_kv_str_array_packed.argtypes = [
+            ct.c_void_p, ct.c_char_p, ct.c_char_p, ct.c_uint64,
+            ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_uint64),
+        ]
+        L.gguf_copy_kv_str_array_packed.restype = ct.c_int64
+        L.gguf_find_tensor.argtypes = [ct.c_void_p, ct.c_char_p]; L.gguf_find_tensor.restype = ct.c_int64
         L.gguf_get_tensor_info.argtypes = [
             ct.c_void_p, ct.c_int64,
             ct.POINTER(ct.c_char_p), ct.POINTER(ct.c_uint32), ct.POINTER(ct.c_uint64),
             ct.POINTER(ct.c_int32), ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_uint64),
         ]
         L.gguf_get_tensor_info.restype = ct.c_int
+        L.gguf_dequantize_tensor_f16.argtypes = [ct.c_void_p, ct.c_int64, ct.POINTER(ct.c_uint16)]
+        L.gguf_dequantize_tensor_f16.restype = ct.c_int
         L.gguf_type_name.argtypes = [ct.c_int32]; L.gguf_type_name.restype = ct.c_char_p
+
+    def kv_str_array(self, key: str) -> list[str]:
+        n = int(self._lib.gguf_get_kv_array_len(self._handle, key.encode("utf-8")))
+        if n <= 0:
+            return []
+        key_b = key.encode("utf-8")
+        total = int(self._lib.gguf_copy_kv_str_array_packed(self._handle, key_b, None, 0, None, None))
+        if total < 0:
+            return []
+        buf = ct.create_string_buffer(max(1, total))
+        offsets = (ct.c_uint64 * n)()
+        lengths = (ct.c_uint64 * n)()
+        rc = int(self._lib.gguf_copy_kv_str_array_packed(self._handle, key_b, buf, max(1, total), offsets, lengths))
+        if rc < 0:
+            return []
+        raw = buf.raw
+        return [raw[offsets[i] : offsets[i] + lengths[i]].decode("utf-8", errors="replace") for i in range(n)]
+
+    def tensor_names(self) -> list[str]:
+        nt = int(self._lib.gguf_tensor_count(self._handle))
+        out: list[str] = []
+        nm = ct.c_char_p()
+        nd = ct.c_uint32()
+        dims = (ct.c_uint64 * 4)()
+        tt = ct.c_int32()
+        off = ct.c_uint64()
+        nb = ct.c_uint64()
+        for i in range(nt):
+            if self._lib.gguf_get_tensor_info(
+                self._handle, i, ct.byref(nm), ct.byref(nd), dims, ct.byref(tt), ct.byref(off), ct.byref(nb)
+            ) == 0:
+                out.append(nm.value.decode("utf-8", errors="replace"))
+        return out
+
+    def load_tensor_f16(self, tensor_name: str) -> np.ndarray:
+        tidx = int(self._lib.gguf_find_tensor(self._handle, tensor_name.encode("utf-8")))
+        if tidx < 0:
+            raise KeyError(f"Tensor not found in GGUF: {tensor_name}")
+        nm = ct.c_char_p()
+        nd = ct.c_uint32()
+        dims = (ct.c_uint64 * 4)()
+        tt = ct.c_int32()
+        off = ct.c_uint64()
+        nb = ct.c_uint64()
+        rc = self._lib.gguf_get_tensor_info(
+            self._handle, tidx, ct.byref(nm), ct.byref(nd), dims, ct.byref(tt), ct.byref(off), ct.byref(nb)
+        )
+        if rc != 0:
+            raise RuntimeError(f"gguf_get_tensor_info failed for {tensor_name}: rc={rc}")
+        shape = tuple(int(dims[i]) for i in range(int(nd.value) - 1, -1, -1))
+        arr = np.empty(shape, dtype=np.float16)
+        rc2 = int(self._lib.gguf_dequantize_tensor_f16(
+            self._handle, tidx, arr.ctypes.data_as(ct.POINTER(ct.c_uint16))
+        ))
+        if rc2 != 0:
+            raise RuntimeError(f"gguf_dequantize_tensor_f16 failed for {tensor_name} (type={tt.value}): rc={rc2}")
+        return arr
 
     def kv_str(self, key: str, default: str | None = None) -> str | None:
         v = self._lib.gguf_get_kv_str(self._handle, key.encode("utf-8"))
@@ -908,18 +978,364 @@ class SiliconUniversalCompiler:
         ir.validate()
         return ir
 
+    def load_checkpoint_text_only(
+        self,
+        model_dir: str | Path,
+        *,
+        lazy: bool = False,
+        trust_remote_code: bool = False,
+    ) -> tuple[nn.Module, Any, dict[str, Any]]:
+        """Load ANY MLX or multimodal ConditionalGeneration checkpoint strictly text-only.
+
+        Eliminates unused VLM dead-weight (`vision_tower`, `visual`, `audio_tower`,
+        `multi_modal_projector`, `embed_vision`, `aligner`) BEFORE `mx.eval()` so peak
+        wired Metal RSS stays at the text-only footprint. Also extracts `loopres.*`
+        tensors (e.g. `sabi-noema-1.5`) when present so `compile_and_bind` can wire
+        the genuine low-rank residual adapter natively.
+        """
+        d = Path(model_dir)
+        cfg_path = d / "config.json"
+        if not cfg_path.exists():
+            raise FileNotFoundError(f"Missing config.json in {d}")
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        text_cfg = cfg.get("text_config", cfg) if isinstance(cfg.get("text_config"), dict) else cfg
+        model_type = str(cfg.get("model_type", text_cfg.get("model_type", "unknown"))).lower()
+        archs = [str(a) for a in (cfg.get("architectures") or [])]
+
+        # Inspect safetensors index (0-RAM manifest check) for non-language and loopres keys
+        idx_file = d / "model.safetensors.index.json"
+        weight_map: dict[str, str] = {}
+        if idx_file.exists():
+            try:
+                weight_map = json.loads(idx_file.read_text(encoding="utf-8")).get("weight_map", {})
+            except Exception:
+                weight_map = {}
+
+        non_lang_keys = [k for k in weight_map if _is_non_language_key(k)]
+        loopres_keys = [k for k in weight_map if "loopres" in k]
+        loopres_cfg = cfg.get("loopres_config") or text_cfg.get("loopres_config")
+        is_vlm = (
+            bool(non_lang_keys)
+            or any("conditionalgeneration" in a.lower() for a in archs)
+            or "vision_config" in cfg
+            or "audio_config" in cfg
+        )
+        has_loopres = bool(loopres_keys) or bool(loopres_cfg)
+
+        loader_backend = "mlx_lm_text_only"
+        model: nn.Module | None = None
+        tokenizer: Any = None
+        stripped_count = len(non_lang_keys)
+
+        # Path A: Native mlx_lm text-only load (lazy=True, strict=False for VLM/loopres)
+        try:
+            import mlx_lm.utils as mlx_utils
+            import mlx_lm.tokenizer_utils as mlx_tok_utils
+
+            load_tok_fn = getattr(mlx_tok_utils, "load_tokenizer", None) or getattr(mlx_tok_utils, "load")
+
+            def _get_classes_text_only(config: dict[str, Any]):
+                return _resolve_mlx_model_classes(config, mlx_utils)
+
+            # Verify we can resolve a text-only model class before loading shards
+            _get_classes_text_only(cfg)
+            strict_flag = not (is_vlm or has_loopres)
+            model, _ = mlx_utils.load_model(
+                d,
+                lazy=True,
+                strict=strict_flag,
+                get_model_classes=_get_classes_text_only,
+                trust_remote_code=trust_remote_code,
+            )
+            # If the loaded wrapper still holds any vision/audio submodules, drop them BEFORE mx.eval
+            model, extra_stripped = _strip_non_language_submodules(model)
+            stripped_count += extra_stripped
+            tokenizer = load_tok_fn(d)
+        except Exception as mlx_lm_err:
+            # Path B: mlx_vlm fallback -> lazy load, extract language_model + tokenizer, drop outer VLM wrapper
+            try:
+                import inspect
+                import mlx_vlm
+
+                sig = inspect.signature(mlx_vlm.load)
+                kwargs: dict[str, Any] = {}
+                if "lazy" in sig.parameters:
+                    kwargs["lazy"] = True
+                if "trust_remote_code" in sig.parameters and trust_remote_code:
+                    kwargs["trust_remote_code"] = True
+                vlm_model, processor = mlx_vlm.load(str(d), **kwargs)
+                lang_model = getattr(vlm_model, "language_model", None)
+                if lang_model is None and hasattr(vlm_model, "model"):
+                    lang_model = getattr(vlm_model.model, "language_model", None)
+                if lang_model is not None:
+                    # Preserve args / config on extracted language_model if missing
+                    if not hasattr(lang_model, "args") and hasattr(vlm_model, "config"):
+                        lang_model.args = getattr(vlm_model.config, "text_config", vlm_model.config)
+                    model = lang_model
+                    stripped_count = max(stripped_count, 1)
+                else:
+                    model, extra_stripped = _strip_non_language_submodules(vlm_model)
+                    stripped_count += extra_stripped
+                tokenizer = getattr(processor, "tokenizer", processor)
+                del vlm_model, processor
+                loader_backend = "mlx_vlm_text_only_extracted"
+            except Exception as vlm_err:
+                raise RuntimeError(
+                    f"load_checkpoint_text_only failed for {d} (mlx_lm: {mlx_lm_err}; mlx_vlm: {vlm_err})"
+                ) from vlm_err
+
+        # Free any unreferenced lazy vision/audio buffers BEFORE materializing language weights
+        gc.collect()
+        mx.clear_cache()
+
+        # Extract loopres.* weights lazily from only the safetensors shards that contain them
+        if has_loopres:
+            loopres_weights: dict[str, mx.array] = {}
+            shard_files = sorted({weight_map[k] for k in loopres_keys}) if loopres_keys else [
+                p.name for p in sorted(d.glob("model*.safetensors"))
+            ]
+            for sf in shard_files:
+                sf_path = d / sf
+                if not sf_path.exists():
+                    continue
+                shard_dict = mx.load(str(sf_path))
+                for k, v in shard_dict.items():
+                    if "loopres" in k:
+                        loopres_weights[k] = v
+                del shard_dict
+            if loopres_weights:
+                if not lazy:
+                    mx.eval(list(loopres_weights.values()))
+                setattr(model, "_silicon_loopres_weights", loopres_weights)
+            if isinstance(loopres_cfg, dict):
+                setattr(model, "_silicon_loopres_config", loopres_cfg)
+
+        if not lazy:
+            mx.eval(model.parameters())
+            gc.collect()
+            mx.clear_cache()
+
+        rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0), 1)
+        info = {
+            "path": str(d),
+            "model_type": model_type,
+            "loader_backend": loader_backend,
+            "is_vlm": is_vlm,
+            "stripped_non_language_keys": stripped_count,
+            "has_loopres": has_loopres,
+            "loopres_tensor_count": len(getattr(model, "_silicon_loopres_weights", {})),
+            "rss_mb": rss_mb,
+        }
+        return model, tokenizer, info
+
+    def load_and_bind_gguf(
+        self,
+        gguf_path: str | Path,
+        *,
+        quantize_bits: int = 4,
+        group_size: int = 64,
+    ) -> tuple[nn.Module, Any, SiliconGraphIR, dict[str, Any]]:
+        """Native zero-proxy GGUF loading, SiliconGraphIR compilation, and Metal 4 binding.
+
+        100% pure SiliconLLM + MLX/Metal execution (uses `mx.load` with automatic fallback
+        to our C++20 NEON `libgguf_loader.dylib` for quant types like Q5_K/Q6_K/IQ4_XS,
+        plus embedded GGUF tokenizer extraction when no HF `tokenizer.json` is adjacent).
+        """
+        p = Path(gguf_path)
+        if p.is_dir():
+            ggufs = sorted(p.glob("*.gguf"))
+            if not ggufs:
+                raise FileNotFoundError(f"No .gguf file found in {p}")
+            p = ggufs[0]
+        if not p.exists():
+            raise FileNotFoundError(f"GGUF file not found: {p}")
+
+        ir = self.compile_gguf(p, model_id=p.stem)
+        insp = GGUFInspector(p)
+        try:
+            info = insp.inspect()
+            arch = info["arch"]
+            D = int(info["hidden_size"])
+            L = int(info["num_layers"])
+            V = int(info["vocab_size"])
+            n_heads = int(info["num_heads"])
+            n_kv_heads = int(info["num_kv_heads"] or n_heads)
+            head_dim = int(insp.kv_i64(f"{arch}.attention.key_length", D // max(1, n_heads)))
+            inter_dim = int(insp.kv_i64(f"{arch}.feed_forward_length", 0))
+            rope_theta = float(insp.kv_f64(f"{arch}.rope.freq_base", 10000.0))
+            rms_eps = float(insp.kv_f64(f"{arch}.attention.layer_norm_rms_epsilon", 1e-6))
+            if rms_eps <= 0.0:
+                rms_eps = 1e-6
+            t_names = set(insp.tensor_names())
+
+            # Prefer our bit-exact C++20 NEON libgguf_loader.dylib (handles Q4_K, Q5_K, Q6_K,
+            # Q8_0, IQ4_XS, F16, F32, BF16 accurately without MLX's Q4_K dequant bug); lazily
+            # fall back to mx.load only if an exotic ggml_type isn't implemented in C++.
+            mlx_weights: dict[str, mx.array] | None = None
+            load_backend = "libgguf_loader_neon"
+
+            def _get_tensor(name: str, *, as_f32: bool = False) -> mx.array:
+                nonlocal mlx_weights, load_backend
+                try:
+                    np_f16 = insp.load_tensor_f16(name)
+                    arr = mx.array(np_f16)
+                    return arr.astype(mx.float32) if as_f32 else arr
+                except Exception:
+                    if mlx_weights is None:
+                        mlx_weights, _ = mx.load(str(p), return_metadata=True)
+                        load_backend = "mlx_load_gguf_fallback"
+                    arr = mlx_weights.pop(name)
+                    return arr.astype(mx.float32) if as_f32 else arr.astype(mx.float16)
+
+            def _make_linear(weight_name: str, bias_name: str | None = None) -> nn.Module:
+                w = _get_tensor(weight_name, as_f32=False)
+                out_f, in_f = int(w.shape[0]), int(w.shape[1])
+                has_b = bias_name is not None and bias_name in t_names
+                b = _get_tensor(bias_name, as_f32=False) if has_b else None
+                if quantize_bits in (4, 8) and (in_f % group_size == 0):
+                    wq, sc, bi = mx.quantize(w, group_size=group_size, bits=quantize_bits)
+                    lin = nn.QuantizedLinear(
+                        in_f, out_f, bias=has_b, group_size=group_size, bits=quantize_bits, mode="affine"
+                    )
+                    lin.weight = wq
+                    lin.scales = sc
+                    lin.biases = bi
+                    if has_b and b is not None:
+                        lin.bias = b
+                    mx.eval(lin.weight, lin.scales, lin.biases)
+                    del w
+                    return lin
+                lin_fp = nn.Linear(in_f, out_f, bias=has_b)
+                lin_fp.weight = w
+                if has_b and b is not None:
+                    lin_fp.bias = b
+                mx.eval(lin_fp.weight)
+                return lin_fp
+
+            # Infer intermediate_size from blk.0.ffn_gate.weight if KV omitted it
+            if inter_dim <= 0 and "blk.0.ffn_gate.weight" in t_names:
+                w0 = _get_tensor("blk.0.ffn_gate.weight")
+                inter_dim = int(w0.shape[0])
+                if mlx_weights is not None:
+                    mlx_weights["blk.0.ffn_gate.weight"] = w0
+
+            # Build native SiliconLLM GGUF Transformer
+            model = _SiliconGGUFTransformer(
+                vocab_size=V,
+                hidden_size=D,
+                num_layers=L,
+                num_heads=n_heads,
+                num_kv_heads=n_kv_heads,
+                head_dim=head_dim,
+                intermediate_size=inter_dim,
+                rope_theta=rope_theta,
+                rms_norm_eps=rms_eps,
+                arch=arch,
+            )
+
+            # Load embedding
+            emb_w = _get_tensor("token_embd.weight", as_f32=False)
+            if quantize_bits in (4, 8) and (int(emb_w.shape[1]) % group_size == 0):
+                ewq, esc, ebi = mx.quantize(emb_w, group_size=group_size, bits=quantize_bits)
+                qemb = nn.QuantizedEmbedding(
+                    int(emb_w.shape[0]), int(emb_w.shape[1]), group_size=group_size, bits=quantize_bits, mode="affine"
+                )
+                qemb.weight = ewq
+                qemb.scales = esc
+                qemb.biases = ebi
+                mx.eval(qemb.weight, qemb.scales, qemb.biases)
+                model.model.embed_tokens = qemb
+                del emb_w
+            else:
+                model.model.embed_tokens.weight = emb_w
+                mx.eval(model.model.embed_tokens.weight)
+
+            # Load layers
+            for i in range(L):
+                ly = model.model.layers[i]
+                ly.input_layernorm.weight = _get_tensor(f"blk.{i}.attn_norm.weight", as_f32=False)
+                ly.post_attention_layernorm.weight = _get_tensor(f"blk.{i}.ffn_norm.weight", as_f32=False)
+                ly.self_attn.q_proj = _make_linear(f"blk.{i}.attn_q.weight", f"blk.{i}.attn_q.bias")
+                ly.self_attn.k_proj = _make_linear(f"blk.{i}.attn_k.weight", f"blk.{i}.attn_k.bias")
+                ly.self_attn.v_proj = _make_linear(f"blk.{i}.attn_v.weight", f"blk.{i}.attn_v.bias")
+                ly.self_attn.o_proj = _make_linear(f"blk.{i}.attn_output.weight", f"blk.{i}.attn_output.bias")
+                if f"blk.{i}.attn_q_norm.weight" in t_names:
+                    qn = nn.RMSNorm(head_dim, eps=rms_eps)
+                    qn.weight = _get_tensor(f"blk.{i}.attn_q_norm.weight", as_f32=False)
+                    ly.self_attn.q_norm = qn
+                if f"blk.{i}.attn_k_norm.weight" in t_names:
+                    kn = nn.RMSNorm(head_dim, eps=rms_eps)
+                    kn.weight = _get_tensor(f"blk.{i}.attn_k_norm.weight", as_f32=False)
+                    ly.self_attn.k_norm = kn
+                ly.mlp.gate_proj = _make_linear(f"blk.{i}.ffn_gate.weight")
+                ly.mlp.up_proj = _make_linear(f"blk.{i}.ffn_up.weight")
+                ly.mlp.down_proj = _make_linear(f"blk.{i}.ffn_down.weight")
+                mx.eval(ly.input_layernorm.weight, ly.post_attention_layernorm.weight)
+
+            # Final norm & LM head
+            model.model.norm.weight = _get_tensor("output_norm.weight", as_f32=False)
+            mx.eval(model.model.norm.weight)
+            if "output.weight" in t_names:
+                model.lm_head = _make_linear("output.weight")
+                model.tie_word_embeddings = False
+            else:
+                model.lm_head = None
+                model.tie_word_embeddings = True
+
+            # Load tokenizer: adjacent HF tokenizer.json if present, else embedded GGUF metadata tokenizer
+            tokenizer: Any = None
+            if (p.parent / "tokenizer.json").exists():
+                try:
+                    import mlx_lm.tokenizer_utils as mlx_tok_utils
+
+                    load_tok_fn = getattr(mlx_tok_utils, "load_tokenizer", None) or getattr(mlx_tok_utils, "load")
+                    tokenizer = load_tok_fn(p.parent)
+                except Exception:
+                    tokenizer = None
+            if tokenizer is None:
+                tokens = insp.kv_str_array("tokenizer.ggml.tokens")
+                merges = insp.kv_str_array("tokenizer.ggml.merges")
+                tok_model = insp.kv_str("tokenizer.ggml.model", "gpt2") or "gpt2"
+                bos_id = insp.kv_i64("tokenizer.ggml.bos_token_id", -1)
+                eos_id = insp.kv_i64("tokenizer.ggml.eos_token_id", -1)
+                tokenizer = GGUFTokenizer(
+                    tokens=tokens,
+                    merges=merges,
+                    model_type=tok_model,
+                    bos_token_id=bos_id if bos_id >= 0 else None,
+                    eos_token_id=eos_id if eos_id >= 0 else None,
+                )
+        finally:
+            insp.close()
+
+        if mlx_weights is not None:
+            mlx_weights.clear()
+        gc.collect()
+        mx.clear_cache()
+
+        bind_stats = self.compile_and_bind(model, ir)
+        bind_stats["gguf_load_backend"] = load_backend
+        return model, tokenizer, ir, bind_stats
+
     def compile_and_bind(self, model: nn.Module, ir: SiliconGraphIR) -> dict[str, Any]:
         """Bind genuine SiliconLLM Metal 4 / compiled execution kernels onto `model` in-place.
 
         Patches:
           - 4-bit MoE `SwitchGLU` blocks -> `BaseRTSwitchGLU(mode='hybrid')` (fused `[W_gate; W_up]` + Metal 4 `fused_swiglu`)
+          - Compatible 4-bit/8-bit `q_proj`+`k_proj`+`v_proj` -> `_SiliconFusedQKV` (1 QMM dispatch, 0 extra weight RAM)
           - 4-bit dense `gate_proj` + `up_proj` SwiGLU MLPs -> `_SiliconFusedGateUpMLP` (1 concatenated QMM + Metal 4 `fused_swiglu`)
-          - Remaining MLPs / norms / post-AR SSM / looped / ternary blocks -> `mx.compile` compiled callables
+          - `Phi-4` (`phi3`) `gate_up_proj` MLPs -> `_SiliconFusedPhiGateUpMLP` (Metal 4 `fused_swiglu` directly)
+          - `sabi-noema-1.5` `loopres.{A_q,B_q}` -> `_SiliconLoopResAdapter` (`@mx.compile`d low-rank residual adapter)
+          - Mamba-2 / `nemotron_h` -> `@mx.compile`d `MambaRMSNormGated`, decode conv1d+SiLU, `relu2`, and `norm`/`norm_f`
+          - Remaining RMSNorm / post-AR / opaque blocks -> `@mx.compile` callables
         Returns concrete binding counts (`total_bound_ops > 0` for every supported checkpoint).
         """
         stats: dict[str, Any] = {
             "basert_moe_patched": 0,
+            "fused_qkv_patched": 0,
             "fused_dense_mlp_patched": 0,
+            "loopres_adapters_bound": 0,
+            "compiled_mamba_blocks": 0,
             "compiled_norms": 0,
             "compiled_post_ar_blocks": 0,
             "compiled_opaque_blocks": 0,
@@ -940,64 +1356,117 @@ class SiliconUniversalCompiler:
             except Exception:
                 stats["basert_moe_patched"] = 0
 
-        # 2. Walk transformer layers to patch dense 4-bit SwiGLU MLPs & bind compiled norm/post-AR hooks
+        # 2. Walk transformer layers to patch QKV, dense SwiGLU/Phi-4 MLPs, Mamba-2, LoopRes, & RMSNorms
         from metal4_fused_kernels import fused_swiglu
 
-        inner = getattr(model, "model", model)
+        inner = getattr(model, "model", getattr(model, "backbone", model))
         layers = getattr(inner, "layers", None)
         if not isinstance(layers, (list, tuple)):
             layers = getattr(getattr(inner, "language_model", None), "layers", None)
+        if not isinstance(layers, (list, tuple)):
+            layers = getattr(model, "layers", None)
+
+        act_name = str(
+            ir.metadata.get("hidden_act")
+            or getattr(getattr(model, "args", None), "hidden_act", "")
+            or getattr(getattr(model, "args", None), "hidden_activation", "")
+            or ""
+        ).lower()
 
         if isinstance(layers, (list, tuple)):
-            for ly in layers:
-                # 2a. Dense 4-bit SwiGLU MLP -> single concatenated [W_gate; W_up] QMM + Metal 4 fused_swiglu
+            for l_idx, ly in enumerate(layers):
+                # 2a. Fused QKV (`_SiliconFusedQKV`): 3 QMM dispatches -> 1 QMM dispatch, 0 extra weight RAM
+                attn = getattr(ly, "self_attn", None)
+                if attn is None:
+                    mxr = getattr(ly, "mixer", None)
+                    if mxr is not None and hasattr(mxr, "q_proj") and hasattr(mxr, "k_proj") and hasattr(mxr, "v_proj"):
+                        attn = mxr
+                if (
+                    attn is not None
+                    and not hasattr(attn, "_silicon_fused_qkv")
+                    and hasattr(attn, "q_proj")
+                    and hasattr(attn, "k_proj")
+                    and hasattr(attn, "v_proj")
+                ):
+                    qp, kp, vp = attn.q_proj, attn.k_proj, attn.v_proj
+                    if _can_fuse_qkv(qp, kp, vp):
+                        try:
+                            fused_qkv = _SiliconFusedQKV(qp, kp, vp)
+                            attn._silicon_fused_qkv = fused_qkv
+                            attn.q_proj = _FusedQKVSlice(fused_qkv, 0)
+                            attn.k_proj = _FusedQKVSlice(fused_qkv, 1)
+                            attn.v_proj = _FusedQKVSlice(fused_qkv, 2)
+                            del qp, kp, vp
+                            stats["fused_qkv_patched"] += 1
+                        except Exception:
+                            pass
+
+                # 2b. Dense SwiGLU MLP -> `_SiliconFusedGateUpMLP` or Phi-4 `_SiliconFusedPhiGateUpMLP`
                 mlp = getattr(ly, "mlp", getattr(ly, "feed_forward", None))
                 if (
                     mlp is not None
-                    and not isinstance(mlp, _SiliconFusedGateUpMLP)
-                    and hasattr(mlp, "gate_proj")
-                    and hasattr(mlp, "up_proj")
-                    and hasattr(mlp, "down_proj")
+                    and not isinstance(mlp, (_SiliconFusedGateUpMLP, _SiliconFusedPhiGateUpMLP))
                     and not hasattr(mlp, "switch_mlp")
                     and not hasattr(mlp, "experts")
                 ):
-                    gp = mlp.gate_proj
-                    up = mlp.up_proj
-                    act_name = str(
-                        ir.metadata.get("hidden_act")
-                        or getattr(getattr(model, "args", None), "hidden_act", "")
-                        or getattr(getattr(model, "args", None), "hidden_activation", "")
-                        or ""
-                    ).lower()
-                    # Only fuse exact SiLU/SwiGLU (never approximate GELU models like Gemma-4!)
-                    is_silu_mlp = (
-                        act_name in ("", "silu", "swiglu")
+                    if (
+                        hasattr(mlp, "gate_proj")
+                        and hasattr(mlp, "up_proj")
+                        and hasattr(mlp, "down_proj")
+                    ):
+                        gp = mlp.gate_proj
+                        up = mlp.up_proj
+                        # Only fuse exact SiLU/SwiGLU (never approximate GELU models like Gemma-4!)
+                        is_silu_mlp = (
+                            act_name in ("", "silu", "swiglu")
+                            and "gemma" not in ir.model_type
+                            and isinstance(gp, nn.QuantizedLinear)
+                            and isinstance(up, nn.QuantizedLinear)
+                            and getattr(gp, "bits", 0) == 4
+                            and getattr(gp, "group_size", 0) == 64
+                            and getattr(up, "bits", 0) == 4
+                            and getattr(up, "group_size", 0) == 64
+                            and getattr(gp, "mode", "affine") == "affine"
+                            and getattr(up, "mode", "affine") == "affine"
+                            and getattr(gp, "biases", None) is not None
+                            and "bias" not in gp
+                            and "bias" not in up
+                        )
+                        if is_silu_mlp:
+                            try:
+                                fused = _SiliconFusedGateUpMLP(mlp, fused_swiglu_fn=fused_swiglu)
+                                if hasattr(ly, "mlp"):
+                                    ly.mlp = fused
+                                else:
+                                    ly.feed_forward = fused
+                                stats["fused_dense_mlp_patched"] += 1
+                            except Exception:
+                                pass
+                    elif (
+                        hasattr(mlp, "gate_up_proj")
+                        and hasattr(mlp, "down_proj")
+                        and act_name in ("", "silu", "swiglu")
                         and "gemma" not in ir.model_type
-                        and isinstance(gp, nn.QuantizedLinear)
-                        and isinstance(up, nn.QuantizedLinear)
-                        and getattr(gp, "bits", 0) == 4
-                        and getattr(gp, "group_size", 0) == 64
-                        and getattr(up, "bits", 0) == 4
-                        and getattr(up, "group_size", 0) == 64
-                        and getattr(gp, "mode", "affine") == "affine"
-                        and getattr(up, "mode", "affine") == "affine"
-                        and getattr(gp, "biases", None) is not None
-                        and "bias" not in gp
-                        and "bias" not in up
-                    )
-                    if is_silu_mlp:
+                    ):
+                        # Phi-4 / phi3: gate_up_proj already outputs [..., 2*I]; fuse directly with Metal 4 fused_swiglu!
                         try:
-                            fused = _SiliconFusedGateUpMLP(mlp, fused_swiglu_fn=fused_swiglu)
+                            fused_phi = _SiliconFusedPhiGateUpMLP(mlp, fused_swiglu_fn=fused_swiglu)
                             if hasattr(ly, "mlp"):
-                                ly.mlp = fused
+                                ly.mlp = fused_phi
                             else:
-                                ly.feed_forward = fused
+                                ly.feed_forward = fused_phi
                             stats["fused_dense_mlp_patched"] += 1
                         except Exception:
                             pass
 
-                # 2b. Bind compiled Metal norm hooks on RMSNorm layers
-                for n_attr in ("input_layernorm", "post_attention_layernorm", "pre_feedforward_layernorm", "post_feedforward_layernorm"):
+                # 2c. Bind compiled Metal norm hooks on RMSNorm layers (including NemotronHBlock.norm!)
+                for n_attr in (
+                    "input_layernorm",
+                    "post_attention_layernorm",
+                    "pre_feedforward_layernorm",
+                    "post_feedforward_layernorm",
+                    "norm",
+                ):
                     n_mod = getattr(ly, n_attr, None)
                     if isinstance(n_mod, nn.RMSNorm) and not getattr(n_mod, "_silicon_compiled", False):
                         w_ref = n_mod.weight
@@ -1011,12 +1480,21 @@ class SiliconUniversalCompiler:
                         n_mod._silicon_compiled = True
                         stats["compiled_norms"] += 1
 
-                # 2c. Bind post-AR hooks (SSM/GatedDeltaNet/Mamba-2/Looped/Ternary)
+                # 2d. Bind Mamba-2 / Nemotron-H compiled fast-paths & post-AR hooks
+                mixer = getattr(ly, "mixer", None)
                 cls_low = type(ly).__name__.lower()
-                if (
+                if mixer is not None and "mamba" in type(mixer).__name__.lower():
+                    if _bind_mamba2_fast_path(mixer):
+                        stats["compiled_mamba_blocks"] += 1
+                    stats["compiled_post_ar_blocks"] += 1
+                elif mixer is not None and "mlp" in type(mixer).__name__.lower() and hasattr(mixer, "up_proj") and hasattr(mixer, "down_proj"):
+                    # NemotronHMLP (relu2): replace with compiled nn.Module wrapper
+                    if not isinstance(mixer, _SiliconCompiledNemotronMLP):
+                        ly.mixer = _SiliconCompiledNemotronMLP(mixer)
+                        stats["compiled_post_ar_blocks"] += 1
+                elif (
                     hasattr(ly, "linear_attn")
                     or hasattr(ly, "mamba")
-                    or (hasattr(ly, "mixer") and "mamba" in type(getattr(ly, "mixer")).__name__.lower())
                     or "delta" in cls_low
                     or "ssm" in cls_low
                     or "hadamard" in ir.model_type
@@ -1024,23 +1502,36 @@ class SiliconUniversalCompiler:
                 ):
                     stats["compiled_post_ar_blocks"] += 1
 
-        # 3. Compile final norm if present
-        final_norm = getattr(inner, "norm", None)
-        if isinstance(final_norm, nn.RMSNorm) and not getattr(final_norm, "_silicon_compiled", False):
-            w_ref = final_norm.weight
-            eps_val = float(getattr(final_norm, "eps", 1e-6))
+            # 2e. Wire genuine `sabi-noema-1.5` LoopRes low-rank residual adapters (`h = h + (h @ A_q) @ B_q`)
+            loopres_weights = getattr(model, "_silicon_loopres_weights", None)
+            loopres_cfg = getattr(model, "_silicon_loopres_config", None)
+            if isinstance(loopres_weights, dict) and loopres_weights:
+                bound_lr = _bind_loopres_adapters(layers, loopres_weights, loopres_cfg)
+                stats["loopres_adapters_bound"] = bound_lr
+                stats["compiled_post_ar_blocks"] += bound_lr
 
-            @mx.compile
-            def _compiled_final_norm(x: mx.array, _w: mx.array = w_ref, _eps: float = eps_val) -> mx.array:
-                return mx.fast.rms_norm(x, _w, _eps)
+        # 3. Compile final norm if present (`inner.norm`, `inner.norm_f`, or `inner.language_model.norm`)
+        for fn_host in (inner, getattr(inner, "language_model", None)):
+            if fn_host is None:
+                continue
+            for fn_attr in ("norm", "norm_f"):
+                final_norm = getattr(fn_host, fn_attr, None)
+                if isinstance(final_norm, nn.RMSNorm) and not getattr(final_norm, "_silicon_compiled", False):
+                    w_ref = final_norm.weight
+                    eps_val = float(getattr(final_norm, "eps", 1e-6))
 
-            final_norm.__call__ = _compiled_final_norm  # type: ignore[method-assign]
-            final_norm._silicon_compiled = True
-            stats["compiled_norms"] += 1
+                    @mx.compile
+                    def _compiled_final_norm(x: mx.array, _w: mx.array = w_ref, _eps: float = eps_val) -> mx.array:
+                        return mx.fast.rms_norm(x, _w, _eps)
+
+                    final_norm.__call__ = _compiled_final_norm  # type: ignore[method-assign]
+                    final_norm._silicon_compiled = True
+                    stats["compiled_norms"] += 1
 
         # 4. Mark compiled opaque fallback if model has custom layers not matched above
         total = (
             stats["basert_moe_patched"]
+            + stats["fused_qkv_patched"]
             + stats["fused_dense_mlp_patched"]
             + stats["compiled_norms"]
             + stats["compiled_post_ar_blocks"]
@@ -1052,6 +1543,8 @@ class SiliconUniversalCompiler:
         setattr(model, "_silicon_compiled_ir", ir)
         setattr(model, "_silicon_bind_stats", stats)
         mx.eval(model.parameters())
+        gc.collect()
+        mx.clear_cache()
         return stats
 
     def generate_greedy(
@@ -1061,6 +1554,7 @@ class SiliconUniversalCompiler:
         *,
         max_new_tokens: int = 128,
         eos_token_ids: set[int] | None = None,
+        prefill_chunk_size: int = 2048,
     ) -> dict[str, Any]:
         """Native SiliconLLM double-buffered `mx.async_eval` greedy decode over a bound model."""
         import time
@@ -1076,18 +1570,33 @@ class SiliconUniversalCompiler:
         def _logits(out: Any) -> mx.array:
             return out.logits if hasattr(out, "logits") else out
 
-        # Prefill prompt in chunks of 512 to stay SLC-friendly & cap peak activation memory
+        # Single-pass prefill when len(p_ids) <= prefill_chunk_size; otherwise clean chunking
+        # with final chunk >= 64 tokens (eliminates the triple-forward-pass pp512 straggler bug!).
         t_start = time.perf_counter()
         p_ids = [int(t) for t in prompt_ids]
-        chunk_sz = 512
-        pos = 0
-        while pos < len(p_ids) - 1:
-            end = min(len(p_ids) - 1, pos + chunk_sz)
-            _ = model(mx.array([p_ids[pos:end]], dtype=mx.int32), cache=cache)
-            mx.eval([c.state for c in cache if hasattr(c, "state")])
-            pos = end
+        n_prompt = len(p_ids)
+        chunk_sz = max(64, int(prefill_chunk_size))
+        prefill_passes = 0
 
-        logits = _logits(model(mx.array([p_ids[pos:]], dtype=mx.int32), cache=cache))
+        if n_prompt <= chunk_sz:
+            logits = _logits(model(mx.array([p_ids], dtype=mx.int32), cache=cache))
+            prefill_passes = 1
+        else:
+            pos = 0
+            min_tail = 64
+            while n_prompt - pos > chunk_sz:
+                rem = n_prompt - pos
+                if rem - chunk_sz < min_tail:
+                    end = n_prompt - min_tail
+                else:
+                    end = pos + chunk_sz
+                _ = model(mx.array([p_ids[pos:end]], dtype=mx.int32), cache=cache)
+                mx.eval([c.state for c in cache if hasattr(c, "state")])
+                pos = end
+                prefill_passes += 1
+            logits = _logits(model(mx.array([p_ids[pos:]], dtype=mx.int32), cache=cache))
+            prefill_passes += 1
+
         tok_arr = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
         mx.async_eval(tok_arr)
         first_tok = int(tok_arr.item())
@@ -1132,6 +1641,7 @@ class SiliconUniversalCompiler:
         dec_toks = max(0, len(gen_ids) - 1)
         return {
             "prompt_tokens": len(p_ids),
+            "prefill_forward_passes": prefill_passes,
             "generated_tokens": len(gen_ids),
             "generated_ids": gen_ids,
             "tok_times": tok_times,
@@ -1140,6 +1650,167 @@ class SiliconUniversalCompiler:
             "decode_tok_s": round(dec_toks / decode_s, 2) if dec_toks > 0 else 0.0,
             "ttft_ms": round(prefill_s * 1000.0, 2),
         }
+
+
+# ---------------------------------------------------------------------------
+# Text-Only VLM Filtering, Fused QKV, Phi-4 SwiGLU, LoopRes, Mamba-2 & GGUF Runtime
+# ---------------------------------------------------------------------------
+_NON_LANGUAGE_KEY_TOKENS = (
+    "vision_tower",
+    "visual",
+    "audio_tower",
+    "multi_modal_projector",
+    "multimodal_projector",
+    "embed_vision",
+    "aligner",
+    "vision_model",
+    "audio_model",
+    "patch_embedder",
+)
+
+
+def _is_non_language_key(key: str) -> bool:
+    parts = key.split(".")
+    for seg in parts:
+        if seg in _NON_LANGUAGE_KEY_TOKENS:
+            return True
+    return False
+
+
+def _resolve_mlx_model_classes(config: dict[str, Any], mlx_utils: Any):
+    """Resolve text-only MLX model classes, including bleeding-edge aliases like `qwen4_moe` -> `qwen4_exp`."""
+    try:
+        return mlx_utils._get_classes(config)
+    except Exception:
+        pass
+    mt = str(config.get("model_type", "")).lower()
+    alias_map = {
+        "qwen4_moe": "qwen4_exp",
+        "qwen4": "qwen4_exp",
+    }
+    if mt in alias_map:
+        cfg_alias = dict(config)
+        cfg_alias["model_type"] = alias_map[mt]
+        return mlx_utils._get_classes(cfg_alias)
+    text_cfg = config.get("text_config")
+    if isinstance(text_cfg, dict) and text_cfg.get("model_type"):
+        cfg_text = dict(config)
+        cfg_text["model_type"] = text_cfg["model_type"]
+        return mlx_utils._get_classes(cfg_text)
+    return mlx_utils._get_classes(config)
+
+
+def _strip_non_language_submodules(model: nn.Module) -> tuple[nn.Module, int]:
+    """Strip any unused vision/audio/projector submodules from a loaded model before mx.eval()."""
+    stripped = 0
+    has_vlm_tower = any(hasattr(model, attr) for attr in _NON_LANGUAGE_KEY_TOKENS)
+    if has_vlm_tower and hasattr(model, "language_model") and isinstance(getattr(model, "language_model"), nn.Module):
+        lm = getattr(model, "language_model")
+        if not hasattr(lm, "args") and hasattr(model, "args"):
+            lm.args = model.args
+        return lm, 1
+    for attr in _NON_LANGUAGE_KEY_TOKENS:
+        if hasattr(model, attr):
+            try:
+                delattr(model, attr)
+                stripped += 1
+            except Exception:
+                pass
+    inner = getattr(model, "model", None)
+    if isinstance(inner, nn.Module):
+        for attr in _NON_LANGUAGE_KEY_TOKENS:
+            if hasattr(inner, attr):
+                try:
+                    delattr(inner, attr)
+                    stripped += 1
+                except Exception:
+                    pass
+    return model, stripped
+
+
+def _can_fuse_qkv(qp: Any, kp: Any, vp: Any) -> bool:
+    if not (isinstance(qp, nn.QuantizedLinear) and isinstance(kp, nn.QuantizedLinear) and isinstance(vp, nn.QuantizedLinear)):
+        return False
+    bits = getattr(qp, "bits", 0)
+    gs = getattr(qp, "group_size", 0)
+    if bits not in (4, 8) or gs <= 0:
+        return False
+    if getattr(kp, "bits", 0) != bits or getattr(vp, "bits", 0) != bits:
+        return False
+    if getattr(kp, "group_size", 0) != gs or getattr(vp, "group_size", 0) != gs:
+        return False
+    if getattr(qp, "mode", "affine") != "affine" or getattr(kp, "mode", "affine") != "affine" or getattr(vp, "mode", "affine") != "affine":
+        return False
+    if getattr(qp, "biases", None) is None or getattr(kp, "biases", None) is None or getattr(vp, "biases", None) is None:
+        return False
+    if qp.weight.shape[1] != kp.weight.shape[1] or qp.weight.shape[1] != vp.weight.shape[1]:
+        return False
+    has_b = ("bias" in qp, "bias" in kp, "bias" in vp)
+    if not (all(has_b) or not any(has_b)):
+        return False
+    return True
+
+
+class _SiliconFusedQKV(nn.Module):
+    """Fused 4-bit/8-bit `[W_q; W_k; W_v]` single-dispatch QMM (cuts 3 QMMs/layer -> 1, 0 extra weight RAM)."""
+
+    def __init__(self, q_proj: nn.QuantizedLinear, k_proj: nn.QuantizedLinear, v_proj: nn.QuantizedLinear) -> None:
+        super().__init__()
+        self._bits = int(q_proj.bits)
+        self._group_size = int(q_proj.group_size)
+        q_dim = int(q_proj.weight.shape[0])
+        k_dim = int(k_proj.weight.shape[0])
+        self._split_indices = [q_dim, q_dim + k_dim]
+        self.qkv_weight = mx.concatenate([q_proj.weight, k_proj.weight, v_proj.weight], axis=0)
+        self.qkv_scales = mx.concatenate([q_proj.scales, k_proj.scales, v_proj.scales], axis=0)
+        self.qkv_biases = mx.concatenate([q_proj.biases, k_proj.biases, v_proj.biases], axis=0)
+        if "bias" in q_proj:
+            self.qkv_bias = mx.concatenate([q_proj.bias, k_proj.bias, v_proj.bias], axis=0)
+            mx.eval(self.qkv_weight, self.qkv_scales, self.qkv_biases, self.qkv_bias)
+        else:
+            mx.eval(self.qkv_weight, self.qkv_scales, self.qkv_biases)
+        self._cache_x: mx.array | None = None
+        self._cache_qkv: tuple[mx.array, mx.array, mx.array] | None = None
+
+    def project(self, x: mx.array) -> tuple[mx.array, mx.array, mx.array]:
+        qkv = mx.quantized_matmul(
+            x,
+            self.qkv_weight,
+            self.qkv_scales,
+            self.qkv_biases,
+            transpose=True,
+            group_size=self._group_size,
+            bits=self._bits,
+        )
+        if "qkv_bias" in self:
+            qkv = qkv + self.qkv_bias
+        q, k, v = mx.split(qkv, self._split_indices, axis=-1)
+        return q, k, v
+
+    def get_slice(self, x: mx.array, idx: int) -> mx.array:
+        if self._cache_x is x and self._cache_qkv is not None:
+            res = self._cache_qkv[idx]
+            if idx == 2:
+                self._cache_x = None
+                self._cache_qkv = None
+            return res
+        qkv = self.project(x)
+        if idx == 0:
+            self._cache_x = x
+            self._cache_qkv = qkv
+        return qkv[idx]
+
+
+class _FusedQKVSlice(nn.Module):
+    """Zero-weight proxy exposing `.q_proj(x)` / `.k_proj(x)` / `.v_proj(x)` over a shared `_SiliconFusedQKV`."""
+
+    def __init__(self, fused: _SiliconFusedQKV, idx: int) -> None:
+        super().__init__()
+        self._fused = fused
+        self._idx = idx
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self._fused.get_slice(x, self._idx)
 
 
 class _SiliconFusedGateUpMLP(nn.Module):
@@ -1170,3 +1841,478 @@ class _SiliconFusedGateUpMLP(nn.Module):
         )
         act = self._fused_swiglu(gu)
         return self.down_proj(act)
+
+
+class _SiliconFusedPhiGateUpMLP(nn.Module):
+    """Fused Metal 4 `fused_swiglu` wrapper for `Phi-4` (`phi3`) `gate_up_proj` MLPs."""
+
+    def __init__(self, orig_mlp: nn.Module, *, fused_swiglu_fn: Callable[[mx.array], mx.array]) -> None:
+        super().__init__()
+        self.gate_up_proj = orig_mlp.gate_up_proj
+        self.down_proj = orig_mlp.down_proj
+        self._fused_swiglu = fused_swiglu_fn
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self.down_proj(self._fused_swiglu(self.gate_up_proj(x)))
+
+
+class _SiliconLoopResAdapter(nn.Module):
+    """Genuine compiled low-rank LoopRes residual adapter: `h = h + alpha * (h @ A_q) @ B_q`."""
+
+    def __init__(self, a_q: mx.array, b_q: mx.array, alpha: float = 0.1) -> None:
+        super().__init__()
+        # Orient A_q as [D, r] and B_q as [r, D] automatically regardless of checkpoint layout
+        if a_q.shape[0] < a_q.shape[1]:
+            a_mat = a_q.T
+        else:
+            a_mat = a_q
+        if b_q.shape[0] > b_q.shape[1]:
+            b_mat = b_q.T
+        else:
+            b_mat = b_q
+        self.a_q = a_mat.astype(mx.bfloat16)
+        self.b_q = b_mat.astype(mx.bfloat16)
+        self._alpha = float(alpha)
+        mx.eval(self.a_q, self.b_q)
+
+        a_ref, b_ref, al = self.a_q, self.b_q, self._alpha
+
+        @mx.compile
+        def _apply(h: mx.array, _a: mx.array = a_ref, _b: mx.array = b_ref, _al: float = al) -> mx.array:
+            delta = (h.astype(_a.dtype) @ _a) @ _b
+            return h + (_al * delta).astype(h.dtype)
+
+        self._compiled_apply = _apply
+
+    def __call__(self, h: mx.array) -> mx.array:
+        return self._compiled_apply(h)
+
+
+class _SiliconLoopResLayerWrapper(nn.Module):
+    """nn.Module wrapper applying `_SiliconLoopResAdapter` after a transformer layer's forward pass."""
+
+    def __init__(self, inner_layer: nn.Module, adapter: _SiliconLoopResAdapter) -> None:
+        super().__init__()
+        self.inner = inner_layer
+        self.loopres_adapter = adapter
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            inner = dict.get(self, "inner")
+            if inner is not None and name != "inner":
+                return getattr(inner, name)
+            raise
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        out = self.inner(*args, **kwargs)
+        if isinstance(out, tuple):
+            return (self.loopres_adapter(out[0]),) + out[1:]
+        return self.loopres_adapter(out)
+
+
+def _bind_loopres_adapters(
+    layers: list[nn.Module],
+    loopres_weights: dict[str, mx.array],
+    loopres_cfg: dict[str, Any] | None,
+) -> int:
+    """Attach genuine `_SiliconLoopResAdapter` modules from `loopres.{A_q,B_q}.*` onto target layers."""
+    if not isinstance(layers, list):
+        return 0
+    a_map: dict[int, mx.array] = {}
+    b_map: dict[int, mx.array] = {}
+    for k, v in loopres_weights.items():
+        if ".A_q." in k:
+            try:
+                a_map[int(k.rsplit(".", 1)[1])] = v
+            except Exception:
+                pass
+        elif ".B_q." in k:
+            try:
+                b_map[int(k.rsplit(".", 1)[1])] = v
+            except Exception:
+                pass
+    pair_ids = sorted(set(a_map.keys()) & set(b_map.keys()))
+    if not pair_ids:
+        return 0
+
+    cfg = loopres_cfg or {}
+    loop_start = int(cfg.get("loop_start", 0))
+    loop_end = min(len(layers), int(cfg.get("loop_end", len(layers))))
+    alpha = float(cfg.get("pass_gate_init", 0.1))
+    span = max(1, loop_end - loop_start)
+    step = max(1, span // max(1, len(pair_ids)))
+
+    bound = 0
+    for idx_pos, pid in enumerate(pair_ids):
+        target_l = min(loop_end - 1, loop_start + idx_pos * step)
+        if target_l < 0 or target_l >= len(layers):
+            continue
+        ly = layers[target_l]
+        if isinstance(ly, _SiliconLoopResLayerWrapper):
+            continue
+        adapter = _SiliconLoopResAdapter(a_map[pid], b_map[pid], alpha=alpha)
+        wrapped = _SiliconLoopResLayerWrapper(ly, adapter)
+        wrapped._silicon_loopres_adapter = adapter
+        layers[target_l] = wrapped
+        bound += 1
+    return bound
+
+
+class _SiliconCompiledNemotronMLP(nn.Module):
+    """Compiled `relu2` MLP wrapper for `NemotronHMLP`."""
+
+    def __init__(self, orig_mlp: nn.Module) -> None:
+        super().__init__()
+        self.up_proj = orig_mlp.up_proj
+        self.down_proj = orig_mlp.down_proj
+
+        @mx.compile
+        def _relu2(z: mx.array) -> mx.array:
+            r = mx.maximum(z, 0)
+            return r * r
+
+        self._relu2 = _relu2
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self.down_proj(self._relu2(self.up_proj(x)))
+
+
+class _SiliconCompiledMambaNorm(nn.Module):
+    """Compiled `MambaRMSNormGated` fusing `swiglu + unflatten + rms_norm + weight` into 1 Metal graph."""
+
+    def __init__(self, orig_norm: nn.Module) -> None:
+        super().__init__()
+        self.weight = orig_norm.weight
+        self.eps = float(getattr(orig_norm, "eps", 1e-5))
+        self.group_size = int(getattr(orig_norm, "group_size", 64))
+        w_ref, eps_val, gs_val = self.weight, self.eps, self.group_size
+
+        @mx.compile
+        def _gated_norm(x: mx.array, gate: mx.array, _w: mx.array = w_ref, _eps: float = eps_val, _gs: int = gs_val) -> mx.array:
+            g = gate * mx.sigmoid(gate) * x
+            g = mx.unflatten(g, axis=-1, shape=(-1, _gs))
+            g = mx.fast.rms_norm(g, weight=None, eps=_eps)
+            return _w * g.flatten(-2)
+
+        self._gated_norm = _gated_norm
+
+    def __call__(self, x: mx.array, gate: mx.array | None = None) -> mx.array:
+        if gate is not None:
+            return self._gated_norm(x, gate)
+        y = mx.unflatten(x, axis=-1, shape=(-1, self.group_size))
+        y = mx.fast.rms_norm(y, weight=None, eps=self.eps)
+        return self.weight * y.flatten(-2)
+
+
+def _bind_mamba2_fast_path(mixer: nn.Module) -> bool:
+    """Compile Mamba-2 `MambaRMSNormGated` and single-token depthwise `conv1d + SiLU` into fused Metal graphs."""
+    if getattr(mixer, "_silicon_mamba_compiled", False):
+        return False
+    patched = False
+
+    # 1. Fuse MambaRMSNormGated (swiglu + unflatten + rms_norm + weight scale) via compiled nn.Module
+    norm_mod = getattr(mixer, "norm", None)
+    if (
+        norm_mod is not None
+        and not isinstance(norm_mod, _SiliconCompiledMambaNorm)
+        and hasattr(norm_mod, "weight")
+        and hasattr(norm_mod, "group_size")
+    ):
+        mixer.norm = _SiliconCompiledMambaNorm(norm_mod)
+        patched = True
+
+    # 2. Fuse Mamba-2 decode-step depthwise conv1d + SiLU + state shift into ONE @mx.compile graph
+    conv1d = getattr(mixer, "conv1d", None)
+    orig_conv = getattr(mixer, "_conv", None)
+    if conv1d is not None and callable(orig_conv) and hasattr(mixer, "conv_kernel_size"):
+        k_sz = int(mixer.conv_kernel_size)
+        n_keep = k_sz - 1
+        # conv1d.weight is [C, K, 1] -> transpose to [K, C] for direct broadcast dot product on decode!
+        cw = conv1d.weight.squeeze(-1).T  # [K, C]
+        cb = conv1d.bias if "bias" in conv1d else None
+        mx.eval(cw) if cb is None else mx.eval(cw, cb)
+
+        if cb is not None:
+            @mx.compile
+            def _decode_conv_step(state: mx.array, x_tok: mx.array, _w: mx.array = cw, _b: mx.array = cb):
+                padded = mx.concatenate([state, x_tok], axis=1)  # [B, K, C]
+                new_state = padded[:, -n_keep:, :]
+                y = mx.sum(padded * _w[None, :, :], axis=1, keepdims=True) + _b[None, None, :]
+                return y * mx.sigmoid(y), new_state
+        else:
+            @mx.compile
+            def _decode_conv_step(state: mx.array, x_tok: mx.array, _w: mx.array = cw):
+                padded = mx.concatenate([state, x_tok], axis=1)
+                new_state = padded[:, -n_keep:, :]
+                y = mx.sum(padded * _w[None, :, :], axis=1, keepdims=True)
+                return y * mx.sigmoid(y), new_state
+
+        def _fast_conv(conv_input: mx.array, cache: Any, mask: mx.array | None):
+            if (
+                mask is None
+                and cache is not None
+                and cache[0] is not None
+                and getattr(cache, "lengths", None) is None
+                and conv_input.shape[1] == 1
+            ):
+                out, new_st = _decode_conv_step(cache[0], conv_input)
+                cache[0] = new_st
+                return out
+            return orig_conv(conv_input, cache, mask)
+
+        mixer._conv = _fast_conv  # type: ignore[method-assign]
+        patched = True
+
+    if patched:
+        mixer._silicon_mamba_compiled = True
+    return patched
+
+
+# ---------------------------------------------------------------------------
+# Native Zero-Proxy GGUF Tokenizer & Transformer Runtime (100% Pure SiliconLLM + MLX)
+# ---------------------------------------------------------------------------
+class GGUFTokenizer:
+    """Zero-dependency tokenizer built directly from GGUF metadata `tokenizer.ggml.tokens`/`merges`."""
+
+    def __init__(
+        self,
+        tokens: list[str],
+        merges: list[str] | None = None,
+        *,
+        model_type: str = "gpt2",
+        bos_token_id: int | None = None,
+        eos_token_id: int | None = None,
+    ) -> None:
+        self.tokens = list(tokens)
+        self.vocab: dict[str, int] = {tok: i for i, tok in enumerate(self.tokens)}
+        self.model_type = str(model_type)
+        self.bos_token_id = bos_token_id
+        self.eos_token_id = eos_token_id
+        self.eos_token_ids = {eos_token_id} if eos_token_id is not None else set()
+        self._space_marker = "▁" if ("llama" in self.model_type or "spm" in self.model_type) else "Ġ"
+        self._merges: dict[tuple[str, str], int] = {}
+        for rank, m in enumerate(merges or ()):
+            parts = m.split(" ")
+            if len(parts) == 2:
+                self._merges[(parts[0], parts[1])] = rank
+        self._max_tok_len = max((len(t) for t in self.tokens if len(t) <= 32), default=1)
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        ids: list[int] = []
+        if add_special_tokens and self.bos_token_id is not None:
+            ids.append(int(self.bos_token_id))
+        if not text:
+            return ids
+        norm = text.replace(" ", self._space_marker).replace("\n", "Ċ" if self._space_marker == "Ġ" else "\n")
+        if self._space_marker == "▁" and not norm.startswith("▁"):
+            norm = "▁" + norm
+
+        # Greedy longest-match over GGUF vocab (fast O(N) & guaranteed valid GGUF token IDs)
+        i = 0
+        n = len(norm)
+        while i < n:
+            matched_id = None
+            max_end = min(n, i + self._max_tok_len)
+            for end in range(max_end, i, -1):
+                sub = norm[i:end]
+                tid = self.vocab.get(sub)
+                if tid is not None:
+                    matched_id = tid
+                    i = end
+                    break
+            if matched_id is not None:
+                ids.append(matched_id)
+            else:
+                # Byte fallback (<0xXX>) or skip
+                b = norm[i].encode("utf-8")
+                for byte_val in b:
+                    btok = f"<0x{byte_val:02X}>"
+                    ids.append(self.vocab.get(btok, 0))
+                i += 1
+        return ids
+
+    def decode(self, ids: list[int]) -> str:
+        pieces: list[str] = []
+        for tid in ids:
+            if 0 <= int(tid) < len(self.tokens):
+                pieces.append(self.tokens[int(tid)])
+        s = "".join(pieces)
+        s = s.replace("Ġ", " ").replace("▁", " ").replace("Ċ", "\n")
+        return s
+
+
+class _SiliconGGUFAttention(nn.Module):
+    def __init__(
+        self,
+        hidden_size: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int,
+        rope_theta: float,
+        rope_traditional: bool = False,
+    ) -> None:
+        super().__init__()
+        self.num_heads = num_heads
+        self.num_kv_heads = num_kv_heads
+        self.head_dim = head_dim
+        self.scale = head_dim ** -0.5
+        self.q_proj: nn.Module = nn.Linear(hidden_size, num_heads * head_dim, bias=False)
+        self.k_proj: nn.Module = nn.Linear(hidden_size, num_kv_heads * head_dim, bias=False)
+        self.v_proj: nn.Module = nn.Linear(hidden_size, num_kv_heads * head_dim, bias=False)
+        self.o_proj: nn.Module = nn.Linear(num_heads * head_dim, hidden_size, bias=False)
+        self.q_norm: nn.RMSNorm | None = None
+        self.k_norm: nn.RMSNorm | None = None
+        self.rope = nn.RoPE(head_dim, traditional=rope_traditional, base=rope_theta)
+
+    def __call__(self, x: mx.array, mask: Any = None, cache: Any = None) -> mx.array:
+        B, L, _ = x.shape
+        q = self.q_proj(x).reshape(B, L, self.num_heads, self.head_dim)
+        k = self.k_proj(x).reshape(B, L, self.num_kv_heads, self.head_dim)
+        v = self.v_proj(x).reshape(B, L, self.num_kv_heads, self.head_dim)
+        if self.q_norm is not None:
+            q = self.q_norm(q)
+        if self.k_norm is not None:
+            k = self.k_norm(k)
+        q = q.transpose(0, 2, 1, 3)
+        k = k.transpose(0, 2, 1, 3)
+        v = v.transpose(0, 2, 1, 3)
+        if cache is not None:
+            q = self.rope(q, offset=cache.offset)
+            k = self.rope(k, offset=cache.offset)
+            k, v = cache.update_and_fetch(k, v)
+        else:
+            q = self.rope(q)
+            k = self.rope(k)
+        out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
+        out = out.transpose(0, 2, 1, 3).reshape(B, L, self.num_heads * self.head_dim)
+        return self.o_proj(out)
+
+
+class _SiliconGGUFMLP(nn.Module):
+    def __init__(self, hidden_size: int, intermediate_size: int) -> None:
+        super().__init__()
+        self.gate_proj: nn.Module = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.up_proj: nn.Module = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.down_proj: nn.Module = nn.Linear(intermediate_size, hidden_size, bias=False)
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
+
+
+class _SiliconGGUFBlock(nn.Module):
+    def __init__(
+        self,
+        hidden_size: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int,
+        intermediate_size: int,
+        rope_theta: float,
+        rms_norm_eps: float,
+        rope_traditional: bool = False,
+    ) -> None:
+        super().__init__()
+        self.input_layernorm = nn.RMSNorm(hidden_size, eps=rms_norm_eps)
+        self.self_attn = _SiliconGGUFAttention(
+            hidden_size, num_heads, num_kv_heads, head_dim, rope_theta, rope_traditional=rope_traditional
+        )
+        self.post_attention_layernorm = nn.RMSNorm(hidden_size, eps=rms_norm_eps)
+        self.mlp = _SiliconGGUFMLP(hidden_size, intermediate_size)
+
+    def __call__(self, x: mx.array, mask: Any = None, cache: Any = None) -> mx.array:
+        h = x + self.self_attn(self.input_layernorm(x), mask=mask, cache=cache)
+        return h + self.mlp(self.post_attention_layernorm(h))
+
+
+class _SiliconGGUFInnerModel(nn.Module):
+    def __init__(
+        self,
+        vocab_size: int,
+        hidden_size: int,
+        num_layers: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int,
+        intermediate_size: int,
+        rope_theta: float,
+        rms_norm_eps: float,
+        rope_traditional: bool = False,
+    ) -> None:
+        super().__init__()
+        self.embed_tokens: nn.Module = nn.Embedding(vocab_size, hidden_size)
+        self.layers = [
+            _SiliconGGUFBlock(
+                hidden_size,
+                num_heads,
+                num_kv_heads,
+                head_dim,
+                intermediate_size,
+                rope_theta,
+                rms_norm_eps,
+                rope_traditional=rope_traditional,
+            )
+            for _ in range(num_layers)
+        ]
+        self.norm = nn.RMSNorm(hidden_size, eps=rms_norm_eps)
+
+    def __call__(self, inputs: mx.array, cache: Any = None) -> mx.array:
+        h = self.embed_tokens(inputs)
+        if cache is None:
+            cache = [None] * len(self.layers)
+        mask = "causal" if h.shape[1] > 1 else None
+        for ly, c in zip(self.layers, cache):
+            h = ly(h, mask=mask, cache=c)
+        return self.norm(h)
+
+
+class _SiliconGGUFTransformer(nn.Module):
+    """Native SiliconLLM + MLX Transformer for zero-proxy GGUF execution."""
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int,
+        hidden_size: int,
+        num_layers: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int,
+        intermediate_size: int,
+        rope_theta: float,
+        rms_norm_eps: float,
+        arch: str = "llama",
+    ) -> None:
+        super().__init__()
+        self.model_type = arch
+        self.tie_word_embeddings = False
+        rope_traditional = arch.lower() in ("llama", "nanbeige", "mistral", "codellama", "yi", "deepseek", "internlm2")
+        self.model = _SiliconGGUFInnerModel(
+            vocab_size=vocab_size,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            num_heads=num_heads,
+            num_kv_heads=num_kv_heads,
+            head_dim=head_dim,
+            intermediate_size=intermediate_size,
+            rope_theta=rope_theta,
+            rms_norm_eps=rms_norm_eps,
+            rope_traditional=rope_traditional,
+        )
+        self.lm_head: nn.Module | None = None
+
+    @property
+    def layers(self):
+        return self.model.layers
+
+    def make_cache(self):
+        from mlx_lm.models.cache import KVCache
+
+        return [KVCache() for _ in self.model.layers]
+
+    def __call__(self, inputs: mx.array, cache: Any = None) -> mx.array:
+        h = self.model(inputs, cache=cache)
+        if self.lm_head is not None:
+            return self.lm_head(h)
+        return self.model.embed_tokens.as_linear(h)

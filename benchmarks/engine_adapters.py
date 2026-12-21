@@ -388,7 +388,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.0.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.1.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
@@ -396,7 +396,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         payload = json.loads(m.group(1))
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.0.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.1.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -414,7 +414,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.0.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_cpp", "5.1.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
@@ -447,8 +447,8 @@ max_new = int(sys.argv[4])
 cfg_path = Path(model_dir) / "config.json"
 cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
 mtype = str(cfg.get("model_type", "")).lower()
-if mtype not in ("llama", "qwen2", "qwen3", "mistral"):
-    raise RuntimeError(f"unsupported model_type={mtype} for Metal 4 v5 dense Llama/Qwen2/Qwen3 shader (MoE/SSM routed to siliconllm_v5_universal)")
+if mtype not in ("llama", "qwen2", "qwen3", "mistral", "phi3"):
+    raise RuntimeError(f"unsupported model_type={mtype} for Metal 4 v5.1 dense Llama/Qwen2/Qwen3/Phi-4 shader (MoE/SSM routed to siliconllm_v5_universal)")
 
 t0 = time.perf_counter()
 tok = AutoTokenizer.from_pretrained(model_dir)
@@ -501,7 +501,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.0.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = "UNSUPPORTED_ARCH" if any(k in err.lower() for k in ["keyerror", "unsupported", "q_norm", "switch_mlp"]) else _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
@@ -509,7 +509,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         payload = json.loads(m.group(1))
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.0.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -527,7 +527,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.0.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
@@ -957,7 +957,7 @@ def _launch_openai_server(
         ]
         proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT)
         log_fp.close()
-        return proc, base_url, model_id, f"5.0.0-paged-cb-{kv_quant}", log_path
+        return proc, base_url, model_id, f"5.1.0-paged-cb-{kv_quant}", log_path
 
     if engine == "llama_server":
         _, srv_bin, env = _find_llama_binaries()
@@ -1608,6 +1608,7 @@ with IOReportMonitor() as mon:
             "cold_load_ms": round(cold_ms, 1),
             "mean_accept_len": round(float(res.mean_accept_len), 3),
             "extra_weight_bytes": int(res.extra_weight_bytes),
+            "spec_backend": str(getattr(res, "backend", "mlx_bitplane")),
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -1626,7 +1627,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.0.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.1.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
@@ -1634,7 +1635,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         payload = json.loads(m.group(1))
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.0.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.1.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -1650,11 +1651,12 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             rec["output_preview"] = row["output_preview"]
             rec["mean_accept_len"] = row["mean_accept_len"]
             rec["extra_weight_bytes"] = row["extra_weight_bytes"]
+            rec["spec_backend"] = row.get("spec_backend", "")
             _finalize_energy(rec, row["tel"], row["generated_tokens"])
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.0.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_v5_selfspec", "5.1.0-bitplane-spec", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
@@ -1815,14 +1817,7 @@ ir = comp.compile_mlx_dir(model_dir)
 ir_summary = ir.summary()
 
 t0 = time.perf_counter()
-try:
-    from mlx_lm import load as load_checkpoint
-    model, tokenizer = load_checkpoint(model_dir)
-except Exception as lm_err:
-    from mlx_vlm import load as load_vlm_checkpoint
-    raw_model, proc = load_vlm_checkpoint(model_dir)
-    model = getattr(raw_model, "language_model", raw_model)
-    tokenizer = getattr(proc, "tokenizer", proc)
+model, tokenizer, load_meta = comp.load_checkpoint_text_only(model_dir)
 bind_stats = comp.compile_and_bind(model, ir)
 cold_ms = (time.perf_counter() - t0) * 1000.0
 assert bind_stats.get("total_bound_ops", 0) > 0, f"compile_and_bind bound 0 ops: {bind_stats}"
@@ -1884,7 +1879,7 @@ with IOReportMonitor() as mon:
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
         })
-print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bind_stats": bind_stats, "rows": out_rows}))
+print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bind_stats": bind_stats, "load_meta": load_meta, "rows": out_rows}))
 """
         err_note = ""
         try:
@@ -1904,7 +1899,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                         config_id,
                         model_meta,
                         "siliconllm_v5_universal",
-                        "5.0.1-universal-bound",
+                        "5.1.0-universal-bound",
                         "mlx_4bit",
                         f"single_pp{plen}_tg{max_new_tokens}",
                     )
@@ -1925,6 +1920,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                     rec["output_preview"] = row["output_preview"]
                     rec["compiler_ir_nodes"] = payload["ir_summary"].get("num_nodes", 0)
                     rec["silicon_bound_ops"] = payload.get("bind_stats", {})
+                    rec["loader_backend"] = payload.get("load_meta", {}).get("loader_backend", "")
                     _finalize_energy(rec, row["tel"], row["generated_tokens"])
                     records.append(sanitize_value(rec))
                 return records
@@ -1938,7 +1934,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                 config_id,
                 model_meta,
                 "siliconllm_v5_universal",
-                "5.0.1-universal-bound",
+                "5.1.0-universal-bound",
                 fmt,
                 f"single_pp{plen}_tg{max_new_tokens}",
             )
@@ -1947,20 +1943,145 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
             records.append(sanitize_value(rec))
         return records
 
-    # GGUF-only checkpoints: compile IR via libgguf_loader.dylib, NEVER proxy to external runtimes!
+    # GGUF-only checkpoints: native C++20 NEON libgguf_loader.dylib + SiliconUniversalCompiler.load_and_bind_gguf!
+    # NEVER proxy to external competitor binaries; exotic/sharded GGUFs fall back honestly to UNSUPPORTED_ARCH.
     ir_nodes = 0
     ir_arch = str(model_meta.get("arch", "unknown"))
-    if gguf_dir is not None:
+    gguf_file = _pick_gguf_entry(gguf_dir) if gguf_dir is not None else None
+    if gguf_file is not None:
         try:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
             from compiler.mlx_tracer import SiliconUniversalCompiler
 
-            gguf_file = _pick_gguf_entry(gguf_dir)
-            if gguf_file is not None:
-                ir = SiliconUniversalCompiler().compile_gguf(gguf_file)
-                ir_nodes = len(ir.nodes)
-                ir_arch = ir.model_type
+            ir = SiliconUniversalCompiler().compile_gguf(gguf_file)
+            ir_nodes = len(ir.nodes)
+            ir_arch = ir.model_type
         except Exception:
             pass
+
+        if "00001-of-" not in gguf_file.name:
+            gguf_script = r"""
+import json, sys, time
+from pathlib import Path
+import mlx.core as mx
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
+from compiler.mlx_tracer import GGUFInspector, SiliconUniversalCompiler
+from telemetry_wrap import IOReportMonitor, make_standard_prompt, compute_itl_stats, hash_text
+
+gguf_path = sys.argv[2]
+prompt_lens = [int(x) for x in sys.argv[3].split(",")]
+max_new = int(sys.argv[4])
+
+insp = GGUFInspector(gguf_path)
+try:
+    info = insp.inspect()
+finally:
+    insp.close()
+
+arch_low = str(info.get("arch", "")).lower()
+if (
+    int(info.get("num_experts", 0)) > 1
+    or bool(info.get("has_ssm"))
+    or bool(info.get("has_mla"))
+    or bool(info.get("has_ternary"))
+    or int(info.get("loop_count", 1)) > 1
+    or bool(info.get("has_loopres"))
+    or "diffus" in arch_low
+    or "zaya" in arch_low
+):
+    raise NotImplementedError(f"native GGUF tensor execution unsupported for arch={arch_low} (MoE/SSM/Ternary/Diffusion)")
+
+comp = SiliconUniversalCompiler()
+t0 = time.perf_counter()
+model, tokenizer, ir, bind_stats = comp.load_and_bind_gguf(gguf_path)
+cold_ms = (time.perf_counter() - t0) * 1000.0
+assert bind_stats.get("total_bound_ops", 0) > 0, f"load_and_bind_gguf bound 0 ops: {bind_stats}"
+
+raw_eos = getattr(tokenizer, "eos_token_ids", None)
+if isinstance(raw_eos, (list, tuple, set)):
+    eos_ids = {int(x) for x in raw_eos if x is not None}
+elif raw_eos is not None:
+    eos_ids = {int(raw_eos)}
+else:
+    eos_ids = set()
+if getattr(tokenizer, "eos_token_id", None) is not None:
+    eos_ids.add(int(tokenizer.eos_token_id))
+
+warm_ids = tokenizer.encode("Warmup SiliconLLM v5.1 native GGUF bound kernels.")
+_ = comp.generate_greedy(model, warm_ids, max_new_tokens=8, eos_token_ids=eos_ids)
+mx.synchronize()
+
+out_rows = []
+with IOReportMonitor() as mon:
+    for plen in prompt_lens:
+        prompt = make_standard_prompt(plen)
+        p_ids = list(tokenizer.encode(prompt))
+        mx.synchronize()
+        mon.begin()
+        res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
+        tel = mon.end(generated_tokens=res["generated_tokens"])
+        txt = tokenizer.decode(res["generated_ids"])
+        itl = compute_itl_stats(res["tok_times"])
+        out_rows.append({
+            "prompt_target": plen,
+            "prompt_tokens": res["prompt_tokens"],
+            "generated_tokens": res["generated_tokens"],
+            "prefill_tok_s": res["prefill_tok_s"],
+            "decode_tok_s": res["decode_tok_s"],
+            "ttft_ms": res["ttft_ms"],
+            "itl": itl,
+            "cold_load_ms": round(cold_ms, 1),
+            "output_sha256_prefix": hash_text(txt),
+            "output_preview": txt[:96].replace("\n", " "),
+            "tel": tel,
+        })
+print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir.summary(), "bind_stats": bind_stats, "rows": out_rows}))
+"""
+            try:
+                proc_g = subprocess.run(
+                    [py_bin, "-c", gguf_script, str(ROOT), str(gguf_file), ",".join(map(str, prompt_lengths)), str(max_new_tokens)],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                )
+                mg = re.search(r"__JSON_RESULT__(\{.*\})", proc_g.stdout)
+                if proc_g.returncode == 0 and mg:
+                    payload_g = json.loads(mg.group(1))
+                    g_records: list[dict[str, Any]] = []
+                    for row in payload_g["rows"]:
+                        plen = row["prompt_target"]
+                        rec = _base_record(
+                            config_id,
+                            model_meta,
+                            "siliconllm_v5_universal",
+                            "5.1.0-universal-gguf-native",
+                            "gguf_q4",
+                            f"single_pp{plen}_tg{max_new_tokens}",
+                        )
+                        rec["status"] = "PASS" if int(row["generated_tokens"]) >= 16 else "ERROR"
+                        if rec["status"] != "PASS":
+                            rec["error_note"] = f"early EOS ({row['generated_tokens']} tokens)"
+                        rec["prefill_tok_s"] = row["prefill_tok_s"]
+                        rec["decode_tok_s"] = row["decode_tok_s"]
+                        rec["aggregate_tok_s"] = row["decode_tok_s"]
+                        rec["per_user_tok_s"] = row["decode_tok_s"]
+                        rec["ttft_ms"] = row["ttft_ms"]
+                        rec["ttft_p50_ms"] = row["ttft_ms"]
+                        rec.update(row["itl"])
+                        rec["cold_load_ms"] = row["cold_load_ms"]
+                        rec["prompt_tokens"] = row["prompt_tokens"]
+                        rec["generated_tokens"] = row["generated_tokens"]
+                        rec["output_sha256_prefix"] = row["output_sha256_prefix"]
+                        rec["output_preview"] = row["output_preview"]
+                        rec["compiler_ir_nodes"] = payload_g["ir_summary"].get("num_nodes", ir_nodes)
+                        rec["silicon_bound_ops"] = payload_g.get("bind_stats", {})
+                        _finalize_energy(rec, row["tel"], row["generated_tokens"])
+                        g_records.append(sanitize_value(rec))
+                    return g_records
+            except Exception:
+                pass
 
     records = []
     for plen in prompt_lengths:
@@ -1968,7 +2089,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
             config_id,
             model_meta,
             "siliconllm_v5_universal",
-            "5.0.1-universal-bound",
+            "5.1.0-universal-bound",
             fmt,
             f"single_pp{plen}_tg{max_new_tokens}",
         )
@@ -1976,7 +2097,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
         rec["compiler_ir_nodes"] = ir_nodes
         rec["error_note"] = (
             f"GGUF IR compiled ({ir_nodes} nodes, arch={ir_arch}); "
-            "native full-graph GGUF tensor execution pending (never proxied to llama.cpp)"
+            "exotic/sharded GGUF tensor execution pending (zero external runtime proxy)"
         )
         records.append(sanitize_value(rec))
     return records

@@ -1,8 +1,10 @@
-"""Zero-MLX Apple Silicon Hardware Telemetry, Peak RSS, Swap & Prompt Utilities.
+"""Zero-MLX Apple Silicon Hardware Telemetry, Peak RSS, Swap, VM Compressor & Prompt Utilities.
 
 Provides identical hardware observability (`libIOReport` GPU/ANE/CPU/Package Watts,
-GPU DVFS MHz & active residency, IOAccel bytes/util, peak process-tree RSS, macOS
-`vm_stat` swapouts delta, and percentile latency math) across ALL competitor engines
+GPU DVFS MHz & active residency, CLTM thermal throttling, AFR fabric residency,
+CS Throttler counters, IOAccelerator PerformanceStatistics, Mach `rusage_info_v6`
+physical/neural footprint & CPU IPC, full `vm_stat` WKdm compressor deltas,
+20ms time-series curves, and percentile latency math) across ALL competitor engines
 without importing MLX or polluting isolated competitor environments.
 """
 from __future__ import annotations
@@ -125,14 +127,57 @@ def compute_itl_stats(token_timestamps_s: list[float]) -> dict[str, float]:
     }
 
 
-def read_vm_swapouts() -> int:
-    """Return cumulative macOS swapouts counter from `vm_stat`."""
+def read_full_vm_stats() -> dict[str, Any]:
+    """Read macOS `vm_stat` counters + `kern.memorystatus_vm_pressure_level`."""
+    stats: dict[str, Any] = {
+        "page_size": 16384,
+        "swapins": 0,
+        "swapouts": 0,
+        "compressions": 0,
+        "decompressions": 0,
+        "compressor_occupied_pages": 0,
+        "pageins": 0,
+        "pageouts": 0,
+        "wired_pages": 0,
+        "vm_pressure_level": 1,
+    }
     try:
         out = subprocess.check_output(["vm_stat"], text=True, timeout=5)
-        m = re.search(r"Swapouts:\s+(\d+)", out)
-        return int(m.group(1)) if m else 0
+        m_ps = re.search(r"page size of (\d+) bytes", out)
+        if m_ps:
+            stats["page_size"] = int(m_ps.group(1))
+        patterns = {
+            "swapins": r"Swapins:\s+(\d+)",
+            "swapouts": r"Swapouts:\s+(\d+)",
+            "compressions": r"Compressions:\s+(\d+)",
+            "decompressions": r"Decompressions:\s+(\d+)",
+            "compressor_occupied_pages": r"Pages occupied by compressor:\s+(\d+)",
+            "pageins": r"Pageins:\s+(\d+)",
+            "pageouts": r"Pageouts:\s+(\d+)",
+            "wired_pages": r"Pages wired down:\s+(\d+)",
+        }
+        for key, pat in patterns.items():
+            m = re.search(pat, out)
+            if m:
+                stats[key] = int(m.group(1))
     except Exception:
-        return 0
+        pass
+    try:
+        pl = subprocess.check_output(
+            ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        stats["vm_pressure_level"] = int(pl)
+    except Exception:
+        pass
+    return stats
+
+
+def read_vm_swapouts() -> int:
+    """Return cumulative macOS swapouts counter from `vm_stat`."""
+    return int(read_full_vm_stats().get("swapouts", 0))
 
 
 def get_hardware_profile() -> dict[str, Any]:
@@ -165,18 +210,39 @@ def get_hardware_profile() -> dict[str, Any]:
 
 
 class IOReportMonitor:
-    """Zero-MLX, zero-sudo `libIOReport` + `vm_stat` + external PID peak RSS monitor."""
+    """Zero-MLX, zero-sudo `libIOReport` + Mach `rusage_info_v6` + `vm_stat` + peak RSS monitor."""
 
-    def __init__(self, dylib_path: Path = DEFAULT_DYLIB) -> None:
+    def __init__(
+        self,
+        dylib_path: Path = DEFAULT_DYLIB,
+        capture_timeseries: bool | None = None,
+        capture_memory_dump: bool | None = None,
+    ) -> None:
         self._lib = None
         self._ctx = None
-        self._swap0 = 0
+        self._has_begin_ex = False
+        self._has_end_ex = False
+        self._has_rusage_snap = False
+        self._vm0: dict[str, Any] = {}
+        self._rusage0: dict[int, dict[str, Any]] = {}
         self._t0 = 0.0
         self._rss_peak_bytes = 0
         self._rss_stop = threading.Event()
         self._rss_thread: threading.Thread | None = None
         self._watch_pids: set[int] = set()
         self._pid_lock = threading.Lock()
+
+        self.capture_timeseries = (
+            capture_timeseries
+            if capture_timeseries is not None
+            else (os.environ.get("SILICON_CAPTURE_TIMESERIES", "0") == "1")
+        )
+        self.capture_memory_dump = (
+            capture_memory_dump
+            if capture_memory_dump is not None
+            else (os.environ.get("SILICON_DUMP_MEMORY", "0") == "1")
+        )
+
         try:
             lib = ctypes.CDLL(str(dylib_path))
             lib.silicon_telemetry_create.restype = ctypes.c_void_p
@@ -184,6 +250,22 @@ class IOReportMonitor:
             lib.silicon_telemetry_end_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
             lib.silicon_telemetry_end_json.restype = ctypes.c_int
             lib.silicon_telemetry_destroy.argtypes = [ctypes.c_void_p]
+            if hasattr(lib, "silicon_telemetry_begin_ex"):
+                lib.silicon_telemetry_begin_ex.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                self._has_begin_ex = True
+            if hasattr(lib, "silicon_telemetry_end_json_ex"):
+                lib.silicon_telemetry_end_json_ex.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                ]
+                lib.silicon_telemetry_end_json_ex.restype = ctypes.c_int
+                self._has_end_ex = True
+            if hasattr(lib, "silicon_rusage_snapshot_json"):
+                lib.silicon_rusage_snapshot_json.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+                lib.silicon_rusage_snapshot_json.restype = ctypes.c_int
+                self._has_rusage_snap = True
             ctx = lib.silicon_telemetry_create()
             if ctx:
                 self._lib = lib
@@ -208,24 +290,42 @@ class IOReportMonitor:
         with self._pid_lock:
             self._watch_pids.add(int(pid))
 
+    def _snapshot_pid_rusage(self, pid: int) -> dict[str, Any] | None:
+        if not (self._lib and self._has_rusage_snap):
+            return None
+        buf = ctypes.create_string_buffer(4096)
+        n = self._lib.silicon_rusage_snapshot_json(int(pid), buf, 4096)
+        if n > 0:
+            try:
+                return json.loads(buf.value.decode("utf-8"))
+            except Exception:
+                return None
+        return None
+
+    def _collect_tree_pids(self) -> list[int]:
+        with self._pid_lock:
+            roots = list(self._watch_pids)
+        seen: set[int] = set()
+        out: list[int] = []
+        for pid in roots:
+            try:
+                p = psutil.Process(pid)
+                for proc in [p] + p.children(recursive=True):
+                    if proc.pid not in seen:
+                        seen.add(proc.pid)
+                        out.append(proc.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                if pid not in seen:
+                    seen.add(pid)
+                    out.append(pid)
+        return out
+
     def _poll_rss(self) -> None:
         while not self._rss_stop.is_set():
             total = 0
-            with self._pid_lock:
-                pids = list(self._watch_pids)
-            seen: set[int] = set()
-            for pid in pids:
+            for pid in self._collect_tree_pids():
                 try:
-                    p = psutil.Process(pid)
-                    procs = [p] + p.children(recursive=True)
-                    for proc in procs:
-                        if proc.pid in seen:
-                            continue
-                        seen.add(proc.pid)
-                        try:
-                            total += proc.memory_info().rss
-                        except (psutil.NoSuchProcess, psutil.AccessDenied):
-                            pass
+                    total += psutil.Process(pid).memory_info().rss
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
             if total > self._rss_peak_bytes:
@@ -240,24 +340,77 @@ class IOReportMonitor:
 
     def begin(self, watch_pids: list[int] | None = None) -> None:
         self._stop_rss_poller()
+        pids_list = [int(p) for p in (watch_pids or [os.getpid()])]
         with self._pid_lock:
-            self._watch_pids = set(int(p) for p in (watch_pids or [os.getpid()]))
+            self._watch_pids = set(pids_list)
         self._rss_peak_bytes = 0
+        self._rusage0 = {}
+        for pid in self._collect_tree_pids():
+            snap = self._snapshot_pid_rusage(pid)
+            if snap:
+                self._rusage0[pid] = snap
+
         self._rss_stop.clear()
         self._rss_thread = threading.Thread(target=self._poll_rss, daemon=True)
         self._rss_thread.start()
-        self._swap0 = read_vm_swapouts()
+        self._vm0 = read_full_vm_stats()
         self._t0 = time.perf_counter()
         if self._lib and self._ctx:
-            self._lib.silicon_telemetry_begin(self._ctx)
+            if self._has_begin_ex:
+                self._lib.silicon_telemetry_begin_ex(self._ctx, pids_list[0])
+            else:
+                self._lib.silicon_telemetry_begin(self._ctx)
 
     def end(self, generated_tokens: int = 0) -> dict[str, Any]:
         dt_wall = max(1e-6, time.perf_counter() - self._t0)
-        swap1 = read_vm_swapouts()
+        vm1 = read_full_vm_stats()
+
+        # Optional memory dump right before ending telemetry
+        mem_dump: dict[str, Any] | None = None
+        if self.capture_memory_dump:
+            try:
+                from forensics_profiler import capture_process_memory_dump
+
+                pids = self._collect_tree_pids()
+                if pids:
+                    mem_dump = capture_process_memory_dump(pids[0], include_raw_text=False)
+            except Exception:
+                mem_dump = None
+
+        # Aggregate process-tree rusage_info_v6 deltas across all watched PIDs
+        tree_phys_peak = 0
+        tree_neural_peak = 0
+        tree_instr_delta = 0
+        tree_cycles_delta = 0
+        tree_pinstr_delta = 0
+        tree_pcycles_delta = 0
+        tree_disk_read = 0
+        tree_disk_write = 0
+        for pid in self._collect_tree_pids():
+            snap1 = self._snapshot_pid_rusage(pid)
+            if not snap1:
+                continue
+            tree_phys_peak += int(snap1.get("phys_footprint_peak_bytes", 0))
+            tree_neural_peak += int(snap1.get("neural_footprint_peak_bytes", 0))
+            snap0 = self._rusage0.get(pid)
+            if snap0:
+                tree_instr_delta += max(0, int(snap1.get("instructions", 0)) - int(snap0.get("instructions", 0)))
+                tree_cycles_delta += max(0, int(snap1.get("cycles", 0)) - int(snap0.get("cycles", 0)))
+                tree_pinstr_delta += max(0, int(snap1.get("pinstructions", 0)) - int(snap0.get("pinstructions", 0)))
+                tree_pcycles_delta += max(0, int(snap1.get("pcycles", 0)) - int(snap0.get("pcycles", 0)))
+                tree_disk_read += max(0, int(snap1.get("disk_bytes_read", 0)) - int(snap0.get("disk_bytes_read", 0)))
+                tree_disk_write += max(0, int(snap1.get("disk_bytes_written", 0)) - int(snap0.get("disk_bytes_written", 0)))
+
         raw: dict[str, Any] = {}
         if self._lib and self._ctx:
-            buf = ctypes.create_string_buffer(65536)
-            n = self._lib.silicon_telemetry_end_json(self._ctx, buf, 65536)
+            buf_size = 262144
+            buf = ctypes.create_string_buffer(buf_size)
+            if self._has_end_ex:
+                n = self._lib.silicon_telemetry_end_json_ex(
+                    self._ctx, buf, buf_size, 1 if self.capture_timeseries else 0
+                )
+            else:
+                n = self._lib.silicon_telemetry_end_json(self._ctx, buf, buf_size)
             if n > 0:
                 try:
                     raw = json.loads(buf.value.decode("utf-8"))
@@ -267,6 +420,8 @@ class IOReportMonitor:
 
         elapsed = float(raw.get("elapsed_sec", dt_wall))
         gpu_w = float(raw.get("gpu_watts", 0.0))
+        gpu_core_w = float(raw.get("gpu_core_watts", gpu_w))
+        gpu_sram_w = float(raw.get("gpu_sram_watts", 0.0))
         ane_w = float(raw.get("ane_watts", 0.0))
         cpu_w = float(raw.get("cpu_watts", 0.0))
         dram_w = float(raw.get("dram_watts", 0.0))
@@ -276,7 +431,22 @@ class IOReportMonitor:
 
         gpu_mj_tok = (gpu_j * 1000.0 / generated_tokens) if generated_tokens > 0 else 0.0
         pkg_mj_tok = (pkg_j * 1000.0 / generated_tokens) if generated_tokens > 0 else 0.0
-        return {
+
+        # Prefer tree-aggregated rusage_v6 if non-zero, else fallback to single-PID native fields
+        phys_peak_b = tree_phys_peak or int(raw.get("phys_footprint_peak_bytes", 0))
+        neural_peak_b = tree_neural_peak or int(raw.get("neural_footprint_peak_bytes", 0))
+        instr_delta = tree_instr_delta or int(raw.get("cpu_instructions_delta", 0))
+        cycles_delta = tree_cycles_delta or int(raw.get("cpu_cycles_delta", 0))
+        disk_read_b = tree_disk_read or int(raw.get("disk_bytes_read_delta", 0))
+        disk_write_b = tree_disk_write or int(raw.get("disk_bytes_written_delta", 0))
+
+        cpu_ipc = (instr_delta / cycles_delta) if cycles_delta > 0 else float(raw.get("cpu_ipc", 0.0))
+        pcore_ipc = (tree_pinstr_delta / tree_pcycles_delta) if tree_pcycles_delta > 0 else float(raw.get("pcore_ipc", 0.0))
+        instr_per_tok = (instr_delta / generated_tokens) if generated_tokens > 0 else 0.0
+
+        ps = int(vm1.get("page_size", 16384))
+        out: dict[str, Any] = {
+            # Legacy 100% backward-compatible fields
             "telemetry_elapsed_sec": round(elapsed, 4),
             "gpu_watts": round(gpu_w, 3),
             "ane_watts": round(ane_w, 3),
@@ -292,8 +462,52 @@ class IOReportMonitor:
             "ioaccel_device_util_pct": float(raw.get("ioaccel_device_util_pct", 0.0)),
             "ioaccel_in_use_mib": round(float(raw.get("ioaccel_in_use_bytes", 0.0)) / (1024 ** 2), 1),
             "peak_rss_mib": round(self._rss_peak_bytes / (1024 ** 2), 1),
-            "swapouts_delta": max(0, swap1 - self._swap0),
+            "swapouts_delta": max(0, int(vm1.get("swapouts", 0)) - int(self._vm0.get("swapouts", 0))),
+            # Enriched IOReport + IOAccelerator + DVFS fields
+            "gpu_core_watts": round(gpu_core_w, 3),
+            "gpu_sram_watts": round(gpu_sram_w, 3),
+            "gpu_min_freq_mhz": round(float(raw.get("gpu_min_freq_mhz", 0.0)), 1),
+            "gpu_p10_freq_mhz": round(float(raw.get("gpu_p10_freq_mhz", 0.0)), 1),
+            "gpu_max_watts": round(float(raw.get("gpu_max_watts", 0.0)), 3),
+            "gpu_pstates_pct": {
+                k: round(float(v), 2) for k, v in (raw.get("gpu_pstates_pct") or {}).items()
+            },
+            "gpu_thermal_throttled_pct": round(float(raw.get("gpu_thermal_throttled_pct", 0.0)), 2),
+            "afr_active_pct": round(float(raw.get("afr_active_pct", 0.0)), 2),
+            "gpu_throttle_events": raw.get("gpu_throttle_events") or {},
+            "gpu_throttle_events_total": int(raw.get("gpu_throttle_events_total", 0)),
+            "ioaccel_alloc_mib": round(float(raw.get("ioaccel_alloc_sys_bytes", 0.0)) / (1024 ** 2), 1),
+            "ioaccel_driver_mib": round(float(raw.get("ioaccel_driver_bytes", 0.0)) / (1024 ** 2), 1),
+            "ioaccel_recovery_delta": int(raw.get("ioaccel_recovery_delta", 0)),
+            "cpu_cluster_active_pct": {
+                k: round(float(v), 1) for k, v in (raw.get("cpu_cluster_active_pct") or {}).items()
+            },
+            "raw_rail_watts": {
+                k: round(float(v), 3) for k, v in (raw.get("raw_rail_watts") or {}).items()
+            },
+            # Mach rusage_info_v6 process-tree counters
+            "phys_footprint_peak_mib": round(phys_peak_b / (1024 ** 2), 1),
+            "neural_footprint_peak_mib": round(neural_peak_b / (1024 ** 2), 1),
+            "cpu_ipc": round(cpu_ipc, 3),
+            "pcore_ipc": round(pcore_ipc, 3),
+            "cpu_instructions_per_tok": round(instr_per_tok, 1),
+            "disk_read_mib_delta": round(disk_read_b / (1024 ** 2), 2),
+            "disk_write_mib_delta": round(disk_write_b / (1024 ** 2), 2),
+            # Full vm_stat + WKdm compressor + memory pressure counters
+            "swapins_delta": max(0, int(vm1.get("swapins", 0)) - int(self._vm0.get("swapins", 0))),
+            "compressions_delta": max(0, int(vm1.get("compressions", 0)) - int(self._vm0.get("compressions", 0))),
+            "decompressions_delta": max(0, int(vm1.get("decompressions", 0)) - int(self._vm0.get("decompressions", 0))),
+            "compressor_occupied_mib": round((int(vm1.get("compressor_occupied_pages", 0)) * ps) / (1024 ** 2), 1),
+            "pageins_delta": max(0, int(vm1.get("pageins", 0)) - int(self._vm0.get("pageins", 0))),
+            "pageouts_delta": max(0, int(vm1.get("pageouts", 0)) - int(self._vm0.get("pageouts", 0))),
+            "wired_system_mib": round((int(vm1.get("wired_pages", 0)) * ps) / (1024 ** 2), 1),
+            "vm_pressure_level": int(vm1.get("vm_pressure_level", 1)),
         }
+        if self.capture_timeseries and "timeseries" in raw:
+            out["timeseries"] = raw["timeseries"]
+        if mem_dump is not None:
+            out["memory_dump"] = mem_dump
+        return out
 
 
 def hash_text(text: str) -> str:

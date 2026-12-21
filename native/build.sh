@@ -49,9 +49,9 @@ clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
   -lmlx -L. -luma_engram \
   silicon_engine.cpp -o libsilicon_engine.dylib
 
-clang++ -O3 -std=c++20 -fobjc-arc -shared \
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -fobjc-arc -shared \
   -Wl,-install_name,@rpath/libioreport_telemetry.dylib \
-  -framework Foundation -framework IOKit -L/usr/lib -lIOReport \
+  -framework Foundation -framework Metal -framework IOKit -L/usr/lib -lIOReport \
   ioreport_telemetry.mm -o libioreport_telemetry.dylib
 
 clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
@@ -97,5 +97,5 @@ clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -framework Foundation -framework Metal \
   nvme_expert_streamer.mm -o libnvme_streamer.dylib
 
-echo "Built all 12 native Apple Silicon v5.0 dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+echo "Built all 12 native Apple Silicon v5.1 dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
 ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib libbitplane_spec.dylib libgrammar_spec.dylib libgguf_loader.dylib libicb_graph_runner.dylib libnvme_streamer.dylib

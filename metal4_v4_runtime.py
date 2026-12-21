@@ -67,28 +67,43 @@ def load_safetensors_numpy(model_dir: str | Path) -> dict[str, np.ndarray]:
 
 
 def compute_rope_inv_freq(cfg: dict[str, Any]) -> np.ndarray:
-    """Compute RoPE inv_freq matching Hugging Face / mlx-lm (including Llama-3 scaling)."""
+    """Compute RoPE inv_freq matching Hugging Face / mlx-lm (Llama-3, Phi-3/4 longrope/su, linear)."""
     head_dim = int(cfg.get("head_dim") or (int(cfg["hidden_size"]) // int(cfg["num_attention_heads"])))
+    partial_factor = float(cfg.get("partial_rotary_factor", 1.0))
+    rot_dim = int(head_dim * partial_factor)
     theta = float(cfg.get("rope_theta", 10000.0))
-    inv_freq = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float64) / float(head_dim)))
+    inv_freq = 1.0 / (theta ** (np.arange(0, rot_dim, 2, dtype=np.float64) / float(rot_dim)))
 
     rope_scaling = cfg.get("rope_scaling")
-    if isinstance(rope_scaling, dict) and rope_scaling.get("rope_type") == "llama3":
-        factor = float(rope_scaling["factor"])
-        low_freq_factor = float(rope_scaling["low_freq_factor"])
-        high_freq_factor = float(rope_scaling["high_freq_factor"])
-        old_ctx = float(rope_scaling["original_max_position_embeddings"])
-        low_wavelen = old_ctx / low_freq_factor
-        high_wavelen = old_ctx / high_freq_factor
-        wavelens = 2.0 * np.pi / inv_freq
-        scaled = inv_freq.copy()
-        for i, wl in enumerate(wavelens):
-            if wl > low_wavelen:
-                scaled[i] = inv_freq[i] / factor
-            elif wl >= high_wavelen:
-                smooth = (old_ctx / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
-                scaled[i] = (1.0 - smooth) * inv_freq[i] / factor + smooth * inv_freq[i]
-        inv_freq = scaled
+    if isinstance(rope_scaling, dict):
+        rtype = rope_scaling.get("rope_type") or rope_scaling.get("type")
+        if rtype == "llama3":
+            factor = float(rope_scaling["factor"])
+            low_freq_factor = float(rope_scaling["low_freq_factor"])
+            high_freq_factor = float(rope_scaling["high_freq_factor"])
+            old_ctx = float(rope_scaling["original_max_position_embeddings"])
+            low_wavelen = old_ctx / low_freq_factor
+            high_wavelen = old_ctx / high_freq_factor
+            wavelens = 2.0 * np.pi / inv_freq
+            scaled = inv_freq.copy()
+            for i, wl in enumerate(wavelens):
+                if wl > low_wavelen:
+                    scaled[i] = inv_freq[i] / factor
+                elif wl >= high_wavelen:
+                    smooth = (old_ctx / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
+                    scaled[i] = (1.0 - smooth) * inv_freq[i] / factor + smooth * inv_freq[i]
+            inv_freq = scaled
+        elif rtype in ("longrope", "su"):
+            short_factor = rope_scaling.get("short_factor")
+            if short_factor is not None:
+                inv_freq = inv_freq / np.asarray(short_factor, dtype=np.float64)
+        elif rtype == "linear" and "factor" in rope_scaling:
+            inv_freq = inv_freq / float(rope_scaling["factor"])
+
+    if rot_dim < head_dim:
+        full = np.zeros((head_dim // 2,), dtype=np.float32)
+        full[: rot_dim // 2] = inv_freq.astype(np.float32)
+        return np.ascontiguousarray(full)
     return np.ascontiguousarray(inv_freq.astype(np.float32))
 
 
@@ -477,13 +492,22 @@ class Metal4V4Model:
         py_mmaps: dict[Path, tuple[Any, mmap.mmap]] = {}
         keep_tmp: list[np.ndarray] = []
 
-        def _resolve(name: str | None) -> tuple[int, int, Any]:
+        def _resolve_slice(
+            name: str | None,
+            row_start: int | None = None,
+            row_end: int | None = None,
+        ) -> tuple[int, int, Any]:
             if not name or name not in meta_index:
                 return (-1, 0, ct.c_void_p(0))
             sh_idx, rel_off, abs_off, dt, shape, fpath, nbytes = meta_index[name]
+            byte_delta = 0
+            if row_start is not None:
+                row_bytes = nbytes // int(shape[0])
+                byte_delta = int(row_start) * row_bytes
+            eff_rel_off = rel_off + byte_delta
             # Direct zero-copy / 1.0x aligned path for U32 weights (16B aligned) and F16 scales/biases/norms!
-            if sh_idx >= 0 and dt in ("U32", "F16", "I32", "F32", "U8") and (rel_off % 16 == 0 or dt != "U32"):
-                return (sh_idx, rel_off, ct.c_void_p(0))
+            if sh_idx >= 0 and dt in ("U32", "F16", "I32", "F32", "U8") and (eff_rel_off % 16 == 0 or dt != "U32"):
+                return (sh_idx, eff_rel_off, ct.c_void_p(0))
             # Convert BF16 -> FP16 (only small scales/biases/norms) using mmap slice (0 full-file copy)
             if fpath not in py_mmaps:
                 fh = fpath.open("rb")
@@ -496,8 +520,13 @@ class Metal4V4Model:
                 dt_map = {"U32": np.uint32, "I32": np.int32, "F16": np.float16, "F32": np.float32, "U8": np.uint8}
                 arr = np.ascontiguousarray(np.frombuffer(mv, dtype=dt_map[dt]).reshape(shape))
             mv.release()
+            if row_start is not None:
+                arr = np.ascontiguousarray(arr[row_start:row_end])
             keep_tmp.append(arr)
             return (-1, 0, _ptr(arr))
+
+        def _resolve(name: str | None) -> tuple[int, int, Any]:
+            return _resolve_slice(name)
 
         try:
             ew = _resolve("model.embed_tokens.weight")
@@ -524,43 +553,102 @@ class Metal4V4Model:
             )
             keep_tmp.clear()
 
+            q_dim = self.n_heads * self.head_dim
+            kv_dim = self.n_kv_heads * self.head_dim
+            inter_dim = self.intermediate_size
+
             for i in range(self.n_layers):
                 pfx = f"model.layers.{i}"
-                slot_names = [
-                    f"{pfx}.input_layernorm.weight",
-                    f"{pfx}.post_attention_layernorm.weight",
-                    f"{pfx}.self_attn.q_norm.weight",
-                    f"{pfx}.self_attn.k_norm.weight",
-                    f"{pfx}.self_attn.q_proj.weight",
-                    f"{pfx}.self_attn.q_proj.scales",
-                    f"{pfx}.self_attn.q_proj.biases",
-                    f"{pfx}.self_attn.q_proj.bias",
-                    f"{pfx}.self_attn.k_proj.weight",
-                    f"{pfx}.self_attn.k_proj.scales",
-                    f"{pfx}.self_attn.k_proj.biases",
-                    f"{pfx}.self_attn.k_proj.bias",
-                    f"{pfx}.self_attn.v_proj.weight",
-                    f"{pfx}.self_attn.v_proj.scales",
-                    f"{pfx}.self_attn.v_proj.biases",
-                    f"{pfx}.self_attn.v_proj.bias",
-                    f"{pfx}.self_attn.o_proj.weight",
-                    f"{pfx}.self_attn.o_proj.scales",
-                    f"{pfx}.self_attn.o_proj.biases",
-                    f"{pfx}.mlp.gate_proj.weight",
-                    f"{pfx}.mlp.gate_proj.scales",
-                    f"{pfx}.mlp.gate_proj.biases",
-                    f"{pfx}.mlp.up_proj.weight",
-                    f"{pfx}.mlp.up_proj.scales",
-                    f"{pfx}.mlp.up_proj.biases",
-                    f"{pfx}.mlp.down_proj.weight",
-                    f"{pfx}.mlp.down_proj.scales",
-                    f"{pfx}.mlp.down_proj.biases",
+                packed_qkv = (f"{pfx}.self_attn.q_proj.weight" not in meta_index) and (
+                    f"{pfx}.self_attn.qkv_proj.weight" in meta_index
+                )
+                packed_gu = (f"{pfx}.mlp.gate_proj.weight" not in meta_index) and (
+                    f"{pfx}.mlp.gate_up_proj.weight" in meta_index
+                )
+
+                if packed_qkv:
+                    q_slots = [
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.weight", 0, q_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.scales", 0, q_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.biases", 0, q_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.bias", 0, q_dim),
+                    ]
+                    k_slots = [
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.weight", q_dim, q_dim + kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.scales", q_dim, q_dim + kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.biases", q_dim, q_dim + kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.bias", q_dim, q_dim + kv_dim),
+                    ]
+                    v_slots = [
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.weight", q_dim + kv_dim, q_dim + 2 * kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.scales", q_dim + kv_dim, q_dim + 2 * kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.biases", q_dim + kv_dim, q_dim + 2 * kv_dim),
+                        _resolve_slice(f"{pfx}.self_attn.qkv_proj.bias", q_dim + kv_dim, q_dim + 2 * kv_dim),
+                    ]
+                else:
+                    q_slots = [
+                        _resolve(f"{pfx}.self_attn.q_proj.weight"),
+                        _resolve(f"{pfx}.self_attn.q_proj.scales"),
+                        _resolve(f"{pfx}.self_attn.q_proj.biases"),
+                        _resolve(f"{pfx}.self_attn.q_proj.bias"),
+                    ]
+                    k_slots = [
+                        _resolve(f"{pfx}.self_attn.k_proj.weight"),
+                        _resolve(f"{pfx}.self_attn.k_proj.scales"),
+                        _resolve(f"{pfx}.self_attn.k_proj.biases"),
+                        _resolve(f"{pfx}.self_attn.k_proj.bias"),
+                    ]
+                    v_slots = [
+                        _resolve(f"{pfx}.self_attn.v_proj.weight"),
+                        _resolve(f"{pfx}.self_attn.v_proj.scales"),
+                        _resolve(f"{pfx}.self_attn.v_proj.biases"),
+                        _resolve(f"{pfx}.self_attn.v_proj.bias"),
+                    ]
+
+                if packed_gu:
+                    g_slots = [
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.weight", 0, inter_dim),
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.scales", 0, inter_dim),
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.biases", 0, inter_dim),
+                    ]
+                    u_slots = [
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.weight", inter_dim, 2 * inter_dim),
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.scales", inter_dim, 2 * inter_dim),
+                        _resolve_slice(f"{pfx}.mlp.gate_up_proj.biases", inter_dim, 2 * inter_dim),
+                    ]
+                else:
+                    g_slots = [
+                        _resolve(f"{pfx}.mlp.gate_proj.weight"),
+                        _resolve(f"{pfx}.mlp.gate_proj.scales"),
+                        _resolve(f"{pfx}.mlp.gate_proj.biases"),
+                    ]
+                    u_slots = [
+                        _resolve(f"{pfx}.mlp.up_proj.weight"),
+                        _resolve(f"{pfx}.mlp.up_proj.scales"),
+                        _resolve(f"{pfx}.mlp.up_proj.biases"),
+                    ]
+
+                resolved = [
+                    _resolve(f"{pfx}.input_layernorm.weight"),
+                    _resolve(f"{pfx}.post_attention_layernorm.weight"),
+                    _resolve(f"{pfx}.self_attn.q_norm.weight"),
+                    _resolve(f"{pfx}.self_attn.k_norm.weight"),
+                    *q_slots,
+                    *k_slots,
+                    *v_slots,
+                    _resolve(f"{pfx}.self_attn.o_proj.weight"),
+                    _resolve(f"{pfx}.self_attn.o_proj.scales"),
+                    _resolve(f"{pfx}.self_attn.o_proj.biases"),
+                    *g_slots,
+                    *u_slots,
+                    _resolve(f"{pfx}.mlp.down_proj.weight"),
+                    _resolve(f"{pfx}.mlp.down_proj.scales"),
+                    _resolve(f"{pfx}.mlp.down_proj.biases"),
                 ]
                 sh_arr = (ct.c_int * 28)()
                 off_arr = (ct.c_uint64 * 28)()
                 ptr_arr = (ct.c_void_p * 28)()
-                for idx_s, sname in enumerate(slot_names):
-                    sh_i, off_i, ptr_i = _resolve(sname)
+                for idx_s, (sh_i, off_i, ptr_i) in enumerate(resolved):
                     sh_arr[idx_s] = sh_i
                     off_arr[idx_s] = off_i
                     ptr_arr[idx_s] = ptr_i

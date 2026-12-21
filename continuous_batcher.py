@@ -29,6 +29,7 @@ from collections import Counter, deque
 from concurrent.futures import Future
 import ctypes
 from dataclasses import dataclass, field
+import gc
 import json
 import math
 from pathlib import Path
@@ -41,13 +42,466 @@ import time
 from typing import Any, Callable, Iterable, Sequence
 
 import mlx.core as mx
+import mlx.nn as nn
+from mlx_lm.models.base import scaled_dot_product_attention
 from mlx_lm.models.cache import BatchKVCache, KVCache, create_causal_mask, dynamic_roll
 import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# Helpers & Model Introspection
+# Helpers, Compiled Kernels & In-Place QKV / GateUp+SwiGLU / RMSNorm Fusion
 # ---------------------------------------------------------------------------
+_COMPILED_RMS_CACHE: dict[float, Any] = {}
+_SCALE_ARR_CACHE: dict[float, mx.array] = {}
+
+
+def _get_scale_arr(scale: float) -> mx.array:
+    key = float(scale)
+    arr = _SCALE_ARR_CACHE.get(key)
+    if arr is None:
+        arr = mx.array([key], dtype=mx.float32)
+        mx.eval(arr)
+        _SCALE_ARR_CACHE[key] = arr
+    return arr
+
+
+@mx.compile
+def _compiled_split_swiglu(gu: mx.array) -> mx.array:
+    half = gu.shape[-1] // 2
+    g = gu[..., :half]
+    u = gu[..., half:]
+    return nn.silu(g) * u
+
+
+def _get_compiled_rms_norm(eps: float) -> Any:
+    key = float(eps)
+    fn = _COMPILED_RMS_CACHE.get(key)
+    if fn is None:
+        @mx.compile
+        def _rms_fn(x: mx.array, weight: mx.array) -> mx.array:
+            return mx.fast.rms_norm(x, weight, key)
+
+        _COMPILED_RMS_CACHE[key] = _rms_fn
+        fn = _rms_fn
+    return fn
+
+
+def _is_affine_qlinear(mod: Any) -> bool:
+    return (
+        isinstance(mod, nn.QuantizedLinear)
+        and getattr(mod, "mode", "affine") == "affine"
+        and ("weight" in mod)
+        and ("scales" in mod)
+    )
+
+
+class _CompiledRMSNorm(nn.Module):
+    """Compiled `mx.fast.rms_norm` drop-in replacement for `nn.RMSNorm`."""
+
+    def __init__(self, weight: mx.array, eps: float) -> None:
+        super().__init__()
+        self.weight = weight
+        self.eps = float(eps)
+        self._fn = _get_compiled_rms_norm(self.eps)
+        self._silicon_rms_compiled = True
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self._fn(x, self.weight)
+
+
+class _FusedQKVAttention(nn.Module):
+    """Single-dispatch fused QKV `mx.quantized_matmul` attention module (0 extra weight RAM)."""
+
+    def __init__(
+        self,
+        *,
+        qkv_w: mx.array,
+        qkv_s: mx.array,
+        qkv_zb: mx.array | None,
+        qkv_bias: mx.array | None,
+        bits: int,
+        group_size: int,
+        split_q: int,
+        split_qk: int,
+        n_heads: int,
+        n_kv_heads: int,
+        head_dim: int,
+        scale: float,
+        rope: Any,
+        o_proj: Any,
+        q_norm: Any | None = None,
+        k_norm: Any | None = None,
+    ) -> None:
+        super().__init__()
+        self._fused_qkv_w = qkv_w
+        self._fused_qkv_s = qkv_s
+        if qkv_zb is not None:
+            self._fused_qkv_zb = qkv_zb
+        else:
+            self._fused_qkv_zb = None
+        if qkv_bias is not None:
+            self._fused_qkv_bias = qkv_bias
+        else:
+            self._fused_qkv_bias = None
+        self._bits = int(bits)
+        self._gs = int(group_size)
+        self._splits = (int(split_q), int(split_qk))
+        self.n_heads = int(n_heads)
+        self.n_kv_heads = int(n_kv_heads)
+        self.head_dim = int(head_dim)
+        self.scale = float(scale)
+        self.rope = rope
+        self.o_proj = o_proj
+        if q_norm is not None:
+            self.q_norm = q_norm
+            qw = getattr(q_norm, "weight", None)
+            self._q_norm_pre_reshape = bool(qw is not None and int(qw.shape[0]) == int(split_q) and int(split_q) != int(head_dim))
+        else:
+            self.q_norm = None
+            self._q_norm_pre_reshape = False
+        if k_norm is not None:
+            self.k_norm = k_norm
+            kw = getattr(k_norm, "weight", None)
+            k_dim = int(split_qk) - int(split_q)
+            self._k_norm_pre_reshape = bool(kw is not None and int(kw.shape[0]) == k_dim and k_dim != int(head_dim))
+        else:
+            self.k_norm = None
+            self._k_norm_pre_reshape = False
+        self._silicon_qkv_fused = True
+        self._polarquant_patched = True
+
+    def __call__(
+        self,
+        x: mx.array,
+        mask: mx.array | None = None,
+        cache: Any = None,
+    ) -> mx.array:
+        B, L, _ = x.shape
+        qkv = mx.quantized_matmul(
+            x,
+            self._fused_qkv_w,
+            scales=self._fused_qkv_s,
+            biases=self._fused_qkv_zb,
+            transpose=True,
+            group_size=self._gs,
+            bits=self._bits,
+            mode="affine",
+        )
+        if self._fused_qkv_bias is not None:
+            qkv = qkv + self._fused_qkv_bias
+        queries, keys, values = mx.split(qkv, self._splits, axis=-1)
+        if self._q_norm_pre_reshape:
+            queries = self.q_norm(queries)
+        if self._k_norm_pre_reshape:
+            keys = self.k_norm(keys)
+        queries = queries.reshape(B, L, self.n_heads, -1)
+        keys = keys.reshape(B, L, self.n_kv_heads, -1)
+        values = values.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
+        if self.q_norm is not None and not self._q_norm_pre_reshape:
+            queries = self.q_norm(queries)
+        if self.k_norm is not None and not self._k_norm_pre_reshape:
+            keys = self.k_norm(keys)
+        queries = queries.transpose(0, 2, 1, 3)
+        keys = keys.transpose(0, 2, 1, 3)
+        if cache is not None:
+            queries = self.rope(queries, offset=cache.offset)
+            keys = self.rope(keys, offset=cache.offset)
+            if hasattr(cache, "fused_sdpa"):
+                cache.update(keys, values)
+                output = cache.fused_sdpa(queries, scale=self.scale, mask=mask if L > 1 else None)
+            else:
+                keys, values = cache.update_and_fetch(keys, values)
+                output = scaled_dot_product_attention(
+                    queries, keys, values, cache=cache, scale=self.scale, mask=mask
+                )
+        else:
+            queries = self.rope(queries)
+            keys = self.rope(keys)
+            output = scaled_dot_product_attention(
+                queries, keys, values, cache=None, scale=self.scale, mask=mask
+            )
+        output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
+        return self.o_proj(output)
+
+
+class _FusedGateUpMLP(nn.Module):
+    """Single-dispatch fused GateUp `mx.quantized_matmul` + compiled SwiGLU MLP (0 extra weight RAM)."""
+
+    def __init__(
+        self,
+        *,
+        gu_w: mx.array,
+        gu_s: mx.array,
+        gu_zb: mx.array | None,
+        bits: int,
+        group_size: int,
+        down_proj: Any,
+    ) -> None:
+        super().__init__()
+        self._fused_gu_w = gu_w
+        self._fused_gu_s = gu_s
+        self._fused_gu_zb = gu_zb
+        self._bits = int(bits)
+        self._gs = int(group_size)
+        self.down_proj = down_proj
+        self._silicon_mlp_fused = True
+
+    def __call__(self, x: mx.array) -> mx.array:
+        gu = mx.quantized_matmul(
+            x,
+            self._fused_gu_w,
+            scales=self._fused_gu_s,
+            biases=self._fused_gu_zb,
+            transpose=True,
+            group_size=self._gs,
+            bits=self._bits,
+            mode="affine",
+        )
+        return self.down_proj(_compiled_split_swiglu(gu))
+
+
+def _fuse_model_projections_in_place(model: Any) -> dict[str, int]:
+    """Idempotent in-place fusion of QKV, dense GateUp+SwiGLU, and compiled RMSNorms (0 extra weight RAM).
+
+    Fuses per transformer layer (guarded by `not getattr(ly, "_silicon_cb_fused", False)`):
+      1. `self_attn` Q/K/V affine `QuantizedLinear` -> single concatenated `mx.quantized_matmul`
+         preserving `q_norm`/`k_norm`, linear QKV biases (Qwen2), RoPE, `BatchKVCache`,
+         `BatchPolarQuantKVCache`, and `PagedRadixLayerCache` (`fused_sdpa`).
+      2. Dense SwiGLU `mlp` `gate_proj`/`up_proj` affine `QuantizedLinear` (no bias) -> single
+         concatenated `mx.quantized_matmul` + `@mx.compile` SwiGLU -> `down_proj`.
+      3. `nn.RMSNorm` layers -> `_CompiledRMSNorm` (`@mx.compile` `mx.fast.rms_norm`).
+    Frees original duplicated weight references so net steady-state weight RAM overhead is 0 bytes.
+    """
+    inner = getattr(model, "model", model)
+    layers = getattr(inner, "layers", [])
+    qkv_fused = 0
+    mlp_fused = 0
+    rms_compiled = 0
+
+    def _wrap_rms_attr(parent: Any, attr_name: str) -> bool:
+        norm_mod = getattr(parent, attr_name, None)
+        if (
+            isinstance(norm_mod, nn.RMSNorm)
+            and ("weight" in norm_mod)
+            and not getattr(norm_mod, "_silicon_rms_compiled", False)
+        ):
+            setattr(parent, attr_name, _CompiledRMSNorm(norm_mod["weight"], float(getattr(norm_mod, "eps", 1e-5))))
+            return True
+        return False
+
+    for ly in layers:
+        if getattr(ly, "_silicon_cb_fused", False):
+            continue
+
+        # 1. Compile layer RMSNorms
+        for attr_name in ("input_layernorm", "post_attention_layernorm"):
+            if _wrap_rms_attr(ly, attr_name):
+                rms_compiled += 1
+
+        # 2. Fuse QKV projections on standard GQA/MHA attention layers
+        attn = getattr(ly, "self_attn", None)
+        if attn is not None and not getattr(attn, "_silicon_qkv_fused", False):
+            q_proj = getattr(attn, "q_proj", None)
+            k_proj = getattr(attn, "k_proj", None)
+            v_proj = getattr(attn, "v_proj", None)
+            o_proj = getattr(attn, "o_proj", None)
+            rope = getattr(attn, "rope", None)
+            if (
+                q_proj is not None
+                and k_proj is not None
+                and v_proj is not None
+                and o_proj is not None
+                and rope is not None
+                and hasattr(attn, "n_heads")
+                and hasattr(attn, "n_kv_heads")
+                and hasattr(attn, "scale")
+                and getattr(attn, "sinks", None) is None
+                and _is_affine_qlinear(q_proj)
+                and _is_affine_qlinear(k_proj)
+                and _is_affine_qlinear(v_proj)
+            ):
+                bits = int(q_proj.bits)
+                gs = int(q_proj.group_size)
+                same_cfg = (
+                    int(k_proj.bits) == bits
+                    and int(v_proj.bits) == bits
+                    and int(k_proj.group_size) == gs
+                    and int(v_proj.group_size) == gs
+                    and int(q_proj.weight.shape[1]) == int(k_proj.weight.shape[1]) == int(v_proj.weight.shape[1])
+                    and q_proj.scales.dtype == k_proj.scales.dtype == v_proj.scales.dtype
+                    and (q_proj.get("biases") is not None)
+                    == (k_proj.get("biases") is not None)
+                    == (v_proj.get("biases") is not None)
+                )
+                if same_cfg:
+                    q_dim = int(q_proj.weight.shape[0])
+                    k_dim = int(k_proj.weight.shape[0])
+                    v_dim = int(v_proj.weight.shape[0])
+                    qkv_w = mx.concatenate([q_proj["weight"], k_proj["weight"], v_proj["weight"]], axis=0)
+                    qkv_s = mx.concatenate([q_proj["scales"], k_proj["scales"], v_proj["scales"]], axis=0)
+                    has_zb = q_proj.get("biases") is not None
+                    qkv_zb = (
+                        mx.concatenate([q_proj["biases"], k_proj["biases"], v_proj["biases"]], axis=0)
+                        if has_zb
+                        else None
+                    )
+                    qb = q_proj.get("bias")
+                    kb = k_proj.get("bias")
+                    vb = v_proj.get("bias")
+                    if qb is not None or kb is not None or vb is not None:
+                        b_dt = (qb if qb is not None else (kb if kb is not None else vb)).dtype
+                        qb_arr = qb if qb is not None else mx.zeros((q_dim,), dtype=b_dt)
+                        kb_arr = kb if kb is not None else mx.zeros((k_dim,), dtype=b_dt)
+                        vb_arr = vb if vb is not None else mx.zeros((v_dim,), dtype=b_dt)
+                        qkv_bias: mx.array | None = mx.concatenate([qb_arr, kb_arr, vb_arr], axis=0)
+                    else:
+                        qkv_bias = None
+
+                    to_eval = [qkv_w, qkv_s]
+                    if qkv_zb is not None:
+                        to_eval.append(qkv_zb)
+                    if qkv_bias is not None:
+                        to_eval.append(qkv_bias)
+                    mx.eval(*to_eval)
+
+                    q_norm = getattr(attn, "q_norm", None)
+                    k_norm = getattr(attn, "k_norm", None)
+                    if isinstance(q_norm, nn.RMSNorm) and ("weight" in q_norm):
+                        q_norm = _CompiledRMSNorm(q_norm["weight"], float(getattr(q_norm, "eps", 1e-5)))
+                        rms_compiled += 1
+                    if isinstance(k_norm, nn.RMSNorm) and ("weight" in k_norm):
+                        k_norm = _CompiledRMSNorm(k_norm["weight"], float(getattr(k_norm, "eps", 1e-5)))
+                        rms_compiled += 1
+
+                    n_heads = int(attn.n_heads)
+                    n_kv_heads = int(attn.n_kv_heads)
+                    hd = int(getattr(attn, "head_dim", q_dim // max(1, n_heads)))
+                    ly.self_attn = _FusedQKVAttention(
+                        qkv_w=qkv_w,
+                        qkv_s=qkv_s,
+                        qkv_zb=qkv_zb,
+                        qkv_bias=qkv_bias,
+                        bits=bits,
+                        group_size=gs,
+                        split_q=q_dim,
+                        split_qk=q_dim + k_dim,
+                        n_heads=n_heads,
+                        n_kv_heads=n_kv_heads,
+                        head_dim=hd,
+                        scale=float(attn.scale),
+                        rope=rope,
+                        o_proj=o_proj,
+                        q_norm=q_norm,
+                        k_norm=k_norm,
+                    )
+                    qkv_fused += 1
+
+        # 3. Fuse dense SwiGLU MLP `gate_proj` + `up_proj` into one quantized_matmul + compiled SwiGLU
+        mlp = getattr(ly, "mlp", None)
+        if (
+            mlp is not None
+            and not getattr(mlp, "_silicon_mlp_fused", False)
+            and getattr(mlp, "switch_mlp", None) is None
+        ):
+            gate_proj = getattr(mlp, "gate_proj", None)
+            up_proj = getattr(mlp, "up_proj", None)
+            down_proj = getattr(mlp, "down_proj", None)
+            if (
+                gate_proj is not None
+                and up_proj is not None
+                and down_proj is not None
+                and _is_affine_qlinear(gate_proj)
+                and _is_affine_qlinear(up_proj)
+                and ("bias" not in gate_proj)
+                and ("bias" not in up_proj)
+            ):
+                bits = int(gate_proj.bits)
+                gs = int(gate_proj.group_size)
+                same_cfg = (
+                    int(up_proj.bits) == bits
+                    and int(up_proj.group_size) == gs
+                    and gate_proj.weight.shape == up_proj.weight.shape
+                    and gate_proj.scales.dtype == up_proj.scales.dtype
+                    and (gate_proj.get("biases") is not None) == (up_proj.get("biases") is not None)
+                )
+                if same_cfg:
+                    gu_w = mx.concatenate([gate_proj["weight"], up_proj["weight"]], axis=0)
+                    gu_s = mx.concatenate([gate_proj["scales"], up_proj["scales"]], axis=0)
+                    gu_zb = (
+                        mx.concatenate([gate_proj["biases"], up_proj["biases"]], axis=0)
+                        if gate_proj.get("biases") is not None
+                        else None
+                    )
+                    if gu_zb is not None:
+                        mx.eval(gu_w, gu_s, gu_zb)
+                    else:
+                        mx.eval(gu_w, gu_s)
+
+                    ly.mlp = _FusedGateUpMLP(
+                        gu_w=gu_w,
+                        gu_s=gu_s,
+                        gu_zb=gu_zb,
+                        bits=bits,
+                        group_size=gs,
+                        down_proj=down_proj,
+                    )
+                    mlp_fused += 1
+
+        ly._silicon_cb_fused = True
+
+    if _wrap_rms_attr(inner, "norm"):
+        rms_compiled += 1
+
+    if qkv_fused > 0 or mlp_fused > 0:
+        gc.collect()
+        mx.clear_cache()
+
+    return {
+        "qkv_fused": qkv_fused,
+        "mlp_fused": mlp_fused,
+        "rms_compiled": rms_compiled,
+    }
+
+
+class _FastBatchKVCache(BatchKVCache):
+    """`BatchKVCache` with `mask=None` decode fast-path when all sequences have `left_padding == 0`."""
+
+    def __init__(self, left_padding: list[int]) -> None:
+        super().__init__(left_padding)
+        self._all_zero_left_pad: bool = all(int(l) == 0 for l in left_padding)
+
+    def prepare(self, **kwargs: Any) -> None:
+        lp = kwargs.get("left_padding")
+        if lp is not None and any(int(l) != 0 for l in lp):
+            self._all_zero_left_pad = False
+        super().prepare(**kwargs)
+
+    def finalize(self) -> None:
+        had_rp = getattr(self, "_right_padding", None) is not None
+        super().finalize()
+        if had_rp:
+            self._all_zero_left_pad = False
+
+    def make_mask(self, N: int, return_array: bool = False, **kwargs: Any) -> Any:
+        if N == 1 and self._all_zero_left_pad and not return_array:
+            return None
+        return super().make_mask(N, return_array=return_array, **kwargs)
+
+    def extend(self, other: BatchKVCache) -> None:
+        other_zero = bool(getattr(other, "_all_zero_left_pad", False))
+        same_idx = self._idx == other._idx
+        super().extend(other)
+        self._all_zero_left_pad = bool(self._all_zero_left_pad and other_zero and same_idx)
+
+    @classmethod
+    def merge(cls, caches: list[KVCache]) -> _FastBatchKVCache:
+        bc = super().merge(caches)
+        if not isinstance(bc, cls):
+            bc.__class__ = cls
+        lengths = [int(c.size()) for c in caches]
+        max_len = max(lengths) if lengths else 0
+        bc._all_zero_left_pad = all(l == max_len for l in lengths)
+        return bc
 def _infer_model_head_dim(model: Any) -> int:
     """Best-effort detection of attention `head_dim` from an MLX-LM model."""
     inner = getattr(model, "model", model)
@@ -90,6 +544,10 @@ def _infer_model_kv_geometry(model: Any) -> tuple[int, int, int, mx.Dtype]:
                     dtype = scales.dtype
                 elif w is not None and hasattr(w, "dtype") and w.dtype in (mx.float16, mx.bfloat16, mx.float32):
                     dtype = w.dtype
+            else:
+                fused_s = getattr(attn, "_fused_qkv_s", None)
+                if fused_s is not None and hasattr(fused_s, "dtype"):
+                    dtype = fused_s.dtype
     args = getattr(model, "args", None)
     if args is not None and getattr(args, "num_key_value_heads", None):
         n_kv_heads = int(args.num_key_value_heads)
@@ -788,7 +1246,7 @@ def paged_sdpa_decode_metal(
         ["out"],
         _PAGED_SDPA_FP_SRC,
     )
-    scale_arr = mx.array([float(scale)], dtype=mx.float32)
+    scale_arr = _get_scale_arr(scale)
     return ker(
         inputs=[q, k_slab, v_slab, block_table, seq_lens, scale_arr],
         template=[("T", q.dtype), ("H_Q", h_q), ("H_KV", h_kv), ("D", d), ("MAX_PAGES", max_pages)],
@@ -821,7 +1279,7 @@ def paged_polarquant_sdpa_decode_metal(
         ["out"],
         _PAGED_SDPA_POLAR_SRC,
     )
-    scale_arr = mx.array([float(scale)], dtype=mx.float32)
+    scale_arr = _get_scale_arr(scale)
     return ker(
         inputs=[q, kp_slab, km_slab, vp_slab, vm_slab, signs, block_table, seq_lens, scale_arr],
         template=[("T", q.dtype), ("H_Q", h_q), ("H_KV", h_kv), ("MAX_PAGES", max_pages)],
@@ -843,9 +1301,13 @@ class _PagedStepPlan:
     cow_src_pages: list[int]
     cow_dst_pages: list[int]
     cow_valid_tokens: list[int]
-    # Fast decode path (num_new_tokens == 1): vectorized scatter page & slot per batch item
+    cow_src_mx: mx.array | None
+    cow_dst_mx: mx.array | None
+    # Fast decode path (num_new_tokens == 1): pre-shaped [B, 1] scatter page & slot per batch item
     single_pages_mx: mx.array | None
     single_slots_mx: mx.array | None
+    single_pages_col: mx.array | None
+    single_slots_col: mx.array | None
     # General prefill path: per-batch-item list of (page_id, slot_offset, count, src_offset)
     write_slots_per_seq: list[list[tuple[int, int, int, int]]]
 
@@ -1024,6 +1486,8 @@ class PagedRadixKVCache:
                 single_slots.append(wslots[0][1])
 
         bt_np, lens_after_np, max_pages = self.pool.get_block_table(sids)
+        sp_mx = mx.array(single_pages, dtype=mx.int32) if num_new_tokens == 1 else None
+        ss_mx = mx.array(single_slots, dtype=mx.int32) if num_new_tokens == 1 else None
         self._current_plan = _PagedStepPlan(
             seq_ids=sids,
             num_new_tokens=int(num_new_tokens),
@@ -1034,8 +1498,12 @@ class PagedRadixKVCache:
             cow_src_pages=cow_src,
             cow_dst_pages=cow_dst,
             cow_valid_tokens=cow_valid,
-            single_pages_mx=mx.array(single_pages, dtype=mx.int32) if num_new_tokens == 1 else None,
-            single_slots_mx=mx.array(single_slots, dtype=mx.int32) if num_new_tokens == 1 else None,
+            cow_src_mx=mx.array(cow_src, dtype=mx.int32) if cow_src else None,
+            cow_dst_mx=mx.array(cow_dst, dtype=mx.int32) if cow_dst else None,
+            single_pages_mx=sp_mx,
+            single_slots_mx=ss_mx,
+            single_pages_col=sp_mx[:, None] if sp_mx is not None else None,
+            single_slots_col=ss_mx[:, None] if ss_mx is not None else None,
             write_slots_per_seq=write_slots_per_seq,
         )
         return self.layer_caches
@@ -1045,9 +1513,9 @@ class PagedRadixKVCache:
         assert plan is not None
 
         # 1. Execute any Copy-on-Write tail-page copies (at most 1 partial page per forked branch!)
-        if plan.cow_src_pages:
-            src_idx = mx.array(plan.cow_src_pages, dtype=mx.int32)
-            dst_idx = mx.array(plan.cow_dst_pages, dtype=mx.int32)
+        if plan.cow_src_mx is not None and plan.cow_dst_mx is not None:
+            src_idx = plan.cow_src_mx
+            dst_idx = plan.cow_dst_mx
             if self.use_polar:
                 self.kp_slabs[layer_idx][dst_idx] = self.kp_slabs[layer_idx][src_idx]
                 self.km_slabs[layer_idx][dst_idx] = self.km_slabs[layer_idx][src_idx]
@@ -1063,9 +1531,9 @@ class PagedRadixKVCache:
 
             kp, km = polarquant_compress_metal(keys, self.signs)
             vp, vm = polarquant_compress_metal(values, self.signs)
-            if plan.num_new_tokens == 1 and plan.single_pages_mx is not None and plan.single_slots_mx is not None:
-                p_idx = plan.single_pages_mx[:, None]
-                s_idx = plan.single_slots_mx[:, None]
+            if plan.num_new_tokens == 1 and plan.single_pages_col is not None and plan.single_slots_col is not None:
+                p_idx = plan.single_pages_col
+                s_idx = plan.single_slots_col
                 self.kp_slabs[layer_idx][p_idx, self._h_idx, s_idx, :] = kp[:, :, 0, :]
                 self.km_slabs[layer_idx][p_idx, self._h_idx, s_idx, :] = km[:, :, 0, :]
                 self.vp_slabs[layer_idx][p_idx, self._h_idx, s_idx, :] = vp[:, :, 0, :]
@@ -1081,9 +1549,9 @@ class PagedRadixKVCache:
             if keys.dtype != self.dtype:
                 keys = keys.astype(self.dtype)
                 values = values.astype(self.dtype)
-            if plan.num_new_tokens == 1 and plan.single_pages_mx is not None and plan.single_slots_mx is not None:
-                p_idx = plan.single_pages_mx[:, None]
-                s_idx = plan.single_slots_mx[:, None]
+            if plan.num_new_tokens == 1 and plan.single_pages_col is not None and plan.single_slots_col is not None:
+                p_idx = plan.single_pages_col
+                s_idx = plan.single_slots_col
                 self.k_slabs[layer_idx][p_idx, self._h_idx, s_idx, :] = keys[:, :, 0, :]
                 self.v_slabs[layer_idx][p_idx, self._h_idx, s_idx, :] = values[:, :, 0, :]
             else:
@@ -1667,7 +2135,9 @@ class BatchPolarQuantKVCache:
         )
         return k, v
 
-    def make_mask(self, N: int, return_array: bool = False, **kwargs: Any) -> mx.array:
+    def make_mask(self, N: int, return_array: bool = False, **kwargs: Any) -> mx.array | None:
+        if N == 1 and not return_array:
+            return None
         return create_causal_mask(
             N, offset=self._idx, left_padding=self.left_padding, **kwargs
         )
@@ -2686,6 +3156,68 @@ def score_parallel_candidates(
     return best_idx
 
 
+def _sample_branch_tokens_mx(
+    logits_bk: mx.array,
+    *,
+    temperature: float,
+    top_p: float,
+    include_greedy_branch: bool,
+    active_orig_indices: list[int],
+) -> tuple[mx.array, mx.array]:
+    """Pure-MLX next-token sampler for `parallel_solve` (supports `mx.async_eval` double-buffering)."""
+    bsz, vocab = int(logits_bk.shape[0]), int(logits_bk.shape[-1])
+    logits_f32 = logits_bk.astype(mx.float32)
+    lse = mx.logsumexp(logits_f32, axis=-1)
+    greedy_toks = mx.argmax(logits_f32, axis=-1)
+
+    if temperature <= 1e-5:
+        toks = greedy_toks
+    else:
+        scaled = logits_f32 / float(temperature)
+        if 0.0 < top_p < 1.0:
+            # Fast top-K argpartition + nucleus filter (avoids full [B, V] softmax & argsort!)
+            if vocab > 128:
+                top_idx = mx.argpartition(scaled, kth=-128, axis=-1)[:, -128:]
+                top_logits = mx.take_along_axis(scaled, top_idx, axis=-1)
+                top_probs = mx.softmax(top_logits, axis=-1)
+                order = mx.argsort(top_probs, axis=-1)
+                sorted_probs = mx.take_along_axis(top_probs, order, axis=-1)
+                cum_probs = mx.cumsum(sorted_probs, axis=-1)
+                keep_sorted = cum_probs > (1.0 - float(top_p))
+                keep_sorted = mx.concatenate(
+                    [keep_sorted[:, :-1], mx.ones((bsz, 1), dtype=mx.bool_)], axis=-1
+                )
+                filtered = mx.where(keep_sorted, sorted_probs, mx.array(0.0, dtype=mx.float32))
+                cat_pos = mx.random.categorical(
+                    mx.log(mx.maximum(filtered, mx.array(1e-30, dtype=mx.float32)))
+                )
+                local_tok = mx.take_along_axis(order, cat_pos[:, None], axis=-1)
+                sampled = mx.take_along_axis(top_idx, local_tok, axis=-1)[:, 0]
+            else:
+                probs = mx.softmax(scaled, axis=-1)
+                sorted_idx = mx.argsort(probs, axis=-1)
+                sorted_probs = mx.take_along_axis(probs, sorted_idx, axis=-1)
+                cum_probs = mx.cumsum(sorted_probs, axis=-1)
+                keep_sorted = cum_probs > (1.0 - float(top_p))
+                keep_sorted = mx.concatenate(
+                    [keep_sorted[:, :-1], mx.ones((bsz, 1), dtype=mx.bool_)], axis=-1
+                )
+                filtered = mx.where(keep_sorted, sorted_probs, mx.array(0.0, dtype=mx.float32))
+                cat_pos = mx.random.categorical(
+                    mx.log(mx.maximum(filtered, mx.array(1e-30, dtype=mx.float32)))
+                )
+                sampled = mx.take_along_axis(sorted_idx, cat_pos[:, None], axis=-1)[:, 0]
+        else:
+            sampled = mx.random.categorical(scaled)
+        if include_greedy_branch and active_orig_indices and active_orig_indices[0] == 0:
+            toks = mx.concatenate([greedy_toks[:1], sampled[1:]], axis=0) if bsz > 1 else greedy_toks[:1]
+        else:
+            toks = sampled
+
+    chosen_lp = mx.take_along_axis(logits_f32, toks[:, None], axis=-1)[:, 0] - lse
+    return toks, chosen_lp
+
+
 def _sample_branch_tokens(
     logits_bk: mx.array,
     *,
@@ -2695,37 +3227,13 @@ def _sample_branch_tokens(
     active_orig_indices: list[int],
 ) -> tuple[list[int], list[float]]:
     """Sample next token per active branch (`index 0` greedy when `include_greedy_branch=True`)."""
-    bsz = int(logits_bk.shape[0])
-    logits_f32 = logits_bk.astype(mx.float32)
-    log_probs = logits_f32 - mx.logsumexp(logits_f32, axis=-1, keepdims=True)
-    greedy_toks = mx.argmax(logits_f32, axis=-1)
-
-    if temperature <= 1e-5:
-        toks = greedy_toks
-    else:
-        scaled = logits_f32 / float(temperature)
-        if 0.0 < top_p < 1.0:
-            # Fast top-p nucleus filtering via sorted probabilities
-            probs = mx.softmax(scaled, axis=-1)
-            sorted_idx = mx.argsort(probs, axis=-1)
-            sorted_probs = mx.take_along_axis(probs, sorted_idx, axis=-1)
-            cum_probs = mx.cumsum(sorted_probs, axis=-1)
-            # Keep tokens whose cumulative probability from the top is within top_p (always keep top-1)
-            keep_sorted = cum_probs > (1.0 - float(top_p))
-            # Always keep last column (highest probability token)
-            last_col = mx.zeros_like(keep_sorted)
-            last_col[:, -1] = True
-            keep_sorted = keep_sorted | last_col
-            inv_sorted_idx = mx.argsort(sorted_idx, axis=-1)
-            keep_mask = mx.take_along_axis(keep_sorted, inv_sorted_idx, axis=-1)
-            scaled = mx.where(keep_mask, scaled, mx.array(-1e9, dtype=mx.float32))
-        sampled = mx.random.categorical(scaled)
-        if include_greedy_branch and active_orig_indices and active_orig_indices[0] == 0:
-            toks = mx.concatenate([greedy_toks[:1], sampled[1:]], axis=0) if bsz > 1 else greedy_toks[:1]
-        else:
-            toks = sampled
-
-    chosen_lp = mx.take_along_axis(log_probs, toks[:, None], axis=-1)[:, 0]
+    toks, chosen_lp = _sample_branch_tokens_mx(
+        logits_bk,
+        temperature=temperature,
+        top_p=top_p,
+        include_greedy_branch=include_greedy_branch,
+        active_orig_indices=active_orig_indices,
+    )
     mx.eval(toks, chosen_lp)
     return [int(t) for t in toks.tolist()], [float(lp) for lp in chosen_lp.tolist()]
 
@@ -2763,7 +3271,8 @@ def parallel_solve_with_cow_fork(
     if not prompt_list:
         raise ValueError("prompt_ids must be non-empty")
 
-    # Ensure attention layers dispatch `.fused_sdpa(...)` onto our single-pass Metal paged SDPA!
+    # Fuse QKV + GateUp+SwiGLU + RMSNorms (idempotent, 0 extra RAM) and ensure `.fused_sdpa(...)` dispatch!
+    _fuse_model_projections_in_place(model)
     from basert_metal4_moe import patch_attention_with_polarquant
 
     patch_attention_with_polarquant(model)
@@ -2842,7 +3351,7 @@ def parallel_solve_with_cow_fork(
             else:
                 active_indices.append(idx)
 
-        # 3. Batched CoW decode loop (`M = len(active_indices)` up to `k`, reading weights ONCE/step!)
+        # 3. Batched CoW decode loop (`M = len(active_indices)` up to `k`, double-buffered `mx.async_eval`!)
         t_dec0 = time.perf_counter()
         decode_steps = 0
         branches_pruned = 0
@@ -2856,32 +3365,61 @@ def parallel_solve_with_cow_fork(
             elif v_low in ("sql_sqlite_explain", "sql_explain", "sql"):
                 prune_check_fn = should_prune_sql_prefix
 
+        inflight: tuple[mx.array, mx.array] | None = None
         for step in range(1, max_new):
             if not active_indices:
                 break
             act_sids = [child_seqs[i] for i in active_indices]
-            step_in = mx.array([[branch_tokens[i][-1]] for i in active_indices], dtype=mx.int32)
-            layer_caches = paged_cache.prepare_step(act_sids, 1)
-            logits_step = model(step_in, cache=layer_caches)[:, -1, :]
+            if inflight is None:
+                step_in = mx.array([[branch_tokens[i][-1]] for i in active_indices], dtype=mx.int32)
+                layer_caches = paged_cache.prepare_step(act_sids, 1)
+                logits_step = model(step_in, cache=layer_caches)[:, -1, :]
 
-            if grammar_dfa is not None:
-                masked_rows = [
-                    grammar_dfa.mask_logits_mx(logits_step[pos], branch_dfa_states[orig_i])[None, :]
-                    for pos, orig_i in enumerate(active_indices)
-                ]
-                logits_step = mx.concatenate(masked_rows, axis=0)
+                if grammar_dfa is not None:
+                    masked_rows = [
+                        grammar_dfa.mask_logits_mx(logits_step[pos], branch_dfa_states[orig_i])[None, :]
+                        for pos, orig_i in enumerate(active_indices)
+                    ]
+                    logits_step = mx.concatenate(masked_rows, axis=0)
 
-            step_toks, step_lps = _sample_branch_tokens(
-                logits_step,
-                temperature=temperature,
-                top_p=top_p,
-                include_greedy_branch=include_greedy_branch,
-                active_orig_indices=active_indices,
+                cur_toks_mx, cur_lps_mx = _sample_branch_tokens_mx(
+                    logits_step,
+                    temperature=temperature,
+                    top_p=top_p,
+                    include_greedy_branch=include_greedy_branch,
+                    active_orig_indices=active_indices,
+                )
+                mx.async_eval(cur_toks_mx, cur_lps_mx)
+            else:
+                cur_toks_mx, cur_lps_mx = inflight
+                inflight = None
+
+            # Double-buffer step `step + 1` on Metal GPU BEFORE reading back step `step` tokens on CPU!
+            can_pipeline = (
+                grammar_dfa is None
+                and (step + 1 < max_new)
+                and (prune_check_fn is None or (step % 8 != 0))
             )
+            if can_pipeline:
+                layer_caches_next = paged_cache.prepare_step(act_sids, 1)
+                logits_next = model(cur_toks_mx[:, None], cache=layer_caches_next)[:, -1, :]
+                next_toks_mx, next_lps_mx = _sample_branch_tokens_mx(
+                    logits_next,
+                    temperature=temperature,
+                    top_p=top_p,
+                    include_greedy_branch=include_greedy_branch,
+                    active_orig_indices=active_indices,
+                )
+                mx.async_eval(next_toks_mx, next_lps_mx)
+                inflight = (next_toks_mx, next_lps_mx)
+
+            step_toks = [int(t) for t in cur_toks_mx.tolist()]
+            step_lps = [float(lp) for lp in cur_lps_mx.tolist()]
             decode_steps += 1
 
             next_active: list[int] = []
-            for orig_i, tid, lp in zip(active_indices, step_toks, step_lps):
+            keep_positions: list[int] = []
+            for pos, (orig_i, tid, lp) in enumerate(zip(active_indices, step_toks, step_lps)):
                 branch_tokens[orig_i].append(tid)
                 branch_lp_sum[orig_i] += lp
                 if grammar_dfa is not None:
@@ -2910,7 +3448,20 @@ def parallel_solve_with_cow_fork(
                     branch_finish[orig_i] = "length"
                     continue
                 next_active.append(orig_i)
+                keep_positions.append(pos)
+
+            if inflight is not None:
+                if not next_active:
+                    mx.eval(inflight[0])
+                    inflight = None
+                elif len(next_active) < len(active_indices):
+                    kp_mx = mx.array(keep_positions, dtype=mx.int32)
+                    inflight = (inflight[0][kp_mx], inflight[1][kp_mx])
             active_indices = next_active
+
+        if inflight is not None:
+            mx.eval(inflight[0])
+            inflight = None
 
         t_dec1 = time.perf_counter()
         decode_ms = max(1e-3, (t_dec1 - t_dec0) * 1000.0)
@@ -3013,6 +3564,9 @@ class _ActiveRequest:
     max_tokens: int
     submit_ts: float
     future: Future[BatchRequestResult]
+    token_queue: deque[int | None] | None = None
+    token_event: threading.Event | None = None
+    on_token: Callable[[int], None] | None = None
     prefix_matched_tokens: int = 0
     prefill_seconds: float = 0.0
     ttft_seconds: float = 0.0
@@ -3060,6 +3614,7 @@ class ContinuousBatchScheduler:
         dvfs_keepalive: Any | None = None,
         telemetry_monitor: Any | None = None,
         patch_basert_moe: bool = True,
+        fuse_projections: bool = True,
         prefill_chunk_size: int = 512,
         batched_prefill: bool = True,
         async_eval_pipeline: bool = True,
@@ -3092,6 +3647,18 @@ class ContinuousBatchScheduler:
                 )
             except Exception:
                 self.basert_moe_layers_patched = 0
+
+        self.fused_qkv_layers = 0
+        self.fused_mlp_layers = 0
+        self.compiled_rms_norms = 0
+        if fuse_projections:
+            try:
+                f_info = _fuse_model_projections_in_place(self.model)
+                self.fused_qkv_layers = int(f_info.get("qkv_fused", 0))
+                self.fused_mlp_layers = int(f_info.get("mlp_fused", 0))
+                self.compiled_rms_norms = int(f_info.get("rms_compiled", 0))
+            except Exception:
+                pass
 
         if self.use_polar:
             from basert_metal4_moe import patch_attention_with_polarquant
@@ -3223,10 +3790,39 @@ class ContinuousBatchScheduler:
             if self._dvfs is not None:
                 self._dvfs.notify_request_end()
 
+    def _emit_token(self, req: _ActiveRequest, tid: int) -> None:
+        """Deliver a generated token to lock-free SSE queue / callback without holding locks."""
+        if tid in self.eos_ids:
+            return
+        q = req.token_queue
+        if q is not None:
+            q.append(tid)
+            evt = req.token_event
+            if evt is not None:
+                evt.set()
+        cb = req.on_token
+        if cb is not None:
+            try:
+                cb(tid)
+            except Exception:
+                pass
+
+    def _signal_stream_eof(self, req: _ActiveRequest) -> None:
+        q = req.token_queue
+        if q is not None:
+            q.append(None)
+            evt = req.token_event
+            if evt is not None:
+                evt.set()
+
     def submit(
         self,
         prompt_ids: list[int],
         max_tokens: int = 256,
+        *,
+        token_queue: deque[int | None] | None = None,
+        token_event: threading.Event | None = None,
+        on_token: Callable[[int], None] | None = None,
     ) -> Future[BatchRequestResult]:
         """Enqueue a prompt for continuous batched generation and return a `Future`."""
         if not prompt_ids:
@@ -3241,6 +3837,9 @@ class ContinuousBatchScheduler:
                 max_tokens=max_new,
                 submit_ts=time.perf_counter(),
                 future=fut,
+                token_queue=token_queue,
+                token_event=token_event,
+                on_token=on_token,
             )
             self._waiting.append(req)
         if self._dvfs is not None:
@@ -3359,7 +3958,7 @@ class ContinuousBatchScheduler:
 
         batch_caches: list[Any] = []
         if max_pref == 0:
-            cls = BatchPolarQuantKVCache if self.use_polar else BatchKVCache
+            cls = BatchPolarQuantKVCache if self.use_polar else _FastBatchKVCache
             batch_caches = [cls([0] * bsz) for _ in range(n_layers)]
         elif all_identical_prefix:
             pref0 = raw_prefixes[0]
@@ -3373,7 +3972,7 @@ class ContinuousBatchScheduler:
             else:
                 for l_idx in range(n_layers):
                     k0, v0 = pref0[l_idx]
-                    bc = BatchKVCache([0] * bsz)
+                    bc = _FastBatchKVCache([0] * bsz)
                     bc.keys = mx.repeat(k0, bsz, axis=0)
                     bc.values = mx.repeat(v0, bsz, axis=0)
                     bc.offset = mx.full((bsz,), max_pref, dtype=mx.int32)
@@ -3414,7 +4013,7 @@ class ContinuousBatchScheduler:
                 dt = first_raw[0][0].dtype
                 left_pads = [max_pref - m for m in matched_lens]
                 for l_idx in range(n_layers):
-                    bc = BatchKVCache(left_pads)
+                    bc = _FastBatchKVCache(left_pads)
                     ks = mx.zeros((bsz, h_kv, max_pref, d_k), dtype=dt)
                     vs = mx.zeros((bsz, h_kv, max_pref, d_v), dtype=dt)
                     for i, (m, rp) in enumerate(zip(matched_lens, raw_prefixes)):
@@ -3476,6 +4075,7 @@ class ContinuousBatchScheduler:
             req.decode_start_ts = t1
             req.generated_ids.append(first_tok)
             req.last_token = first_tok
+            self._emit_token(req, first_tok)
             if (first_tok in self.eos_ids) or (len(req.generated_ids) >= req.max_tokens):
                 done_reqs.append((req, kv_mib_each))
             else:
@@ -3518,6 +4118,7 @@ class ContinuousBatchScheduler:
         req.decode_start_ts = t1
         req.generated_ids.append(first_tok)
         req.last_token = first_tok
+        self._emit_token(req, first_tok)
 
         if self.prefix_cache.max_bytes > 0:
             prompt_kvs = [
@@ -3533,7 +4134,7 @@ class ContinuousBatchScheduler:
 
     def _make_batch_caches(self, req_caches_list: list[list[KVCache]]) -> list[Any]:
         n_layers = len(req_caches_list[0])
-        cls = BatchPolarQuantKVCache if self.use_polar else BatchKVCache
+        cls = BatchPolarQuantKVCache if self.use_polar else _FastBatchKVCache
         return [
             cls.merge([rc[l_idx] for rc in req_caches_list])
             for l_idx in range(n_layers)
@@ -3588,6 +4189,7 @@ class ContinuousBatchScheduler:
             gpu_joules=req.accum_joules,
             gpu_mj_per_token=mj_per_tok,
         )
+        self._signal_stream_eof(req)
         if not req.future.done():
             req.future.set_result(res)
         with self._stats_lock:
@@ -3739,6 +4341,7 @@ class ContinuousBatchScheduler:
                                             req.decode_start_ts = t_p1
                                             req.generated_ids.append(ft)
                                             req.last_token = ft
+                                            self._emit_token(req, ft)
                                             if self.prefix_cache.max_bytes > 0:
                                                 pkvs = [
                                                     (c.keys[..., : c.offset, :], c.values[..., : c.offset, :])
@@ -3766,6 +4369,7 @@ class ContinuousBatchScheduler:
                                                 merged = self._make_batch_caches([req_caches])
                                                 self._extend_active_caches(merged, [req])
                                         except Exception as exc:
+                                            self._signal_stream_eof(req)
                                             if not req.future.done():
                                                 req.future.set_exception(exc)
                                 else:
@@ -3789,6 +4393,7 @@ class ContinuousBatchScheduler:
                                         self._extend_active_caches(new_bc, keep_reqs)
                         except Exception as exc:
                             for req in admitted:
+                                self._signal_stream_eof(req)
                                 if not req.future.done():
                                     req.future.set_exception(exc)
 
@@ -3813,6 +4418,7 @@ class ContinuousBatchScheduler:
                                     self._extend_active_caches(merged, [c_req])
                         except Exception as exc:
                             bad = self._chunked_prefills.popleft()
+                            self._signal_stream_eof(bad.req)
                             if not bad.req.future.done():
                                 bad.req.future.set_exception(exc)
 
@@ -3869,6 +4475,7 @@ class ContinuousBatchScheduler:
                     self._inflight_toks = None
                     self._mon_flush(force=True)
                     for req in self._active:
+                        self._signal_stream_eof(req)
                         if not req.future.done():
                             req.future.set_exception(exc)
                     self._active.clear()
@@ -3903,6 +4510,7 @@ class ContinuousBatchScheduler:
                     req.generated_ids.append(tid_int)
                     req.last_token = tid_int
                     req.accum_joules += per_req_j
+                    self._emit_token(req, tid_int)
                     is_eos = tid_int in self.eos_ids
                     is_max = len(req.generated_ids) >= req.max_tokens
                     if is_eos or is_max:
@@ -4003,6 +4611,9 @@ class ContinuousBatchScheduler:
                 "kv_quant": self.kv_quant,
                 "kv_compression_ratio": round(self.kv_compression_ratio, 3),
                 "basert_moe_layers_patched": int(self.basert_moe_layers_patched),
+                "fused_qkv_layers": int(self.fused_qkv_layers),
+                "fused_mlp_layers": int(self.fused_mlp_layers),
+                "compiled_rms_norms": int(self.compiled_rms_norms),
                 "batched_prefill_enabled": self.batched_prefill,
                 "async_eval_pipeline_enabled": self.async_eval_pipeline,
                 "prefill_chunk_size": int(self.prefill_chunk_size),
@@ -4021,10 +4632,12 @@ class ContinuousBatchScheduler:
         with self._queue_lock:
             while self._waiting:
                 req = self._waiting.popleft()
+                self._signal_stream_eof(req)
                 if not req.future.done():
                     req.future.set_exception(RuntimeError("ContinuousBatchScheduler closed"))
         while self._chunked_prefills:
             st = self._chunked_prefills.popleft()
+            self._signal_stream_eof(st.req)
             if not st.req.future.done():
                 st.req.future.set_exception(RuntimeError("ContinuousBatchScheduler closed"))
         if self._paged_cache is not None:

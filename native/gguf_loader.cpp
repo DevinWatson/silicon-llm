@@ -239,6 +239,7 @@ struct GGUFKVEntry {
     double f64_val = 0.0;
     uint32_t arr_elem_type = 0;
     uint64_t arr_len = 0;
+    uint64_t arr_data_offset = 0;
 };
 
 struct GGUFTensorEntry {
@@ -370,6 +371,7 @@ bool read_kv_value(ByteCursor& cur, uint32_t vtype, GGUFKVEntry* out) {
             if (out) {
                 out->arr_elem_type = elem_type;
                 out->arr_len = count;
+                out->arr_data_offset = static_cast<uint64_t>(cur.pos());
             }
             size_t fixed_sz = 0;
             switch (elem_type) {
@@ -990,6 +992,92 @@ int gguf_get_kv_f64(void* handle, const char* key, double* out_val) {
     return 0;
 }
 
+int64_t gguf_get_kv_array_len(void* handle, const char* key) {
+    if (!handle || !key) return -1;
+    auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
+    auto it = h->kv_index.find(key);
+    if (it == h->kv_index.end()) return -1;
+    const auto& kv = h->kvs[it->second];
+    if (kv.type != GGUF_TYPE_ARRAY) return -1;
+    return static_cast<int64_t>(kv.arr_len);
+}
+
+// Two-pass zero-callback string-array extractor (e.g., tokenizer.ggml.tokens / merges).
+// Call with out_buf == nullptr to get total packed byte size; then call with allocated buffers.
+int64_t gguf_copy_kv_str_array_packed(
+    void* handle,
+    const char* key,
+    char* out_buf,
+    uint64_t buf_cap,
+    uint64_t* out_offsets,
+    uint64_t* out_lengths
+) {
+    if (!handle || !key) return -1;
+    auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
+    auto it = h->kv_index.find(key);
+    if (it == h->kv_index.end()) return -2;
+    const auto& kv = h->kvs[it->second];
+    if (kv.type != GGUF_TYPE_ARRAY || kv.arr_elem_type != GGUF_TYPE_STRING) return -3;
+    if (kv.arr_data_offset > h->file_size) return -4;
+
+    ByteCursor cur(h->mmap_base + kv.arr_data_offset, h->file_size - kv.arr_data_offset);
+    uint64_t total_bytes = 0;
+    for (uint64_t i = 0; i < kv.arr_len; ++i) {
+        uint64_t slen = 0;
+        if (!cur.read(slen) || !cur.ok(static_cast<size_t>(slen))) return -5;
+        if (out_buf != nullptr) {
+            if (total_bytes + slen > buf_cap) return -6;
+            if (slen > 0) {
+                std::memcpy(out_buf + total_bytes, h->mmap_base + kv.arr_data_offset + cur.pos(), static_cast<size_t>(slen));
+            }
+            if (out_offsets) out_offsets[i] = total_bytes;
+            if (out_lengths) out_lengths[i] = slen;
+        }
+        if (!cur.skip(static_cast<size_t>(slen))) return -5;
+        total_bytes += slen;
+    }
+    return static_cast<int64_t>(total_bytes);
+}
+
+int gguf_dequantize_tensor_f16(
+    void* handle,
+    int64_t tensor_idx,
+    uint16_t* dst_f16
+) {
+    if (!handle || tensor_idx < 0 || !dst_f16) return -1;
+    auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
+    if (static_cast<size_t>(tensor_idx) >= h->tensors.size()) return -2;
+    const auto& te = h->tensors[static_cast<size_t>(tensor_idx)];
+    const int64_t row_elems = static_cast<int64_t>(te.dims[0]);
+    const int64_t total_rows = (row_elems > 0) ? static_cast<int64_t>(te.n_elements / te.dims[0]) : 0;
+    if (row_elems <= 0 || total_rows <= 0) return -3;
+    TypeTraits tr = get_type_traits(te.ggml_type);
+    if (tr.block_size <= 0 || (row_elems % tr.block_size) != 0) return -4;
+    const uint64_t abs_off = h->data_offset + te.offset;
+    if (abs_off >= h->file_size) return -5;
+    const uint8_t* base = h->mmap_base + abs_off;
+    if (te.ggml_type == GGML_TYPE_F16) {
+        std::memcpy(dst_f16, base, static_cast<size_t>(te.n_elements) * sizeof(uint16_t));
+        return 0;
+    }
+    const int64_t row_bytes = (row_elems / tr.block_size) * tr.type_size;
+    std::vector<float> tmp(static_cast<size_t>(row_elems));
+    for (int64_t r = 0; r < total_rows; ++r) {
+        int rc = dequantize_row_impl(te.ggml_type, base + r * row_bytes, tmp.data(), row_elems);
+        if (rc != 0) return rc;
+        uint16_t* out_row = dst_f16 + r * row_elems;
+        int64_t i = 0;
+        for (; i + 4 <= row_elems; i += 4) {
+            float32x4_t f4 = vld1q_f32(tmp.data() + i);
+            vst1_f16(reinterpret_cast<__fp16*>(out_row + i), vcvt_f16_f32(f4));
+        }
+        for (; i < row_elems; ++i) {
+            out_row[i] = f32_to_fp16(tmp[static_cast<size_t>(i)]);
+        }
+    }
+    return 0;
+}
+
 int64_t gguf_find_tensor(void* handle, const char* name) {
     if (!handle || !name) return -1;
     auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
@@ -1066,8 +1154,9 @@ int gguf_dequantize_tensor_slice_f32(
     TypeTraits tr = get_type_traits(te.ggml_type);
     if (tr.block_size <= 0 || (row_elems % tr.block_size) != 0) return -4;
     const int64_t row_bytes = (row_elems / tr.block_size) * tr.type_size;
-    const uint8_t* base = reinterpret_cast<const uint8_t*>(gguf_tensor_data_ptr(handle, tensor_idx));
-    if (!base) return -5;
+    const uint64_t abs_off = h->data_offset + te.offset;
+    if (abs_off >= h->file_size) return -5;
+    const uint8_t* base = h->mmap_base + abs_off;
     for (int64_t r = 0; r < num_rows; ++r) {
         int rc = dequantize_row_impl(
             te.ggml_type,
