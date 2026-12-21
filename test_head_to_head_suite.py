@@ -42,10 +42,15 @@ class TestHeadToHeadSuite(unittest.TestCase):
         from model_catalog import FLAGSHIP_CROSSCHECK, USER_26_CATALOG
 
         self.assertEqual(len(FLAGSHIP_CROSSCHECK), 5)
-        self.assertEqual(len(USER_26_CATALOG), 30)
+        self.assertEqual(len(USER_26_CATALOG), 40)
         ids = [m["id"] for m in USER_26_CATALOG]
         self.assertEqual(len(ids), len(set(ids)), "Duplicate model IDs in USER_26_CATALOG")
-        for req in ("inkling2-mini", "inkling2-mini-base", "inkling2-small", "inkling2-small-mxfp8"):
+        for req in (
+            "inkling2-mini", "inkling2-mini-base", "inkling2-small", "inkling2-small-mxfp8",
+            "qwen38-27b", "gemma4-26b-a4b", "gpt-oss-20b", "gpt-oss-120b",
+            "qwen35-122b-a10b", "minimax-m25", "qwen35-397b-a17b",
+            "nemochonk-422b-a24b", "qwen3-coder-480b", "kimi-k25",
+        ):
             self.assertIn(req, ids)
 
     def test_telemetry_sanitizer_and_record_schema(self) -> None:

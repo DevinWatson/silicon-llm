@@ -34,7 +34,7 @@ from engine_adapters import (
     run_siliconllm_universal,
     run_uzu,
 )
-from model_catalog import CACHE_ROOT, EXISTING_CACHE, FLAGSHIP_CROSSCHECK, USER_26_CATALOG
+from model_catalog import BENCHMARK_LOCK_PATH, CACHE_ROOT, EXISTING_CACHE, FLAGSHIP_CROSSCHECK, USER_26_CATALOG
 from telemetry_wrap import get_hardware_profile, sanitize_value
 
 RESULTS_DIR = ROOT / "results"
@@ -260,7 +260,33 @@ def main() -> None:
     engines_set = set(args.engines)
     single_wks = [f"single_pp{p}_tg{args.max_new}" for p in args.prompt_lens]
 
+    import os as _os
+    wrote_lock = False
+    if not BENCHMARK_LOCK_PATH.exists():
+        BENCHMARK_LOCK_PATH.write_text(
+            json.dumps({"pid": _os.getpid(), "suite": "head_to_head_suite", "config": args.config, "ts": time.time()}),
+            encoding="utf-8",
+        )
+        wrote_lock = True
+
     print(f"=== Head-to-Head Suite | config={args.config} | out={out_path} ===", flush=True)
+    try:
+        _run_selected_sweep(args, out_path, rep, selected, engines_set, single_wks)
+    finally:
+        if wrote_lock:
+            BENCHMARK_LOCK_PATH.unlink(missing_ok=True)
+
+    print(f"\n=== Completed sweep: {len(rep['records'])} total records saved to {out_path} ===", flush=True)
+
+
+def _run_selected_sweep(
+    args: argparse.Namespace,
+    out_path: Path,
+    rep: dict[str, Any],
+    selected: list[dict[str, Any]],
+    engines_set: set[str],
+    single_wks: list[str],
+) -> None:
     for m in selected:
         mid = m["id"]
         assets = resolve_local_assets(m)
@@ -392,8 +418,6 @@ def main() -> None:
                 _print_recs(recs)
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)
-
-    print(f"\n=== Completed sweep: {len(rep['records'])} total records saved to {out_path} ===", flush=True)
 
 
 if __name__ == "__main__":

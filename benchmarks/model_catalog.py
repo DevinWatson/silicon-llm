@@ -238,8 +238,59 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "tier": "core",
         "family": "frontier_moe_95b",
         "arch": "mistral4",
-        "mlx": None,
+        "mlx": {"repo": "mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp", "est_gb": 58.5},
         "gguf": {"repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "patterns": ["UD-Q4_K_XL/*.gguf"], "est_gb": 53.4},
+    },
+    # ── Wave 3 Community & Frontier MLX Additions (Single-Node 128 GiB -> 4N 352 GiB -> >500 GB NVMe) ──
+    {
+        "id": "qwen38-27b",
+        "official_id": "Qwen/Qwen3.8-27B",
+        "access": "public",
+        "tier": "core",
+        "family": "dense_27b",
+        "arch": "qwen3_5",
+        "mlx": {"repo": "mlx-community/Qwen3.8-27B-4bit", "est_gb": 16.1},
+        "gguf": None,
+    },
+    {
+        "id": "gemma4-26b-a4b",
+        "official_id": "google/gemma-4-26B-A4B-it",
+        "access": "public",
+        "tier": "core",
+        "family": "moe_26b",
+        "arch": "gemma4",
+        "mlx": {"repo": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit", "est_gb": 15.7},
+        "gguf": None,
+    },
+    {
+        "id": "gpt-oss-20b",
+        "official_id": "openai/gpt-oss-20b",
+        "access": "public",
+        "tier": "core",
+        "family": "moe_20b_mxfp4",
+        "arch": "gpt_oss",
+        "mlx": {"repo": "mlx-community/gpt-oss-20b-MXFP4-Q8", "est_gb": 12.1},
+        "gguf": None,
+    },
+    {
+        "id": "qwen35-122b-a10b",
+        "official_id": "Qwen/Qwen3.5-122B-A10B",
+        "access": "public",
+        "tier": "core",
+        "family": "moe_122b_hybrid",
+        "arch": "qwen3_5_moe",
+        "mlx": {"repo": "mlx-community/Qwen3.5-122B-A10B-4bit", "est_gb": 69.6},
+        "gguf": None,
+    },
+    {
+        "id": "gpt-oss-120b",
+        "official_id": "openai/gpt-oss-120b",
+        "access": "public",
+        "tier": "core",
+        "family": "moe_120b_mxfp4",
+        "arch": "gpt_oss",
+        "mlx": {"repo": "lmstudio-community/gpt-oss-120b-MLX-8bit", "est_gb": 124.2},
+        "gguf": None,
     },
     # ── Thinking Machines Inkling-2 Collection (4 models: 2 Core Loop + 2 Frontier MoE) ──
     {
@@ -267,11 +318,11 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "id": "inkling2-small",
         "official_id": "thinkingmachines/Inkling-2-Small",
         "access": "public",
-        "access_note": "Official weights are 393.5 GB (exceeds 352 GiB 4-node UMA); using Unsloth UD-IQ1_M GGUF (178.6 GB) to fit live cluster (or mlx-community/Inkling-2-Small-oQ4e at 341.5 GB).",
+        "access_note": "Official weights are 393.5 GB (exceeds 352 GiB 4-node UMA); using mlx-community/Inkling-2-Small-oQ4e (318.1 GiB, shardable) & Unsloth UD-IQ1_M GGUF (178.6 GB) to fit live 4-node cluster.",
         "tier": "frontier",
         "family": "frontier_inkling2_small",
         "arch": "inkling2",
-        "mlx": None,
+        "mlx": {"repo": "mlx-community/Inkling-2-Small-oQ4e", "est_gb": 341.5},
         "gguf": {"repo": "unsloth/Inkling-2-Small-GGUF", "patterns": ["UD-IQ1_M/*.gguf"], "est_gb": 178.6},
     },
     {
@@ -299,11 +350,11 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "id": "deepseek-v41-flash",
         "official_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "access": "public",
-        "access_note": "Official FP8 weights are 510.3 GB (exceeds 352 GiB 4-node RAM); using Unsloth UD-IQ1_M (250.4 GB) to fit live 4-node 352 GiB UMA.",
+        "access_note": "Official FP8 weights are 510.3 GB (exceeds 352 GiB 4-node RAM); using 201.4 GiB MLX-256GB (core affine weights, engram tables skipped) & Unsloth UD-IQ1_M (250.4 GB) to fit live 2x Max / 4-node 352 GiB UMA.",
         "tier": "frontier",
         "family": "frontier_moe_500b",
         "arch": "deepseek_v41",
-        "mlx": None,
+        "mlx": {"repo": "botdevhq/DeepSeek-V4.1-Flash-1214-MLX-256GB", "ignore_patterns": ["engram/*", "engram/**"], "est_gb": 216.3},
         "gguf": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "patterns": ["UD-IQ1_M/*.gguf"], "est_gb": 250.4},
     },
     {
@@ -315,6 +366,57 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "family": "frontier_moe_300b",
         "arch": "deepseek_v4",
         "mlx": None,
+        "gguf": None,
+    },
+    {
+        "id": "minimax-m25",
+        "official_id": "MiniMaxAI/MiniMax-M2.5",
+        "access": "public",
+        "tier": "frontier",
+        "family": "frontier_moe_minimax",
+        "arch": "minimax_m2",
+        "mlx": {"repo": "lmstudio-community/MiniMax-M2.5-MLX-4bit", "est_gb": 128.6},
+        "gguf": None,
+    },
+    {
+        "id": "qwen35-397b-a17b",
+        "official_id": "Qwen/Qwen3.5-397B-A17B",
+        "access": "public",
+        "tier": "frontier",
+        "family": "frontier_moe_397b",
+        "arch": "qwen3_5_moe",
+        "mlx": {"repo": "mlx-community/Qwen3.5-397B-A17B-nvfp4", "est_gb": 223.0},
+        "gguf": None,
+    },
+    {
+        "id": "nemochonk-422b-a24b",
+        "official_id": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+        "access": "public",
+        "tier": "frontier",
+        "family": "frontier_moe_422b",
+        "arch": "mistral_large5",
+        "mlx": {"repo": "mlx-community/NemoChonk-Flash-422B-A24B-Preview-oQ4e-mtp", "est_gb": 242.9},
+        "gguf": None,
+    },
+    {
+        "id": "qwen3-coder-480b",
+        "official_id": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+        "access": "public",
+        "tier": "frontier",
+        "family": "frontier_moe_480b",
+        "arch": "qwen3_moe",
+        "mlx": {"repo": "lmstudio-community/Qwen3-Coder-480B-A35B-Instruct-MLX-4bit", "est_gb": 270.2},
+        "gguf": None,
+    },
+    {
+        "id": "kimi-k25",
+        "official_id": "moonshotai/Kimi-K2.5",
+        "access": "public",
+        "access_note": "612.5 GiB frontier MoE exceeding 352 GiB 4-node UMA — primary live weight target for MTLIOCommandQueue + SpecMD 3-tier NVMe streaming.",
+        "tier": "frontier",
+        "family": "frontier_moe_kimi",
+        "arch": "kimi_k25",
+        "mlx": {"repo": "mlx-community/Kimi-K2.5", "est_gb": 657.7},
         "gguf": None,
     },
     # ── Explicitly Documented Blocked / Empty Models (2 of 26) ──
@@ -392,9 +494,81 @@ FLAGSHIP_CROSSCHECK: list[dict[str, Any]] = [
 ]
 
 
-def _download_one_repo(repo: str, local_dir: Path, allow_patterns: list[str] | None = None) -> dict[str, Any]:
+BENCHMARK_LOCK_PATH = Path("/tmp/silicon_benchmark_active.lock")
+
+
+def _load_hf_token_from_dotenv() -> bool:
+    """Safely load HF_TOKEN from environment or ~/.env into os.environ without ever printing its value."""
+    if os.environ.get("HF_TOKEN"):
+        os.environ.setdefault("HUGGING_FACE_HUB_TOKEN", os.environ["HF_TOKEN"])
+        return True
+    for cand in (Path.home() / ".env", Path(__file__).resolve().parent.parent / ".env"):
+        if not cand.exists():
+            continue
+        try:
+            for raw_line in cand.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if line.startswith("HF_TOKEN=") or line.startswith("HUGGING_FACE_HUB_TOKEN="):
+                    val = line.split("=", 1)[1].strip()
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                        val = val[1:-1]
+                    if val:
+                        os.environ["HF_TOKEN"] = val
+                        os.environ["HUGGING_FACE_HUB_TOKEN"] = val
+                        return True
+        except Exception:
+            pass
+    for tok_file in (Path.home() / ".cache" / "huggingface" / "token", Path.home() / ".huggingface" / "token"):
+        if tok_file.exists():
+            try:
+                val = tok_file.read_text(encoding="utf-8").strip()
+                if val:
+                    os.environ["HF_TOKEN"] = val
+                    os.environ["HUGGING_FACE_HUB_TOKEN"] = val
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def wait_while_benchmark_active(poll_sec: float = 10.0) -> None:
+    """Cooperative pause: yield between downloads/TB5 transfers whenever an H2H benchmark lock is active."""
+    logged = False
+    while BENCHMARK_LOCK_PATH.exists():
+        try:
+            meta = json.loads(BENCHMARK_LOCK_PATH.read_text(encoding="utf-8"))
+            pid = int(meta.get("pid", 0))
+            if pid > 0:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    BENCHMARK_LOCK_PATH.unlink(missing_ok=True)
+                    break
+        except Exception:
+            pass
+        if not logged:
+            print(f"[PAUSE] Yielding download/staging while benchmark lock {BENCHMARK_LOCK_PATH} is active...", flush=True)
+            logged = True
+        time.sleep(poll_sec)
+    if logged:
+        print("[RESUME] Benchmark lock cleared; resuming download/staging.", flush=True)
+
+
+def _download_one_repo(
+    repo: str,
+    local_dir: Path,
+    allow_patterns: list[str] | None = None,
+    extra_ignores: list[str] | None = None,
+) -> dict[str, Any]:
     from huggingface_hub import snapshot_download
 
+    has_tok = _load_hf_token_from_dotenv()
+    token_val = os.environ.get("HF_TOKEN") or None
+    wait_while_benchmark_active()
     local_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     # If multiple preference patterns exist, pick first matching pattern via HfApi so we don't download duplicates
@@ -402,7 +576,7 @@ def _download_one_repo(repo: str, local_dir: Path, allow_patterns: list[str] | N
     if allow_patterns and len(allow_patterns) > 1:
         import fnmatch
         from huggingface_hub import HfApi
-        files = HfApi().list_repo_files(repo)
+        files = HfApi(token=token_val).list_repo_files(repo)
         matched_pat = None
         for pat in allow_patterns:
             hits = [f for f in files if fnmatch.fnmatch(f, pat) and "mmproj" not in f.lower()]
@@ -412,39 +586,50 @@ def _download_one_repo(repo: str, local_dir: Path, allow_patterns: list[str] | N
                 break
         if matched_pat:
             chosen_patterns = matched_pat
+    ignores = ["*.md", "*.png", "*.jpg", "original/*", "*mmproj*"]
+    if extra_ignores:
+        ignores.extend(extra_ignores)
     path = snapshot_download(
         repo_id=repo,
         local_dir=str(local_dir),
         allow_patterns=chosen_patterns,
-        ignore_patterns=["*.md", "*.png", "*.jpg", "original/*", "*mmproj*"],
+        ignore_patterns=ignores,
+        token=token_val,
     )
     dt = time.perf_counter() - t0
     tot_bytes = sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
-    return {"repo": repo, "local_dir": str(path), "gb": round(tot_bytes / 1e9, 2), "sec": round(dt, 1)}
+    return {"repo": repo, "local_dir": str(path), "gb": round(tot_bytes / 1e9, 2), "sec": round(dt, 1), "hf_authenticated": has_tok}
 
 
-def download_tier(tiers: list[str], formats: list[str], ids: list[str] | None = None, max_workers: int = 3) -> list[dict[str, Any]]:
+def download_tier(
+    tiers: list[str],
+    formats: list[str],
+    ids: list[str] | None = None,
+    max_workers: int = 3,
+    dest_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    root = dest_root or CACHE_ROOT
     items = [m for m in (FLAGSHIP_CROSSCHECK + USER_26_CATALOG) if m["tier"] in tiers]
     if ids:
         order = {mid: i for i, mid in enumerate(ids)}
         items = sorted([m for m in items if m["id"] in order], key=lambda m: order[m["id"]])
 
-    jobs: list[tuple[str, str, str, Path, list[str] | None]] = []
+    jobs: list[tuple[str, str, str, Path, list[str] | None, list[str] | None]] = []
     for m in items:
         mid = m["id"]
         if "mlx" in formats and m.get("mlx") and m["mlx"].get("repo"):
-            jobs.append((mid, "mlx", m["mlx"]["repo"], CACHE_ROOT / "mlx" / mid, None))
+            jobs.append((mid, "mlx", m["mlx"]["repo"], root / "mlx" / mid, None, m["mlx"].get("ignore_patterns")))
         if "gguf" in formats and m.get("gguf") and m["gguf"].get("repo"):
-            jobs.append((mid, "gguf", m["gguf"]["repo"], CACHE_ROOT / "gguf" / mid, m["gguf"].get("patterns")))
+            jobs.append((mid, "gguf", m["gguf"]["repo"], root / "gguf" / mid, m["gguf"].get("patterns"), m["gguf"].get("ignore_patterns")))
         if "mirai" in formats and m.get("mirai") and m["mirai"].get("repo"):
-            jobs.append((mid, "mirai", m["mirai"]["repo"], CACHE_ROOT / "mirai" / mid, None))
+            jobs.append((mid, "mirai", m["mirai"]["repo"], root / "mirai" / mid, None, m["mirai"].get("ignore_patterns")))
 
-    print(f"Queued {len(jobs)} downloads into {CACHE_ROOT} (workers={max_workers})...", flush=True)
+    print(f"Queued {len(jobs)} downloads into {root} (workers={max_workers})...", flush=True)
     results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         futs = {
-            ex.submit(_download_one_repo, repo, ldir, pats): (mid, fmt, repo)
-            for mid, fmt, repo, ldir, pats in jobs
+            ex.submit(_download_one_repo, repo, ldir, pats, igns): (mid, fmt, repo)
+            for mid, fmt, repo, ldir, pats, igns in jobs
         }
         for fut in as_completed(futs):
             mid, fmt, repo = futs[fut]
@@ -472,6 +657,7 @@ def main() -> None:
     ap.add_argument("--formats", nargs="+", default=["mlx", "gguf", "mirai"], choices=["mlx", "gguf", "mirai"])
     ap.add_argument("--ids", nargs="*", default=None)
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--dest-root", type=str, default=None, help="Optional override download directory")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -489,7 +675,13 @@ def main() -> None:
         print(f"\nEstimated total download: {tot:.1f} GB")
         return
 
-    download_tier(args.tiers, args.formats, args.ids, max_workers=args.workers)
+    download_tier(
+        args.tiers,
+        args.formats,
+        args.ids,
+        max_workers=args.workers,
+        dest_root=Path(args.dest_root) if args.dest_root else None,
+    )
 
 
 if __name__ == "__main__":

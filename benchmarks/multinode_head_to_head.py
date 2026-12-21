@@ -75,6 +75,15 @@ def _model_path(model_id: str) -> Path:
         "qwen3-30b-a3b": MODELS_CACHE / "Qwen3-30B-A3B-4bit",
         "qwen3-235b-a22b": MODELS_CACHE / "Qwen3-235B-A22B-4bit",
         "hydra-1-flash": COMP_CACHE / "hydra-1-flash",
+        "deepseek-v41-flash": COMP_CACHE / "deepseek-v41-flash",
+        "inkling2-small": COMP_CACHE / "inkling2-small",
+        "gpt-oss-120b": COMP_CACHE / "gpt-oss-120b",
+        "qwen35-122b-a10b": COMP_CACHE / "qwen35-122b-a10b",
+        "minimax-m25": COMP_CACHE / "minimax-m25",
+        "qwen35-397b-a17b": COMP_CACHE / "qwen35-397b-a17b",
+        "nemochonk-422b-a24b": COMP_CACHE / "nemochonk-422b-a24b",
+        "qwen3-coder-480b": COMP_CACHE / "qwen3-coder-480b",
+        "kimi-k25": COMP_CACHE / "kimi-k25",
     }
     return mapping.get(model_id, MODELS_CACHE / model_id)
 
@@ -559,7 +568,7 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
                     "config_id": args.config,
                     "model_id": args.model,
                     "engine": args.engine,
-                    "engine_version": f"5.0.0-asym-tp{world}-tb5rdma-{split_tag}",
+                    "engine_version": f"5.1.0-asym-tp{world}-tb5rdma-{split_tag}",
                     "workload": f"single_pp{plen}_tg{max_new}",
                     "status": "PASS",
                     "prefill_tok_s": round(pp_tps, 2),
@@ -644,6 +653,23 @@ def _run_launch(
 
 
 def run_coordinator(args: argparse.Namespace) -> None:
+    from model_catalog import BENCHMARK_LOCK_PATH
+
+    wrote_lock = False
+    if not BENCHMARK_LOCK_PATH.exists():
+        BENCHMARK_LOCK_PATH.write_text(
+            json.dumps({"pid": os.getpid(), "suite": "multinode_head_to_head", "configs": args.configs, "ts": time.time()}),
+            encoding="utf-8",
+        )
+        wrote_lock = True
+    try:
+        _run_coordinator_inner(args)
+    finally:
+        if wrote_lock:
+            BENCHMARK_LOCK_PATH.unlink(missing_ok=True)
+
+
+def _run_coordinator_inner(args: argparse.Namespace) -> None:
     rep = _load_report(RESULTS_PATH)
     configs = set(args.configs)
     ip_s1 = _resolve_lan_ip("127.0.0.1")
