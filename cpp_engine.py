@@ -390,7 +390,7 @@ class NativeSiliconEngine:
             quant_mode = 2
             trunk_bits = int(m0.bits)
             group_size = int(m0.group_size)
-        elif isinstance(m0.gate_proj, nn.QuantizedLinear):
+        elif isinstance(m0.gate_proj, nn.QuantizedLinear) or (hasattr(m0.gate_proj, "scales") and m0.gate_proj.weight.dtype == mx.uint32):
             inter_size = int(m0.gate_proj.weight.shape[0])
             quant_mode = 1
             trunk_bits = int(m0.gate_proj.bits)
@@ -413,7 +413,7 @@ class NativeSiliconEngine:
         lm_gs = 64
         if not tie_emb:
             lm = model.lm_head
-            if isinstance(lm, nn.QuantizedLinear):
+            if isinstance(lm, nn.QuantizedLinear) or (hasattr(lm, "scales") and lm.weight.dtype == mx.uint32):
                 lm_quant = 1
                 lm_bits = int(lm.bits)
                 lm_gs = int(lm.group_size)
@@ -726,7 +726,7 @@ class NativeSiliconEngine:
             tk = int(mlp.top_k)
             norm_tk = 1 if bool(getattr(mlp, "norm_topk_prob", False)) else 0
             gate_mod = mlp.gate
-            if isinstance(gate_mod, nn.QuantizedLinear):
+            if isinstance(gate_mod, nn.QuantizedLinear) or (hasattr(gate_mod, "scales") and gate_mod.weight.dtype == mx.uint32):
                 rq = 1
                 rbits = int(gate_mod.bits)
                 rgs = int(gate_mod.group_size)

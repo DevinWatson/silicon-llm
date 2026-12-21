@@ -62,7 +62,7 @@ def _resolve_lan_ip(host: str) -> str:
         ).strip()
         return out or "127.0.0.1"
     out = subprocess.check_output(
-        ["ssh", "-o", "BatchMode=yes", host, "ipconfig getifaddr en1 || ipconfig getifaddr en0"],
+        ["ssh", "-4", "-o", "BatchMode=yes", host, "ipconfig getifaddr en1 || ipconfig getifaddr en0"],
         text=True,
         timeout=10,
     ).strip()
@@ -458,6 +458,139 @@ def worker_pp_ring(args: argparse.Namespace) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Worker Mode 3: SiliconLLM v5.0 Asymmetric Bandwidth-Weighted TP/EP=4
+#                (`3:3:1:1` over live 5-cable 80 Gbps Hardware TB5 RDMA Mesh!)
+# ─────────────────────────────────────────────────────────────────────────────
+def worker_asym_tp4(args: argparse.Namespace) -> None:
+    """Asymmetric bandwidth-proportional TP/EP=4 over 4 heterogeneous Macs (352 GiB UMA, TB5 RDMA)."""
+    import mlx.core as mx
+    import numpy as np
+    from mlx_lm import load
+    from benchmark_3xtb5_hillclimb import _StreamingTPEngine, _enable_metal_wired_residency
+    from cluster_mesh import DTYPE_FLOAT32, SiliconMeshGroup
+    from tp_sharding import shard_model_asym_tp
+
+    _enable_metal_wired_residency()
+    rank = int(os.environ["SILICON_MESH_RANK"])
+    world = int(os.environ.get("SILICON_MESH_WORLD", "4"))
+    mesh_coord = os.environ["SILICON_MESH_COORDINATOR"].strip()
+    ratios = [float(x) for x in args.layer_weights.split(",")]
+    assert len(ratios) == world, f"Expected {world} ratios, got {ratios}"
+
+    mpath = _model_path(args.model)
+    prompt_lens = [int(x) for x in args.prompt_lens.split(",")]
+    max_new = int(args.max_new)
+    uma_list = [128.0, 128.0, 48.0, 48.0] if world == 4 else None
+
+    # Rank 0 = studio2 (LAN coordinator, M5 Max 128G), Rank 1 = studio1 (TB5 hub, M5 Max 128G),
+    # Rank 2 = mini-2 (M5 Pro 48G), Rank 3 = mini-3 (M5 Pro 48G) — 100% hardware 80 Gbps TB5 RDMA!
+    peers_by_rank = {
+        0: [{"rank": 1, "devices": ["rdma_en4"]}],
+        1: [
+            {"rank": 0, "devices": ["rdma_en9"]},
+            {"rank": 2, "devices": ["rdma_en4"]},
+            {"rank": 3, "devices": ["rdma_en3"]},
+        ],
+        2: [{"rank": 1, "devices": ["rdma_en3"]}],
+        3: [{"rank": 1, "devices": ["rdma_en3"]}],
+    }
+    mesh_cfg = {
+        "coordinator": mesh_coord,
+        "topology": "tree",
+        "loopback": False,
+        "peers": peers_by_rank[rank],
+        "adjacency": [[0, 1], [1, 2], [1, 3]],
+    }
+    mesh_grp = SiliconMeshGroup(rank=rank, world_size=world, mesh_config=mesh_cfg, strict=True)
+    mesh_grp.barrier()
+
+    def _mesh_all_sum_f32(vals: list[float]) -> list[float]:
+        a = np.array(vals, dtype=np.float32)
+        b = np.zeros_like(a)
+        mesh_grp.all_sum_raw(a.ctypes.data, b.ctypes.data, len(vals), DTYPE_FLOAT32)
+        return [float(x) for x in b]
+
+    t0 = time.perf_counter()
+    model, tok = load(str(mpath), lazy=True)
+    plan = shard_model_asym_tp(
+        model,
+        weights_ratio=ratios,
+        rank=rank,
+        group=None,
+        uma_gib=uma_list,
+        shard_lm_head=True,
+    )
+    mx.eval(model.parameters())
+    gc.collect()
+    mx.clear_cache()
+    cold_ms = (time.perf_counter() - t0) * 1000.0
+
+    eng = _StreamingTPEngine(model, tp_group_ptr=mesh_grp, cpu_pin=False)
+    warm_ids = tok.encode("Warmup SiliconLLM v5 4-node hardware TB5 RDMA Asym-TP4.")
+    mesh_grp.barrier()
+    _ = eng.generate_greedy_b1(warm_ids[:32], max_new_tokens=6)
+    mx.synchronize()
+    mesh_grp.barrier()
+
+    rows = []
+    with IOReportMonitor() as mon:
+        for plen in prompt_lens:
+            prompt = make_standard_prompt(plen)
+            ids = tok.encode(prompt)
+            mesh_grp.barrier()
+            mon.begin()
+            toks, st = eng.generate_greedy_b1(ids, max_new_tokens=max_new)
+            mx.synchronize()
+            tel = mon.end(generated_tokens=len(toks))
+            g_sum, p_sum, r_sum, sw_sum = _mesh_all_sum_f32([
+                float(tel["gpu_watts"]),
+                float(tel["package_watts"]),
+                float(tel["peak_rss_mib"]),
+                float(tel["swapouts_delta"]),
+            ])
+            if rank == 1:  # local studio1 prints JSON cleanly to coordinator
+                p_sec = max(1e-6, float(st["prefill_seconds"]))
+                d_sec = max(1e-6, float(st["decode_seconds"]))
+                tg_tps = float(st["decode_tok_per_sec"])
+                pp_tps = len(ids) / p_sec
+                txt = tok.decode(toks)
+                split_tag = "-".join(str(int(x)) for x in ratios)
+                rows.append({
+                    "config_id": args.config,
+                    "model_id": args.model,
+                    "engine": args.engine,
+                    "engine_version": f"5.0.0-asym-tp{world}-tb5rdma-{split_tag}",
+                    "workload": f"single_pp{plen}_tg{max_new}",
+                    "status": "PASS",
+                    "prefill_tok_s": round(pp_tps, 2),
+                    "decode_tok_s": round(tg_tps, 2),
+                    "aggregate_tok_s": round(tg_tps, 2),
+                    "per_user_tok_s": round(tg_tps, 2),
+                    "ttft_ms": round(p_sec * 1000.0, 2),
+                    "ttft_p50_ms": round(p_sec * 1000.0, 2),
+                    "itl_p50_ms": round((d_sec * 1000.0) / max(1, len(toks)), 3),
+                    "itl_p95_ms": 0.0,
+                    "itl_p99_ms": 0.0,
+                    "itl_max_ms": 0.0,
+                    "cold_load_ms": round(cold_ms, 1),
+                    "prompt_tokens": len(ids),
+                    "generated_tokens": len(toks),
+                    "peak_rss_mib": round(r_sum, 1),
+                    "swapouts_delta": int(round(sw_sum)),
+                    "gpu_watts": round(g_sum, 3),
+                    "package_watts": round(p_sum, 3),
+                    "gpu_mj_per_tok": round((g_sum * 1000.0) / max(1e-3, tg_tps), 2),
+                    "tok_per_watt_gpu": round(tg_tps / max(0.05, g_sum), 3),
+                    "output_sha256_prefix": hash_text(txt),
+                    "output_preview": txt[:96].replace("\n", " "),
+                })
+    if rank == 1:
+        print("__MULTI_JSON__" + json.dumps(rows), flush=True)
+    mesh_grp.barrier()
+    mesh_grp.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Coordinator Launcher
 # ─────────────────────────────────────────────────────────────────────────────
 def _run_launch(
@@ -582,33 +715,89 @@ def run_coordinator(args: argparse.Namespace) -> None:
             _upsert(rep, rows)
             _save_report(RESULTS_PATH, rep)
 
-    # ── Config 6: 4-Node 352 GiB Asymmetric Mega-Cluster (studio1 + studio2 + mini-2 + mini-3) ──
+    # ── Config 6: 4-Node 352 GiB Asymmetric Mega-Cluster (studio2 + studio1 + mini-2 + mini-3 over TB5 RDMA) ──
     if "4n_mega_352g" in configs:
-        print("\n=== Config 6: 4-Node 352 GiB Asymmetric Mega-Cluster (2x M5 Max + 2x M5 Pro) ===", flush=True)
-        hf4 = [
-            {"ssh": "127.0.0.1", "ips": [ip_s1]},
-            {"ssh": "studio2", "ips": [ip_s2]},
-            {"ssh": "mini-2", "ips": [ip_m2]},
-            {"ssh": "mini-3", "ips": [ip_m3]},
-        ]
+        print("\n=== Config 6: 4-Node 352 GiB Asymmetric Mega-Cluster (2x M5 Max + 2x M5 Pro, Hardware TB5 RDMA) ===", flush=True)
         for mid in ["llama33-70b"]:
-            rows = _run_launch(
-                "ring",
-                hf4,
-                ["--worker", "pp_ring", "--config", "4n_mega_352g", "--model", mid, "--engine", "siliconllm_pp4_weighted", "--layer-weights", "36,36,14,14", "--prompt-lens", args.prompt_lens, "--max-new", str(args.max_new)],
-                port=port,
-            )
+            rdma_port = port + 200
+            coord = f"{ip_s2}:{rdma_port}"
+            script_path = str(Path(__file__).resolve())
+            w_args = [
+                "--worker", "asym_tp4", "--config", "4n_mega_352g", "--model", mid,
+                "--engine", "siliconllm_v5_asym_tp4", "--layer-weights", "3,3,1,1",
+                "--prompt-lens", args.prompt_lens, "--max-new", str(args.max_new),
+            ]
+            print(f"  [LAUNCH 4N-TB5-RDMA coord={coord}] {' '.join(w_args)}", flush=True)
+            base_env = os.environ.copy()
+            base_env.update({
+                "MLX_METAL_FAST_SYNCH": "1",
+                "SILICON_MESH_COORDINATOR": coord,
+                "SILICON_MESH_WORLD": "4",
+                "SILICON_RDMA_LAZY_SEND": "1",
+            })
+            procs: list[subprocess.Popen[str]] = []
+            local_proc: subprocess.Popen[str] | None = None
+            try:
+                for rk, host in [(0, "studio2"), (1, "local"), (2, "mini-2"), (3, "mini-3")]:
+                    if host == "local":
+                        env_l = base_env.copy()
+                        env_l["SILICON_MESH_RANK"] = str(rk)
+                        local_proc = subprocess.Popen(
+                            [PY_SILICON, script_path, *w_args],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            env=env_l,
+                        )
+                        procs.append(local_proc)
+                    else:
+                        remote_cmd = (
+                            f"MLX_METAL_FAST_SYNCH=1 SILICON_MESH_COORDINATOR={coord} "
+                            f"SILICON_MESH_WORLD=4 SILICON_MESH_RANK={rk} SILICON_RDMA_LAZY_SEND=1 "
+                            f"{PY_SILICON} {script_path} " + " ".join(w_args)
+                        )
+                        procs.append(
+                            subprocess.Popen(
+                                ["ssh", "-4", "-o", "BatchMode=yes", host, remote_cmd],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                text=True,
+                            )
+                        )
+                out_l, err_l = local_proc.communicate(timeout=300) if local_proc else ("", "")
+                for p in procs:
+                    if p is not local_proc:
+                        try:
+                            p.communicate(timeout=30)
+                        except Exception:
+                            p.kill()
+                m = re.search(r"__MULTI_JSON__(\[.*\])", out_l)
+                if m:
+                    rows = json.loads(m.group(1))
+                    for r in rows:
+                        print(
+                            f"    [PASS] {r['config_id']:<18} {r['model_id']:<16} {r['engine']:<22} {r['workload']:<18} "
+                            f"pp={r['prefill_tok_s']:>7.1f} tg={r['decode_tok_s']:>6.1f} tok/s "
+                            f"TTFT={r['ttft_ms']:>6.1f}ms GPU={r['gpu_watts']:>5.1f}W ({r['gpu_mj_per_tok']:>6.1f} mJ/t) "
+                            f"RSS={r['peak_rss_mib']:>7.0f}MiB swap={r['swapouts_delta']}",
+                            flush=True,
+                        )
+                    _upsert(rep, rows)
+                    _save_report(RESULTS_PATH, rep)
+                else:
+                    print(f"  [FAIL] 4N-TB5-RDMA no JSON: {(err_l or out_l)[-500:]}", flush=True)
+            finally:
+                for p in procs:
+                    if p.poll() is None:
+                        p.kill()
             port += 20
-            if rows:
-                _upsert(rep, rows)
-                _save_report(RESULTS_PATH, rep)
 
     print(f"\n=== Multi-Node Sweep Complete: {len(rep['records'])} records in {RESULTS_PATH} ===", flush=True)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Multi-Node Head-to-Head Cluster Benchmark Suite")
-    ap.add_argument("--worker", choices=["tp2", "pp_ring"], default=None)
+    ap.add_argument("--worker", choices=["tp2", "pp_ring", "asym_tp4"], default=None)
     ap.add_argument("--config", default="2n_m5_pro_2xtb5")
     ap.add_argument("--configs", nargs="+", default=["2n_m5_pro_2xtb5", "2n_m5_max_1xtb5", "3n_triangle_224g", "4n_mega_352g"])
     ap.add_argument("--model", default="llama33-70b")
@@ -622,6 +811,8 @@ def main() -> None:
         worker_tp2(args)
     elif args.worker == "pp_ring":
         worker_pp_ring(args)
+    elif args.worker == "asym_tp4":
+        worker_asym_tp4(args)
     else:
         run_coordinator(args)
 

@@ -1043,7 +1043,8 @@
     const W = 1040;
     const rowH = 46;
     const padL = 252;
-    const padR = 198;
+    const maxRightLen = Math.max(0, ...items.map((x) => String(x.rightTag || "").length));
+    const padR = Math.min(360, Math.max(198, Math.round(116 + maxRightLen * 7.8)));
     const padT = 10;
     const padB = 26;
     const H = padT + items.length * rowH + padB;

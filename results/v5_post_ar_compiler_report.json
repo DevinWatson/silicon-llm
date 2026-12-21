@@ -1,0 +1,313 @@
+{
+  "created_utc": "2026-12-21T06:14:49Z",
+  "universal_compiler": {
+    "total_local_models_compiled": 23,
+    "unsupported_arch_failures": 0,
+    "mlx_lm_known_architectures": 154,
+    "models": [
+      {
+        "model_id": "qwen3-0.6b",
+        "source_format": "mlx_dir",
+        "model_type": "qwen3",
+        "num_layers": 28,
+        "hidden_size": 1024,
+        "num_ir_nodes": 226,
+        "op_counts": {},
+        "compile_ms": 0.57,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "llama32-1b",
+        "source_format": "mlx_dir",
+        "model_type": "llama",
+        "num_layers": 16,
+        "hidden_size": 2048,
+        "num_ir_nodes": 130,
+        "op_counts": {},
+        "compile_ms": 0.91,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "qwen25-7b",
+        "source_format": "mlx_dir",
+        "model_type": "qwen2",
+        "num_layers": 28,
+        "hidden_size": 3584,
+        "num_ir_nodes": 226,
+        "op_counts": {},
+        "compile_ms": 0.52,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "qwen3-30b-a3b",
+        "source_format": "mlx_dir",
+        "model_type": "qwen3_moe",
+        "num_layers": 48,
+        "hidden_size": 2048,
+        "num_ir_nodes": 338,
+        "op_counts": {},
+        "compile_ms": 0.7,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "llama33-70b",
+        "source_format": "mlx_dir",
+        "model_type": "llama",
+        "num_layers": 80,
+        "hidden_size": 8192,
+        "num_ir_nodes": 642,
+        "op_counts": {},
+        "compile_ms": 2.85,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "llama3-8b",
+        "source_format": "mlx_dir",
+        "model_type": "llama",
+        "num_layers": 32,
+        "hidden_size": 4096,
+        "num_ir_nodes": 258,
+        "op_counts": {},
+        "compile_ms": 0.75,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "llama31-8b",
+        "source_format": "mlx_dir",
+        "model_type": "llama",
+        "num_layers": 32,
+        "hidden_size": 4096,
+        "num_ir_nodes": 258,
+        "op_counts": {},
+        "compile_ms": 0.55,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "phi4-14b",
+        "source_format": "mlx_dir",
+        "model_type": "phi3",
+        "num_layers": 40,
+        "hidden_size": 5120,
+        "num_ir_nodes": 322,
+        "op_counts": {},
+        "compile_ms": 1.06,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "nanbeige43-3b",
+        "source_format": "gguf",
+        "model_type": "nanbeige",
+        "num_layers": 22,
+        "hidden_size": 3072,
+        "num_ir_nodes": 178,
+        "op_counts": {},
+        "compile_ms": 79.84,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "loyal-6gb",
+        "source_format": "mlx_dir",
+        "model_type": "prism_hadamard_qwen35",
+        "num_layers": 64,
+        "hidden_size": 5120,
+        "num_ir_nodes": 530,
+        "op_counts": {},
+        "compile_ms": 1.47,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "cellgemma-e4b",
+        "source_format": "mlx_dir",
+        "model_type": "gemma4_text",
+        "num_layers": 42,
+        "hidden_size": 2560,
+        "num_ir_nodes": 338,
+        "op_counts": {},
+        "compile_ms": 0.98,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "smolswarm-9b",
+        "source_format": "gguf",
+        "model_type": "qwen35",
+        "num_layers": 32,
+        "hidden_size": 4096,
+        "num_ir_nodes": 234,
+        "op_counts": {},
+        "compile_ms": 13.02,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "bienenelfe-mini",
+        "source_format": "mlx_dir",
+        "model_type": "bienenelfe1",
+        "num_layers": 50,
+        "hidden_size": 1024,
+        "num_ir_nodes": 352,
+        "op_counts": {},
+        "compile_ms": 1.02,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "zaya15-8b-diffusion",
+        "source_format": "gguf",
+        "model_type": "zaya1",
+        "num_layers": 40,
+        "hidden_size": 2048,
+        "num_ir_nodes": 202,
+        "op_counts": {},
+        "compile_ms": 17.85,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "relic-y2k-20b",
+        "source_format": "mlx_dir",
+        "model_type": "qwen3",
+        "num_layers": 50,
+        "hidden_size": 4480,
+        "num_ir_nodes": 402,
+        "op_counts": {},
+        "compile_ms": 1.03,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "sabi-noema-15",
+        "source_format": "mlx_dir",
+        "model_type": "qwen3_5",
+        "num_layers": 64,
+        "hidden_size": 5120,
+        "num_ir_nodes": 467,
+        "op_counts": {},
+        "compile_ms": 1.19,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "ternary-bonsai-27b",
+        "source_format": "mlx_dir",
+        "model_type": "prism_hadamard_qwen35",
+        "num_layers": 64,
+        "hidden_size": 5120,
+        "num_ir_nodes": 530,
+        "op_counts": {},
+        "compile_ms": 1.0,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "gemma4-31b",
+        "source_format": "mlx_dir",
+        "model_type": "gemma4",
+        "num_layers": 60,
+        "hidden_size": 5376,
+        "num_ir_nodes": 482,
+        "op_counts": {},
+        "compile_ms": 1.46,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "minicpm5-15b-a25b",
+        "source_format": "mlx_dir",
+        "model_type": "minicpm5_moe",
+        "num_layers": 28,
+        "hidden_size": 2048,
+        "num_ir_nodes": 199,
+        "op_counts": {},
+        "compile_ms": 0.69,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "pack-of-pups",
+        "source_format": "gguf",
+        "model_type": "qwen4exp",
+        "num_layers": 40,
+        "hidden_size": 2048,
+        "num_ir_nodes": 212,
+        "op_counts": {},
+        "compile_ms": 13.82,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "muse-glimmer-30b",
+        "source_format": "mlx_dir",
+        "model_type": "muse_glimmer",
+        "num_layers": 52,
+        "hidden_size": 6656,
+        "num_ir_nodes": 418,
+        "op_counts": {},
+        "compile_ms": 2.11,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "inkling2-mini",
+        "source_format": "mlx_dir",
+        "model_type": "inkling2_loop",
+        "num_layers": 24,
+        "hidden_size": 2304,
+        "num_ir_nodes": 171,
+        "op_counts": {},
+        "compile_ms": 1.21,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "inkling2-mini-base",
+        "source_format": "mlx_dir",
+        "model_type": "inkling2_loop",
+        "num_layers": 24,
+        "hidden_size": 2304,
+        "num_ir_nodes": 171,
+        "op_counts": {},
+        "compile_ms": 1.0,
+        "status": "COMPILED_OK"
+      }
+    ]
+  },
+  "post_ar_accelerators": {
+    "ternary_hadamard": {
+      "ternary_bonsai_27b_ptq1_0": {
+        "tensor": "blk.0.ffn_gate.weight",
+        "gguf_quant_type": 143,
+        "shape": [
+          4096,
+          5120
+        ],
+        "fwht_block_size": 1024,
+        "bitmap_weight_mib": 5.31,
+        "decode_m1_metal_ms": 0.6605,
+        "decode_m1_eff_bw_gbs": 8.4,
+        "prefill_m64_nax_int8_ms": 0.7245,
+        "prefill_m64_tflops": 3.7
+      },
+      "pack_of_pups_note": "'Tensor not found in GGUF: blk.0.attn_q.weight'"
+    },
+    "slc_looped_loopfill": {
+      "exact_greedy_parity": true,
+      "slc_weight_mib": 8.5,
+      "continuous_depth_batcher_ticks": 4,
+      "continuous_depth_batcher_completed": 8,
+      "sweeps": 32,
+      "draft_k": 4,
+      "accepted_drafts": 0,
+      "total_drafts": 31,
+      "accept_rate": 0.0,
+      "tokens_per_sweep": 1.0,
+      "metal_ms": 82.194
+    },
+    "dstreamer_diffusion": {
+      "total_tokens_streamed": 64,
+      "total_diffusion_steps": 4,
+      "mean_tokens_per_step": 16.0,
+      "prefix_kv_commits": 4,
+      "early_stream_events": 4,
+      "metal_unmask_ms": 0.976
+    },
+    "ssm_deltanet_metal4": {
+      "shape": [
+        1,
+        64,
+        16,
+        64
+      ],
+      "deltanet_scan_ms": 0.3575,
+      "mamba2_ssd_scan_ms": 0.3117
+    }
+  }
+}

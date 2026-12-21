@@ -360,6 +360,66 @@ def _cmd_sizing(args: argparse.Namespace) -> None:
     print(json.dumps(rec, indent=2))
 
 
+def _cmd_cluster(args: argparse.Namespace) -> None:
+    try:
+        from cluster_mesh import ClusterMeshDiscovery, probe_local_rdma_ports
+    except ImportError:
+        from silicon_llm.cluster_mesh import ClusterMeshDiscovery, probe_local_rdma_ports
+
+    disc = ClusterMeshDiscovery(control_port=int(args.port))
+    rdma = probe_local_rdma_ports()
+    if args.action == "discover":
+        topo = disc.discover_mesh(timeout_sec=float(args.timeout))
+        plan = disc.solve_asymmetric_plan(topo, coordinator_port=int(args.port))
+        print(
+            json.dumps(
+                {
+                    "action": "discover",
+                    "world_size": plan.world_size,
+                    "discovery_elapsed_sec": round(topo.discovery_elapsed_sec, 3),
+                    "collective_strategy": plan.collective_strategy,
+                    "aggregate_uma_gib": plan.aggregate_uma_gib,
+                    "aggregate_dram_bw_gbs": plan.aggregate_dram_bw_gbs,
+                    "aggregate_gpu_cores": plan.aggregate_gpu_cores,
+                    "aggregate_ane_cores": plan.aggregate_ane_cores,
+                    "bw_ratios": plan.bw_ratios,
+                    "uma_ratios": plan.uma_ratios,
+                    "local_rdma_ports": rdma,
+                },
+                indent=2,
+                default=str,
+            )
+        )
+    else:
+        local_cap = disc.probe_local_node()
+        disc.advertise_service(capability=local_cap, service_name=args.name)
+        try:
+            topo = disc.discover_mesh(timeout_sec=float(args.timeout))
+            plan = disc.solve_asymmetric_plan(topo, coordinator_port=int(args.port))
+            print(
+                json.dumps(
+                    {
+                        "action": "up",
+                        "world_size": plan.world_size,
+                        "discovery_elapsed_sec": round(topo.discovery_elapsed_sec, 3),
+                        "collective_strategy": plan.collective_strategy,
+                        "aggregate_uma_gib": plan.aggregate_uma_gib,
+                        "aggregate_dram_bw_gbs": plan.aggregate_dram_bw_gbs,
+                        "aggregate_gpu_cores": plan.aggregate_gpu_cores,
+                        "aggregate_ane_cores": plan.aggregate_ane_cores,
+                        "bw_ratios": plan.bw_ratios,
+                        "uma_ratios": plan.uma_ratios,
+                        "estimated_all_sum_8kb_us": round(plan.estimated_all_sum_8kb_us, 2),
+                        "local_rdma_ports": rdma,
+                    },
+                    indent=2,
+                    default=str,
+                )
+            )
+        finally:
+            disc.stop_advertising()
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="silicon-llm", description="Apple-Silicon-Native Rearchitected LLM Runtime")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -379,6 +439,12 @@ def main(argv: list[str] | None = None) -> None:
     p_chat.add_argument("--prompt", type=str, default=None, help="One-shot prompt (omit for interactive REPL)")
     p_chat.add_argument("--max-tokens", type=int, default=192)
     p_chat.add_argument("--speculative", action=argparse.BooleanOptionalAction, default=True)
+    p_chat.add_argument(
+        "--power-gear",
+        choices=["eco", "balanced", "turbo", "auto"],
+        default="auto",
+        help="v5.0 silicon power gear: eco (ANE <=3.8W), balanced (Metal 4), turbo (ANE+NAX+AMX), auto",
+    )
     p_chat.set_defaults(func=_cmd_chat)
 
     p_srv = sub.add_parser("serve", help="Start OpenAI-compatible `/v1/chat/completions` HTTP server with telemetry")
@@ -387,9 +453,22 @@ def main(argv: list[str] | None = None) -> None:
     p_srv.add_argument("--port", type=int, default=8080)
     p_srv.add_argument("--tp2", action="store_true", help="Serve across 2x Mac Studio over 3x TB5 (240 Gbps) Silicon3RailRDMA")
     p_srv.add_argument("--peer", default=None, help="Peer Mac Studio SSH alias for --tp2 (default: studio2)")
+    p_srv.add_argument(
+        "--power-gear",
+        choices=["eco", "balanced", "turbo", "auto"],
+        default="auto",
+        help="v5.0 silicon power gear: eco (ANE <=3.8W), balanced (Metal 4), turbo (ANE+NAX+AMX), auto",
+    )
 
     p_mcp = sub.add_parser("mcp", help="Start JSON-RPC 2.0 `stdio` Model Context Protocol (MCP) server")
     p_mcp.add_argument("--model", default="mlx-community/Qwen2.5-1.5B-Instruct-4bit")
+
+    p_clu = sub.add_parser("cluster", help="Zero-configuration N-node Thunderbolt 5 RDMA mesh discovery & bringup")
+    p_clu.add_argument("action", choices=["up", "discover"], default="discover", nargs="?")
+    p_clu.add_argument("--name", default="silicon-node", help="Bonjour/mDNS service instance name")
+    p_clu.add_argument("--port", type=int, default=34500, help="Coordinator control port")
+    p_clu.add_argument("--timeout", type=float, default=1.5, help="mDNS discovery window in seconds")
+    p_clu.set_defaults(func=_cmd_cluster)
 
     p_sz = sub.add_parser("sizing", help="Enterprise Apple Silicon Sovereign AI Hardware Sizing & 3-Year TCO Advisor")
     p_sz.add_argument("--params-b", type=float, default=30.5, help="Model total parameters in billions (e.g. 7.6, 30.5, 70.0)")

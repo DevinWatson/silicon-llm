@@ -160,7 +160,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
         spec.loader.exec_module(mod)
         built = mod.build_data()
         self.assertIn("competitors", built)
-        self.assertEqual(built["meta"]["release"], "v4.3.0")
+        self.assertEqual(built["meta"]["release"], "v5.0.0")
 
 
 if __name__ == "__main__":

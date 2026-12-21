@@ -161,6 +161,7 @@ struct UmaEngramTable {
 
 struct SessionTreeDrafter {
     static constexpr uint32_t BUCKET_MASK = 16383u;
+    static constexpr uint32_t RADIX_SEEN_MASK = 4095u;
     const UmaEngramTable* corpus_prior = nullptr;
     std::vector<int32_t> session_toks;
     std::vector<int32_t> prev_link;
@@ -169,11 +170,33 @@ struct SessionTreeDrafter {
     std::vector<int32_t> prev_link1;
     std::array<int32_t, BUCKET_MASK + 1u> head1;
 
+    // v5.0 Radix-Global Cross-Request Page Engram Bank (persists across reset_session!)
+    // Allows P-core CPU speculative tree drafting (<2 us) from shared/evicted 16-token Radix pages!
+    UmaEngramTable radix_global{65536u};
+    std::array<uint64_t, RADIX_SEEN_MASK + 1u> radix_page_hashes{};
+    uint64_t radix_pages_ingested = 0ULL;
+
     explicit SessionTreeDrafter(const UmaEngramTable* prior) : corpus_prior(prior) {
         session_toks.reserve(8192);
         prev_link.reserve(8192);
         prev_link1.reserve(8192);
+        radix_page_hashes.fill(0ULL);
         reset_session();
+    }
+
+    int ingest_radix_page(const int32_t* page_toks, int n_toks) {
+        if (!page_toks || n_toks < 2) return 0;
+        uint64_t h = 0x517CC1B727220A95ULL ^ uint64_t(n_toks);
+        for (int i = 0; i < n_toks; ++i) {
+            h = codec_mix64(h ^ (uint64_t(uint32_t(page_toks[i]) + 1u) * 0x9E3779B97F4A7C15ULL));
+        }
+        if (h == 0ULL) h = 1ULL;
+        const uint32_t slot = uint32_t(h) & RADIX_SEEN_MASK;
+        if (radix_page_hashes[slot] == h) return 0; // already ingested
+        radix_page_hashes[slot] = h;
+        radix_global.ingest_corpus(page_toks, n_toks);
+        ++radix_pages_ingested;
+        return 1;
     }
 
     void reset_session() {
@@ -311,10 +334,37 @@ struct SessionTreeDrafter {
             }
         }
 
+        const int q_len = std::min(ctx_len, 4);
+        const int32_t* q_sfx = ctx + (ctx_len - q_len);
+        if (radix_pages_ingested > 0ULL) {
+            int32_t r_ids[8];
+            float r_probs[8];
+            const int nr = radix_global.query_candidates(q_sfx, q_len, r_ids, r_probs);
+            // Boost exact deterministic Radix-page 4-gram continuations so multi-token suffix chains
+            // extend cleanly to M=6..14 tokens across cross-request resets!
+            const float eff_radix = (n_sess == 0) ? 0.95f : (0.65f * corp_mix);
+            const float boost = (nr == 1 && r_probs[0] >= 0.35f) ? (0.88f / std::max(r_probs[0], 1e-4f)) : 1.0f;
+            for (int i = 0; i < nr; ++i) {
+                const float p = std::min(0.95f, eff_radix * r_probs[i] * boost);
+                if (best_match_len < 3 && p >= 0.45f) best_match_len = 3;
+                bool found = false;
+                for (int m = 0; m < n_merged; ++m) {
+                    if (merged[m].id == r_ids[i]) {
+                        merged[m].score += p;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found && n_merged < 32) {
+                    merged[n_merged++] = {r_ids[i], p};
+                }
+            }
+        }
+
         if (corpus_prior) {
             int32_t c_ids[8];
             float c_probs[8];
-            const int nc = corpus_prior->query_candidates(ctx, std::min(ctx_len, 4), c_ids, c_probs);
+            const int nc = corpus_prior->query_candidates(q_sfx, q_len, c_ids, c_probs);
             const float eff_corp = (n_sess == 0) ? 1.0f : corp_mix;
             for (int i = 0; i < nc; ++i) {
                 const float p = eff_corp * c_probs[i];
@@ -612,6 +662,39 @@ void drafter_build_batch_chains(
             }
         }
     }
+}
+
+// --- v5.0 Radix-Global Cross-Request Page Engram + M=12..16 Speculative Tree API ---
+
+int uma_session_ingest_radix_page(SessionTreeDrafter* d, const int32_t* page_toks, int n_toks) {
+    if (!d || !page_toks || n_toks < 2) return 0;
+    return d->ingest_radix_page(page_toks, n_toks);
+}
+
+int uma_session_radix_pages_count(const SessionTreeDrafter* d) {
+    return d ? int(d->radix_pages_ingested) : 0;
+}
+
+int uma_session_draft_tree_ex(
+    const SessionTreeDrafter* d,
+    int32_t root_tok,
+    int max_nodes,
+    int max_depth,
+    int max_branch,
+    float min_cum_prob,
+    float min_branch_prob,
+    int32_t* out_tokens,
+    int32_t* out_parents,
+    int32_t* out_depths,
+    int* out_best_match_len,
+    float* out_top_prob
+) {
+    if (!d || !out_tokens || !out_parents || !out_depths) return 0;
+    drafter_probe_root(d, root_tok, out_best_match_len, out_top_prob);
+    return d->build_tree(
+        root_tok, max_nodes, max_depth, max_branch, min_cum_prob, min_branch_prob,
+        out_tokens, out_parents, out_depths
+    );
 }
 
 }  // extern "C"

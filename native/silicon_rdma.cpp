@@ -78,6 +78,8 @@ static constexpr size_t PAGE_ALIGN = 16384;  // Apple Silicon 16 KB page
 static constexpr int CQ_DEPTH = 128;
 
 static constexpr uint64_t WR_RECV_BIT = (1ULL << 63);
+static constexpr uint64_t WR_RDMA_WRITE_BIT = (1ULL << 62);
+static constexpr int MAX_MESH_NODES = 16;
 
 static inline uint64_t make_send_wr_id(int rail, uint32_t slot) {
   return (static_cast<uint64_t>(rail) << 32) | static_cast<uint64_t>(slot);
@@ -88,8 +90,20 @@ static inline uint64_t make_recv_wr_id(int rail, uint32_t slot) {
       static_cast<uint64_t>(slot);
 }
 
+static inline uint64_t make_rdma_write_wr_id(uint64_t ticket) {
+  return WR_RDMA_WRITE_BIT | (ticket & ((1ULL << 62) - 1));
+}
+
 static inline bool is_recv_wr(uint64_t wr_id) {
   return (wr_id & WR_RECV_BIT) != 0;
+}
+
+static inline bool is_rdma_write_wr(uint64_t wr_id) {
+  return (wr_id & WR_RDMA_WRITE_BIT) != 0 && (wr_id & WR_RECV_BIT) == 0;
+}
+
+static inline uint64_t wr_rdma_ticket(uint64_t wr_id) {
+  return wr_id & ((1ULL << 62) - 1);
 }
 
 static inline uint32_t wr_slot(uint64_t wr_id) {
@@ -894,6 +908,40 @@ struct Rail {
     post_send_addr(send_ptr(slot), length, send_lkey, slot & SEND_SLOTS_MASK);
   }
 
+  inline void post_rdma_write(
+      const void* local_addr,
+      uint32_t length,
+      uint32_t lkey,
+      uint64_t remote_addr,
+      uint32_t remote_rkey,
+      uint64_t ticket) {
+    ibv_sge sge{};
+    sge.addr = reinterpret_cast<uintptr_t>(local_addr);
+    sge.length = length;
+    sge.lkey = lkey;
+
+    ibv_send_wr wr{};
+    wr.wr_id = make_rdma_write_wr_id(ticket);
+    wr.sg_list = &sge;
+    wr.num_sge = 1;
+    wr.opcode = IBV_WR_RDMA_WRITE;
+    wr.send_flags = IBV_SEND_SIGNALED;
+    wr.wr.rdma.remote_addr = remote_addr;
+    wr.wr.rdma.rkey = remote_rkey;
+    wr.next = nullptr;
+
+    ibv_send_wr* bad_wr = nullptr;
+    int status = ibv_post_send(conn->queue_pair, &wr, &bad_wr);
+    if (status != 0) {
+      throw std::runtime_error(
+          "[silicon_rdma] ibv_post_send(RDMA_WRITE) failed on " + device_name +
+          " status=" + std::to_string(status));
+    }
+  }
+
+  // Completed one-sided RDMA_WRITE tickets observed while polling the shared CQ.
+  std::vector<uint64_t> completed_rdma_writes;
+
   inline int poll_cq(ibv_wc* wcs, int max_wcs) const {
     int n = ibv_poll_cq(conn->completion_queue, max_wcs, wcs);
     if (n < 0) {
@@ -921,12 +969,103 @@ struct Rail {
     while (pending_sends > max_allowed) {
       int n = poll_cq(wcs, 16);
       for (int i = 0; i < n; ++i) {
-        if (!is_recv_wr(wcs[i].wr_id)) {
+        if (is_rdma_write_wr(wcs[i].wr_id)) {
+          completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+        } else if (!is_recv_wr(wcs[i].wr_id)) {
           pending_sends--;
         }
       }
     }
   }
+
+  inline void wait_rdma_write(uint64_t ticket) {
+    // Check if already observed during an earlier poll.
+    for (auto it = completed_rdma_writes.begin(); it != completed_rdma_writes.end(); ++it) {
+      if (*it == ticket) {
+        completed_rdma_writes.erase(it);
+        return;
+      }
+    }
+    ibv_wc wcs[16];
+    for (;;) {
+      int n = poll_cq(wcs, 16);
+      for (int i = 0; i < n; ++i) {
+        if (is_rdma_write_wr(wcs[i].wr_id)) {
+          uint64_t done_t = wr_rdma_ticket(wcs[i].wr_id);
+          if (done_t == ticket) {
+            return;
+          }
+          completed_rdma_writes.push_back(done_t);
+        } else if (!is_recv_wr(wcs[i].wr_id)) {
+          if (pending_sends > 0) pending_sends--;
+        }
+      }
+    }
+  }
+};
+
+static inline void try_enable_qp_remote_access(ibv_qp* qp) {
+  if (!qp || !jaccl::ibv().modify_qp) return;
+  ibv_qp_attr attr{};
+  attr.qp_access_flags =
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
+  if (jaccl::ibv().modify_qp(qp, &attr, IBV_QP_ACCESS_FLAGS) != 0) {
+    attr.qp_access_flags = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE;
+    (void)jaccl::ibv().modify_qp(qp, &attr, IBV_QP_ACCESS_FLAGS);
+  }
+}
+
+static inline ibv_mr* register_ring_mr_on_pd(ibv_pd* pd, void* addr, size_t bytes) {
+  if (!pd || !addr || bytes == 0) return nullptr;
+  ibv_mr* mr = jaccl::ibv().reg_mr(
+      pd,
+      addr,
+      bytes,
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ);
+  if (!mr) {
+    mr = jaccl::ibv().reg_mr(
+        pd, addr, bytes, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  }
+  if (!mr) {
+    mr = jaccl::ibv().reg_mr(pd, addr, bytes, IBV_ACCESS_LOCAL_WRITE);
+  }
+  return mr;
+}
+
+// ============================================================================
+// Common Base Interface for 2-Node (Silicon3RailGroupImpl) & N-Node Mesh
+// ============================================================================
+
+class SiliconRDMABaseGroup : public GroupImpl {
+ public:
+  ~SiliconRDMABaseGroup() override = default;
+
+  virtual int num_rails() const = 0;
+  virtual void configure(
+      size_t regime1_max_bytes,
+      size_t regime2_max_bytes,
+      size_t chunk_bytes,
+      int zero_copy) = 0;
+  virtual void all_reduce_sync(
+      const void* in_ptr,
+      void* out_ptr,
+      size_t n_elems,
+      Dtype dtype,
+      ReduceKind kind,
+      void* in_buf_raw = nullptr,
+      size_t in_buf_size = 0) = 0;
+  virtual void all_gather_sync(const void* in_ptr, void* out_ptr, size_t n_bytes) = 0;
+  virtual void barrier_sync() = 0;
+
+  virtual int register_ring_mr(void* addr, size_t bytes) = 0;
+  virtual uint32_t get_mr_rkey(int peer_rank) const = 0;
+  virtual int64_t put_async(
+      int peer_rank,
+      size_t local_off,
+      uint64_t remote_addr,
+      uint32_t remote_rkey,
+      size_t bytes) = 0;
+  virtual int put_wait(int64_t ticket) = 0;
 };
 
 // ============================================================================
@@ -953,7 +1092,7 @@ struct MRCacheKeyHash {
 // Silicon3RailGroupImpl : public mlx::core::distributed::detail::GroupImpl
 // ============================================================================
 
-class Silicon3RailGroupImpl : public GroupImpl {
+class Silicon3RailGroupImpl : public SiliconRDMABaseGroup {
  public:
   Silicon3RailGroupImpl(
       int rank,
@@ -998,6 +1137,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
       conns_[r].create_completion_queue(CQ_DEPTH);
       conns_[r].create_queue_pair();
       conns_[r].queue_pair_init();
+      try_enable_qp_remote_access(conns_[r].queue_pair);
     }
 
     // 2. TCP SideChannel to exchange RDMA QP Destinations
@@ -1034,6 +1174,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
   ~Silicon3RailGroupImpl() override {
     stop_async_worker();
     drain_all_pending_sends();
+    cleanup_ring_mr();
     clear_mr_cache();
     for (int r = 0; r < num_rails_; ++r) {
       rails_[r].cleanup();
@@ -1068,7 +1209,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
     return size_;
   }
 
-  int num_rails() const {
+  int num_rails() const override {
     return num_rails_;
   }
 
@@ -1080,11 +1221,71 @@ class Silicon3RailGroupImpl : public GroupImpl {
       size_t regime1_max_bytes,
       size_t regime2_max_bytes,
       size_t chunk_bytes,
-      int zero_copy) {
+      int zero_copy) override {
     regime1_max_bytes_ = regime1_max_bytes;
     regime2_max_bytes_ = std::max(regime2_max_bytes, regime1_max_bytes);
     chunk_bytes_ = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
     zero_copy_enabled_ = (zero_copy != 0);
+  }
+
+  int register_ring_mr(void* addr, size_t bytes) override {
+    if (!addr || bytes == 0) return -1;
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    cleanup_ring_mr_locked();
+    for (int r = 0; r < num_rails_; ++r) {
+      ring_mrs_[r] = register_ring_mr_on_pd(conns_[r].protection_domain, addr, bytes);
+      if (!ring_mrs_[r]) {
+        cleanup_ring_mr_locked();
+        return -2;
+      }
+    }
+    ring_base_ = static_cast<char*>(addr);
+    ring_bytes_ = bytes;
+    return 0;
+  }
+
+  uint32_t get_mr_rkey(int peer_rank) const override {
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    if (peer_rank >= 0 && peer_rank != peer_) return 0;
+    return ring_mrs_[0] ? ring_mrs_[0]->rkey : 0;
+  }
+
+  int64_t put_async(
+      int peer_rank,
+      size_t local_off,
+      uint64_t remote_addr,
+      uint32_t remote_rkey,
+      size_t bytes) override {
+    if (peer_rank >= 0 && peer_rank != peer_) return -1;
+    if (bytes == 0 || remote_addr == 0 || remote_rkey == 0) return -2;
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    if (!ring_base_ || !ring_mrs_[0] || local_off + bytes > ring_bytes_) return -3;
+    int rail_idx = static_cast<int>(put_rr_++ % static_cast<uint64_t>(num_rails_));
+    if (!ring_mrs_[rail_idx]) rail_idx = 0;
+    int64_t ticket = next_put_ticket_++;
+    rails_[rail_idx].post_rdma_write(
+        ring_base_ + local_off,
+        static_cast<uint32_t>(bytes),
+        ring_mrs_[rail_idx]->lkey,
+        remote_addr,
+        remote_rkey,
+        static_cast<uint64_t>(ticket));
+    put_ticket_rail_[ticket] = rail_idx;
+    return ticket;
+  }
+
+  int put_wait(int64_t ticket) override {
+    if (ticket <= 0) return -1;
+    int rail_idx = -1;
+    {
+      std::lock_guard<std::mutex> lk(ring_mu_);
+      auto it = put_ticket_rail_.find(ticket);
+      if (it == put_ticket_rail_.end()) return -2;
+      rail_idx = it->second;
+      put_ticket_rail_.erase(it);
+    }
+    rails_[rail_idx].wait_rdma_write(static_cast<uint64_t>(ticket));
+    return 0;
   }
 
   // ==========================================================================
@@ -1163,7 +1364,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
       Dtype dtype,
       ReduceKind kind,
       void* in_buf_raw = nullptr,
-      size_t in_buf_size = 0) {
+      size_t in_buf_size = 0) override {
     if (n_elems == 0) return;
     const size_t elem_size = dtype.size();
     const size_t n_bytes = n_elems * elem_size;
@@ -1184,7 +1385,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
     }
   }
 
-  void all_gather_sync(const void* in_ptr, void* out_ptr, size_t n_bytes) {
+  void all_gather_sync(const void* in_ptr, void* out_ptr, size_t n_bytes) override {
     if (n_bytes == 0) return;
     const char* src = static_cast<const char*>(in_ptr);
     char* dst_self = static_cast<char*>(out_ptr) + static_cast<size_t>(rank_) * n_bytes;
@@ -1321,7 +1522,7 @@ class Silicon3RailGroupImpl : public GroupImpl {
     }
   }
 
-  void barrier_sync() {
+  void barrier_sync() override {
     uint64_t token = 0x51C011D0ULL;
     uint64_t out = 0;
     exchange_regime1(reinterpret_cast<const char*>(&token), reinterpret_cast<char*>(&out), sizeof(token));
@@ -2184,6 +2385,30 @@ class Silicon3RailGroupImpl : public GroupImpl {
   bool zero_copy_enabled_{false};            // Optional UMA reg_mr direct send
   bool lazy_send_{true};                     // Defer Regime 1/2 send-CQE drain off Metal critical path
 
+  void cleanup_ring_mr_locked() {
+    for (int r = 0; r < MAX_RAILS; ++r) {
+      if (ring_mrs_[r]) {
+        jaccl::ibv().dereg_mr(ring_mrs_[r]);
+        ring_mrs_[r] = nullptr;
+      }
+    }
+    ring_base_ = nullptr;
+    ring_bytes_ = 0;
+  }
+
+  void cleanup_ring_mr() {
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    cleanup_ring_mr_locked();
+  }
+
+  mutable std::mutex ring_mu_;
+  char* ring_base_{nullptr};
+  size_t ring_bytes_{0};
+  ibv_mr* ring_mrs_[MAX_RAILS]{nullptr, nullptr, nullptr, nullptr};
+  int64_t next_put_ticket_{1};
+  uint64_t put_rr_{0};
+  std::unordered_map<int64_t, int> put_ticket_rail_;
+
   std::unordered_map<MRCacheKey, std::array<ibv_mr*, MAX_RAILS>, MRCacheKeyHash> mr_cache_;
 };
 
@@ -2197,10 +2422,1665 @@ static Dtype dtype_from_code(int code) {
   }
 }
 
+// ============================================================================
+// v5.0 Phase 4.1: Lightweight JSON Parser + Dynamic Local RDMA Port Prober
+// ============================================================================
+
+struct JsonVal {
+  enum class Type { Null, Bool, Number, String, Array, Object };
+  Type type{Type::Null};
+  bool b{false};
+  double num{0.0};
+  std::string str;
+  std::vector<JsonVal> arr;
+  std::unordered_map<std::string, JsonVal> obj;
+
+  const JsonVal* get(const std::string& key) const {
+    if (type != Type::Object) return nullptr;
+    auto it = obj.find(key);
+    return (it == obj.end()) ? nullptr : &it->second;
+  }
+};
+
+class MiniJsonParser {
+ public:
+  explicit MiniJsonParser(const char* s) : s_(s ? s : ""), pos_(0) {}
+
+  bool parse(JsonVal& out) {
+    skip_ws();
+    if (!parse_val(out)) return false;
+    skip_ws();
+    return pos_ == s_.size();
+  }
+
+ private:
+  void skip_ws() {
+    while (pos_ < s_.size() &&
+           (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' || s_[pos_] == '\n')) {
+      pos_++;
+    }
+  }
+
+  bool parse_val(JsonVal& out) {
+    skip_ws();
+    if (pos_ >= s_.size()) return false;
+    char c = s_[pos_];
+    if (c == '{') return parse_obj(out);
+    if (c == '[') return parse_arr(out);
+    if (c == '"') {
+      out.type = JsonVal::Type::String;
+      return parse_str(out.str);
+    }
+    if (c == 't' && s_.compare(pos_, 4, "true") == 0) {
+      out.type = JsonVal::Type::Bool;
+      out.b = true;
+      pos_ += 4;
+      return true;
+    }
+    if (c == 'f' && s_.compare(pos_, 5, "false") == 0) {
+      out.type = JsonVal::Type::Bool;
+      out.b = false;
+      pos_ += 5;
+      return true;
+    }
+    if (c == 'n' && s_.compare(pos_, 4, "null") == 0) {
+      out.type = JsonVal::Type::Null;
+      pos_ += 4;
+      return true;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      char* endptr = nullptr;
+      double v = std::strtod(s_.c_str() + pos_, &endptr);
+      if (endptr == s_.c_str() + pos_) return false;
+      out.type = JsonVal::Type::Number;
+      out.num = v;
+      pos_ = static_cast<size_t>(endptr - s_.c_str());
+      return true;
+    }
+    return false;
+  }
+
+  bool parse_str(std::string& out) {
+    if (pos_ >= s_.size() || s_[pos_] != '"') return false;
+    pos_++;
+    out.clear();
+    while (pos_ < s_.size()) {
+      char c = s_[pos_++];
+      if (c == '"') return true;
+      if (c == '\\' && pos_ < s_.size()) {
+        char e = s_[pos_++];
+        switch (e) {
+          case '"': out.push_back('"'); break;
+          case '\\': out.push_back('\\'); break;
+          case '/': out.push_back('/'); break;
+          case 'n': out.push_back('\n'); break;
+          case 'r': out.push_back('\r'); break;
+          case 't': out.push_back('\t'); break;
+          default: out.push_back(e); break;
+        }
+      } else {
+        out.push_back(c);
+      }
+    }
+    return false;
+  }
+
+  bool parse_arr(JsonVal& out) {
+    out.type = JsonVal::Type::Array;
+    out.arr.clear();
+    pos_++; // '['
+    skip_ws();
+    if (pos_ < s_.size() && s_[pos_] == ']') {
+      pos_++;
+      return true;
+    }
+    while (pos_ < s_.size()) {
+      JsonVal elem;
+      if (!parse_val(elem)) return false;
+      out.arr.push_back(std::move(elem));
+      skip_ws();
+      if (pos_ < s_.size() && s_[pos_] == ',') {
+        pos_++;
+        continue;
+      }
+      if (pos_ < s_.size() && s_[pos_] == ']') {
+        pos_++;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool parse_obj(JsonVal& out) {
+    out.type = JsonVal::Type::Object;
+    out.obj.clear();
+    pos_++; // '{'
+    skip_ws();
+    if (pos_ < s_.size() && s_[pos_] == '}') {
+      pos_++;
+      return true;
+    }
+    while (pos_ < s_.size()) {
+      skip_ws();
+      std::string key;
+      if (!parse_str(key)) return false;
+      skip_ws();
+      if (pos_ >= s_.size() || s_[pos_] != ':') return false;
+      pos_++;
+      JsonVal val;
+      if (!parse_val(val)) return false;
+      out.obj.emplace(std::move(key), std::move(val));
+      skip_ws();
+      if (pos_ < s_.size() && s_[pos_] == ',') {
+        pos_++;
+        continue;
+      }
+      if (pos_ < s_.size() && s_[pos_] == '}') {
+        pos_++;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  std::string s_;
+  size_t pos_;
+};
+
+static std::string json_escape(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + 4);
+  for (char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(c); break;
+    }
+  }
+  return out;
+}
+
+static const char* port_state_str(enum ibv_port_state st) {
+  switch (st) {
+    case IBV_PORT_NOP: return "NOP";
+    case IBV_PORT_DOWN: return "DOWN";
+    case IBV_PORT_INIT: return "INIT";
+    case IBV_PORT_ARMED: return "ARMED";
+    case IBV_PORT_ACTIVE: return "ACTIVE";
+    case IBV_PORT_ACTIVE_DEFER: return "ACTIVE_DEFER";
+    default: return "UNKNOWN";
+  }
+}
+
+static const char* link_layer_str(uint8_t ll) {
+  switch (ll) {
+    case IBV_LINK_LAYER_INFINIBAND: return "INFINIBAND";
+    case IBV_LINK_LAYER_ETHERNET: return "ETHERNET";
+    case IBV_LINK_LAYER_THUNDERBOLT: return "THUNDERBOLT";
+    default: return "UNSPECIFIED";
+  }
+}
+
+static int mtu_enum_to_bytes(enum ibv_mtu m) {
+  switch (m) {
+    case IBV_MTU_256: return 256;
+    case IBV_MTU_512: return 512;
+    case IBV_MTU_1024: return 1024;
+    case IBV_MTU_2048: return 2048;
+    case IBV_MTU_4096: return 4096;
+    default: return 0;
+  }
+}
+
+static double estimate_port_gbps(const ibv_port_attr& pattr) {
+  if (pattr.state != IBV_PORT_ACTIVE) return 0.0;
+  // Apple Thunderbolt 5 RDMA links operate at 80 Gbps nominal per bidirectional cable.
+  if (pattr.link_layer == IBV_LINK_LAYER_THUNDERBOLT) {
+    return 80.0;
+  }
+  // Standard IB/RoCE speed encoding fallback.
+  double lane_gbps = 10.0;
+  switch (pattr.active_speed) {
+    case 1: lane_gbps = 2.5; break;
+    case 2: lane_gbps = 5.0; break;
+    case 4: lane_gbps = 10.0; break;
+    case 8: lane_gbps = 10.0; break;
+    case 16: lane_gbps = 14.0; break;
+    case 32: lane_gbps = 25.0; break;
+    case 64: lane_gbps = 50.0; break;
+    case 128: lane_gbps = 100.0; break;
+    default: lane_gbps = 20.0; break;
+  }
+  int width = 1;
+  switch (pattr.active_width) {
+    case 1: width = 1; break;
+    case 2: width = 4; break;
+    case 4: width = 8; break;
+    case 8: width = 12; break;
+    case 16: width = 2; break;
+    default: width = 4; break;
+  }
+  double est = lane_gbps * static_cast<double>(width);
+  return (est > 0.0) ? est : 80.0;
+}
+
+static std::string format_gid_hex(const ibv_gid& gid) {
+  char buf[48];
+  std::snprintf(
+      buf,
+      sizeof(buf),
+      "%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
+      gid.raw[0], gid.raw[1], gid.raw[2], gid.raw[3],
+      gid.raw[4], gid.raw[5], gid.raw[6], gid.raw[7],
+      gid.raw[8], gid.raw[9], gid.raw[10], gid.raw[11],
+      gid.raw[12], gid.raw[13], gid.raw[14], gid.raw[15]);
+  return std::string(buf);
+}
+
+struct ProbedPortInfo {
+  std::string name;
+  int state_code{0};
+  std::string state_name;
+  bool active{false};
+  uint16_t lid{0};
+  int active_mtu{0};
+  int max_mtu{0};
+  uint8_t active_speed{0};
+  uint8_t active_width{0};
+  uint8_t link_layer{0};
+  std::string link_layer_name;
+  uint32_t max_msg_sz{0};
+  double est_gbps{0.0};
+  std::string gid;
+};
+
+static std::string probe_local_rdma_ports_json() {
+  void* lib = dlopen("/usr/lib/librdma.dylib", RTLD_LAZY | RTLD_LOCAL);
+  bool owned_lib = (lib != nullptr);
+  if (!lib) lib = RTLD_DEFAULT;
+
+  using fn_get_list = ibv_device** (*)(int*);
+  using fn_free_list = void (*)(ibv_device**);
+  using fn_get_name = const char* (*)(ibv_device*);
+  using fn_open = ibv_context* (*)(ibv_device*);
+  using fn_close = int (*)(ibv_context*);
+  using fn_query_port = int (*)(ibv_context*, uint8_t, ibv_port_attr*);
+  using fn_query_gid = int (*)(ibv_context*, uint8_t, int, ibv_gid*);
+
+  auto p_get_list = reinterpret_cast<fn_get_list>(dlsym(lib, "ibv_get_device_list"));
+  auto p_free_list = reinterpret_cast<fn_free_list>(dlsym(lib, "ibv_free_device_list"));
+  auto p_get_name = reinterpret_cast<fn_get_name>(dlsym(lib, "ibv_get_device_name"));
+  auto p_open = reinterpret_cast<fn_open>(dlsym(lib, "ibv_open_device"));
+  auto p_close = reinterpret_cast<fn_close>(dlsym(lib, "ibv_close_device"));
+  auto p_query_port = reinterpret_cast<fn_query_port>(dlsym(lib, "ibv_query_port"));
+  auto p_query_gid = reinterpret_cast<fn_query_gid>(dlsym(lib, "ibv_query_gid"));
+
+  bool available = (p_get_list && p_free_list && p_get_name && p_open && p_close && p_query_port);
+  std::vector<ProbedPortInfo> ports;
+
+  if (available) {
+    int num_devices = 0;
+    ibv_device** dev_list = p_get_list(&num_devices);
+    if (dev_list && num_devices > 0) {
+      for (int i = 0; i < num_devices; ++i) {
+        const char* name = p_get_name(dev_list[i]);
+        if (!name || std::strncmp(name, "rdma_", 5) != 0) continue;
+        ibv_context* ctx = p_open(dev_list[i]);
+        if (!ctx) continue;
+
+        ProbedPortInfo info;
+        info.name = name;
+        ibv_port_attr pattr{};
+        if (p_query_port(ctx, 1, &pattr) == 0) {
+          info.state_code = static_cast<int>(pattr.state);
+          info.state_name = port_state_str(pattr.state);
+          info.active = (pattr.state == IBV_PORT_ACTIVE);
+          info.lid = pattr.lid;
+          info.active_mtu = mtu_enum_to_bytes(pattr.active_mtu);
+          info.max_mtu = mtu_enum_to_bytes(pattr.max_mtu);
+          info.active_speed = pattr.active_speed;
+          info.active_width = pattr.active_width;
+          info.link_layer = pattr.link_layer;
+          info.link_layer_name = link_layer_str(pattr.link_layer);
+          info.max_msg_sz = pattr.max_msg_sz;
+          info.est_gbps = estimate_port_gbps(pattr);
+        } else {
+          info.state_name = "ERROR";
+          info.link_layer_name = "UNSPECIFIED";
+        }
+        ibv_gid gid{};
+        if (p_query_gid && p_query_gid(ctx, 1, 0, &gid) == 0) {
+          info.gid = format_gid_hex(gid);
+        } else {
+          info.gid = "0000:0000:0000:0000:0000:0000:0000:0000";
+        }
+        p_close(ctx);
+        ports.push_back(std::move(info));
+      }
+      p_free_list(dev_list);
+    } else if (dev_list) {
+      p_free_list(dev_list);
+    }
+  }
+  if (owned_lib) {
+    dlclose(lib);
+  }
+
+  std::sort(ports.begin(), ports.end(), [](const ProbedPortInfo& a, const ProbedPortInfo& b) {
+    return a.name < b.name;
+  });
+
+  int active_count = 0;
+  double aggregate_gbps = 0.0;
+  for (const auto& p : ports) {
+    if (p.active) {
+      active_count++;
+      aggregate_gbps += p.est_gbps;
+    }
+  }
+
+  std::ostringstream oss;
+  oss << "{\"librdma_available\":" << (available ? "true" : "false")
+      << ",\"port_count\":" << ports.size()
+      << ",\"active_count\":" << active_count
+      << ",\"aggregate_gbps\":" << aggregate_gbps
+      << ",\"ports\":[";
+  for (size_t i = 0; i < ports.size(); ++i) {
+    const auto& p = ports[i];
+    if (i > 0) oss << ",";
+    oss << "{\"name\":\"" << json_escape(p.name) << "\""
+        << ",\"state\":\"" << p.state_name << "\""
+        << ",\"state_code\":" << p.state_code
+        << ",\"active\":" << (p.active ? "true" : "false")
+        << ",\"lid\":" << p.lid
+        << ",\"active_mtu\":" << p.active_mtu
+        << ",\"max_mtu\":" << p.max_mtu
+        << ",\"active_speed\":" << static_cast<int>(p.active_speed)
+        << ",\"active_width\":" << static_cast<int>(p.active_width)
+        << ",\"link_layer\":\"" << p.link_layer_name << "\""
+        << ",\"max_msg_sz\":" << p.max_msg_sz
+        << ",\"est_gbps\":" << p.est_gbps
+        << ",\"gid\":\"" << p.gid << "\"}";
+  }
+  oss << "]}";
+  return oss.str();
+}
+
+// ============================================================================
+// v5.0 Phase 4.1: Multi-Rail Peer Link & Generalized N-Node SiliconMeshGroupImpl
+// ============================================================================
+
+struct PeerLink {
+  int peer_rank{-1};
+  int num_rails{0};
+  std::vector<std::string> device_names;
+  std::vector<jaccl::Connection> conns;
+  Rail rails[MAX_RAILS];
+  ibv_mr* ring_mrs[MAX_RAILS]{nullptr, nullptr, nullptr, nullptr};
+  uint64_t put_rr{0};
+
+  ~PeerLink() {
+    cleanup();
+  }
+
+  void cleanup_ring_mrs() {
+    for (int r = 0; r < MAX_RAILS; ++r) {
+      if (ring_mrs[r]) {
+        jaccl::ibv().dereg_mr(ring_mrs[r]);
+        ring_mrs[r] = nullptr;
+      }
+    }
+  }
+
+  void cleanup() {
+    for (int r = 0; r < num_rails; ++r) {
+      if (rails[r].conn && rails[r].pending_sends > 0) {
+        try {
+          rails[r].drain_sends(0);
+        } catch (...) {
+        }
+      }
+    }
+    cleanup_ring_mrs();
+    for (int r = 0; r < num_rails; ++r) {
+      rails[r].cleanup();
+    }
+  }
+
+  void drain_sends() {
+    for (int r = 0; r < num_rails; ++r) {
+      if (rails[r].pending_sends > 0) {
+        rails[r].drain_sends(0);
+      }
+    }
+  }
+
+  void send_bytes(const void* in_ptr, size_t n_bytes, size_t chunk_bytes) {
+    if (n_bytes == 0) return;
+    drain_sends();
+    const char* src = static_cast<const char*>(in_ptr);
+    Rail& rail = rails[0];
+    size_t off = 0;
+    int in_flight = 0;
+    ibv_wc wcs[16];
+    const size_t eff_chunk = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    while (off < n_bytes || in_flight > 0) {
+      while (off < n_bytes && in_flight < SEND_SLOTS) {
+        size_t len = std::min(eff_chunk, n_bytes - off);
+        uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+        std::memcpy(rail.send_ptr(sslot), src + off, len);
+        rail.post_send_slot(sslot, static_cast<uint32_t>(len));
+        off += len;
+        in_flight++;
+      }
+      int n = rail.poll_cq(wcs, 16);
+      for (int i = 0; i < n; ++i) {
+        if (is_rdma_write_wr(wcs[i].wr_id)) {
+          rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+        } else if (!is_recv_wr(wcs[i].wr_id)) {
+          in_flight--;
+        }
+      }
+    }
+  }
+
+  void recv_bytes(void* out_ptr, size_t n_bytes, size_t chunk_bytes) {
+    if (n_bytes == 0) return;
+    drain_sends();
+    char* dst = static_cast<char*>(out_ptr);
+    Rail& rail = rails[0];
+    size_t post_off = 0;
+    size_t done_off = 0;
+    int in_flight = 0;
+    ibv_wc wcs[16];
+    const size_t eff_chunk = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    while (done_off < n_bytes) {
+      while (post_off < n_bytes && in_flight < RECV_RING_SLOTS) {
+        size_t len = std::min(eff_chunk, n_bytes - post_off);
+        uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+        rail.post_recv_slot(rslot, static_cast<uint32_t>(len));
+        post_off += len;
+        in_flight++;
+      }
+      int n = rail.poll_cq(wcs, 16);
+      for (int i = 0; i < n; ++i) {
+        if (is_recv_wr(wcs[i].wr_id)) {
+          uint32_t rslot = wr_slot(wcs[i].wr_id);
+          size_t len = std::min(eff_chunk, n_bytes - done_off);
+          std::memcpy(dst + done_off, rail.recv_ptr(rslot), len);
+          done_off += len;
+          in_flight--;
+        } else if (is_rdma_write_wr(wcs[i].wr_id)) {
+          rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+        }
+      }
+    }
+  }
+
+  void exchange_bytes(
+      const char* src,
+      char* dst,
+      size_t n_bytes,
+      size_t regime1_max,
+      size_t chunk_bytes) {
+    if (n_bytes == 0) return;
+    drain_sends();
+    if (n_bytes <= regime1_max || num_rails == 1) {
+      if (n_bytes <= MAX_SLOT_BYTES) {
+        Rail& rail = rails[0];
+        uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+        rail.post_recv_slot(rslot, static_cast<uint32_t>(n_bytes));
+        uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+        std::memcpy(rail.send_ptr(sslot), src, n_bytes);
+        rail.post_send_slot(sslot, static_cast<uint32_t>(n_bytes));
+
+        bool recv_done = false;
+        bool send_done = false;
+        uint32_t got_slot = 0;
+        ibv_wc wcs[16];
+        while (!recv_done || !send_done) {
+          int n = rail.poll_cq(wcs, 16);
+          for (int i = 0; i < n; ++i) {
+            if (is_recv_wr(wcs[i].wr_id)) {
+              got_slot = wr_slot(wcs[i].wr_id);
+              std::memcpy(dst, rail.recv_ptr(got_slot), n_bytes);
+              recv_done = true;
+            } else if (is_rdma_write_wr(wcs[i].wr_id)) {
+              rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+            } else {
+              send_done = true;
+            }
+          }
+        }
+        return;
+      }
+    }
+
+    // Multi-rail pipelined streaming exchange across all bonded rails to this peer.
+    size_t slice_off[MAX_RAILS] = {0, 0, 0, 0};
+    size_t slice_len[MAX_RAILS] = {0, 0, 0, 0};
+    int active_rails = 0;
+    size_t cur = 0;
+    size_t base = ((n_bytes + num_rails - 1) / num_rails + 63) & ~size_t(63);
+    for (int r = 0; r < num_rails; ++r) {
+      if (cur >= n_bytes) break;
+      size_t cnt = (r == num_rails - 1) ? (n_bytes - cur) : std::min(base, n_bytes - cur);
+      slice_off[r] = cur;
+      slice_len[r] = cnt;
+      cur += cnt;
+      active_rails++;
+    }
+    const size_t eff_chunk = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    auto worker = [&](size_t r_idx) {
+      int r = static_cast<int>(r_idx);
+      Rail& rail = rails[r];
+      size_t off0 = slice_off[r];
+      size_t total = slice_len[r];
+      if (total == 0) return;
+      size_t s_off = 0, r_post = 0, r_done = 0;
+      int s_inflight = 0, r_inflight = 0;
+      ibv_wc wcs[16];
+      while (r_post < total && r_inflight < RECV_RING_SLOTS) {
+        size_t len = std::min(eff_chunk, total - r_post);
+        uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+        rail.post_recv_slot(rslot, static_cast<uint32_t>(len));
+        r_post += len;
+        r_inflight++;
+      }
+      while (s_off < total && s_inflight < SEND_SLOTS) {
+        size_t len = std::min(eff_chunk, total - s_off);
+        uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+        std::memcpy(rail.send_ptr(sslot), src + off0 + s_off, len);
+        rail.post_send_slot(sslot, static_cast<uint32_t>(len));
+        s_off += len;
+        s_inflight++;
+      }
+      while (r_done < total || s_inflight > 0) {
+        int n = rail.poll_cq(wcs, 16);
+        for (int i = 0; i < n; ++i) {
+          if (is_recv_wr(wcs[i].wr_id)) {
+            uint32_t rslot = wr_slot(wcs[i].wr_id);
+            size_t len = std::min(eff_chunk, total - r_done);
+            std::memcpy(dst + off0 + r_done, rail.recv_ptr(rslot), len);
+            r_done += len;
+            r_inflight--;
+            if (r_post < total) {
+              size_t next_len = std::min(eff_chunk, total - r_post);
+              rail.post_recv_slot(rslot, static_cast<uint32_t>(next_len));
+              r_post += next_len;
+              r_inflight++;
+            }
+          } else if (is_rdma_write_wr(wcs[i].wr_id)) {
+            rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+          } else {
+            s_inflight--;
+            if (s_off < total) {
+              size_t len = std::min(eff_chunk, total - s_off);
+              uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+              std::memcpy(rail.send_ptr(sslot), src + off0 + s_off, len);
+              rail.post_send_slot(sslot, static_cast<uint32_t>(len));
+              s_off += len;
+              s_inflight++;
+            }
+          }
+        }
+      }
+    };
+    if (active_rails <= 1) {
+      worker(0);
+    } else {
+      dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+      dispatch_apply(static_cast<size_t>(active_rails), q, ^(size_t r_idx) { worker(r_idx); });
+    }
+  }
+
+  void all_reduce_pair(
+      const void* in_ptr,
+      void* out_ptr,
+      size_t n_elems,
+      Dtype dtype,
+      ReduceKind kind,
+      size_t regime1_max,
+      size_t chunk_bytes) {
+    if (n_elems == 0) return;
+    const size_t elem_size = dtype.size();
+    const size_t n_bytes = n_elems * elem_size;
+    drain_sends();
+
+    if ((n_bytes <= regime1_max || num_rails == 1) && n_bytes <= MAX_SLOT_BYTES) {
+      Rail& rail = rails[0];
+      uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+      rail.post_recv_slot(rslot, static_cast<uint32_t>(n_bytes));
+      uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+      std::memcpy(rail.send_ptr(sslot), in_ptr, n_bytes);
+      rail.post_send_slot(sslot, static_cast<uint32_t>(n_bytes));
+
+      bool recv_done = false;
+      bool send_done = false;
+      uint32_t got_slot = 0;
+      ibv_wc wcs[16];
+      while (!recv_done) {
+        int n = rail.poll_cq(wcs, 16);
+        for (int i = 0; i < n; ++i) {
+          if (is_recv_wr(wcs[i].wr_id)) {
+            got_slot = wr_slot(wcs[i].wr_id);
+            recv_done = true;
+          } else if (is_rdma_write_wr(wcs[i].wr_id)) {
+            rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+          } else {
+            send_done = true;
+          }
+        }
+      }
+      reduce_slice(in_ptr, rail.recv_ptr(got_slot), out_ptr, n_elems, dtype, kind);
+      while (!send_done) {
+        int n = rail.poll_cq(wcs, 16);
+        for (int i = 0; i < n; ++i) {
+          if (is_rdma_write_wr(wcs[i].wr_id)) {
+            rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+          } else if (!is_recv_wr(wcs[i].wr_id)) {
+            send_done = true;
+          }
+        }
+      }
+      return;
+    }
+
+    // Multi-rail pipelined streaming all-reduce across all bonded rails to this peer.
+    const char* in_bytes = static_cast<const char*>(in_ptr);
+    char* out_bytes = static_cast<char*>(out_ptr);
+    const size_t align_elems = std::max<size_t>(1, 64 / elem_size);
+    size_t slice_off[MAX_RAILS] = {0, 0, 0, 0};
+    size_t slice_elems[MAX_RAILS] = {0, 0, 0, 0};
+    int active_rails = 0;
+    size_t cur = 0;
+    size_t base_slice = (n_elems + num_rails - 1) / num_rails;
+    base_slice = ((base_slice + align_elems - 1) / align_elems) * align_elems;
+    for (int r = 0; r < num_rails; ++r) {
+      if (cur >= n_elems) break;
+      size_t cnt = (r == num_rails - 1) ? (n_elems - cur) : std::min(base_slice, n_elems - cur);
+      slice_off[r] = cur;
+      slice_elems[r] = cnt;
+      cur += cnt;
+      active_rails++;
+    }
+    const size_t eff_chunk = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    const size_t chunk_elems = std::max<size_t>(align_elems, eff_chunk / elem_size);
+
+    std::atomic<bool> had_error{false};
+    std::string error_msg;
+    std::mutex err_mu;
+
+    auto worker = [&](size_t r_idx) {
+      int r = static_cast<int>(r_idx);
+      Rail& rail = rails[r];
+      const size_t my_off = slice_off[r];
+      const size_t my_elems = slice_elems[r];
+      if (my_elems == 0) return;
+
+      size_t send_elem_off = 0, recv_post_off = 0, recv_done_off = 0;
+      int s_inflight = 0, r_inflight = 0;
+      ibv_wc wcs[16];
+      try {
+        while (recv_post_off < my_elems && r_inflight < RECV_RING_SLOTS) {
+          size_t elems = std::min(chunk_elems, my_elems - recv_post_off);
+          uint32_t rslot = rail.recv_post_idx++ & RECV_RING_MASK;
+          rail.post_recv_slot(rslot, static_cast<uint32_t>(elems * elem_size));
+          recv_post_off += elems;
+          r_inflight++;
+        }
+        while (send_elem_off < my_elems && s_inflight < SEND_SLOTS) {
+          size_t elems = std::min(chunk_elems, my_elems - send_elem_off);
+          size_t byte_off = (my_off + send_elem_off) * elem_size;
+          uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+          std::memcpy(rail.send_ptr(sslot), in_bytes + byte_off, elems * elem_size);
+          rail.post_send_slot(sslot, static_cast<uint32_t>(elems * elem_size));
+          send_elem_off += elems;
+          s_inflight++;
+        }
+        while (recv_done_off < my_elems || s_inflight > 0) {
+          int n = rail.poll_cq(wcs, 16);
+          for (int i = 0; i < n; ++i) {
+            if (is_recv_wr(wcs[i].wr_id)) {
+              uint32_t rslot = wr_slot(wcs[i].wr_id);
+              size_t elems = std::min(chunk_elems, my_elems - recv_done_off);
+              size_t byte_off = (my_off + recv_done_off) * elem_size;
+              reduce_slice(
+                  in_bytes + byte_off,
+                  rail.recv_ptr(rslot),
+                  out_bytes + byte_off,
+                  elems,
+                  dtype,
+                  kind);
+              recv_done_off += elems;
+              r_inflight--;
+              if (recv_post_off < my_elems) {
+                size_t next_elems = std::min(chunk_elems, my_elems - recv_post_off);
+                rail.post_recv_slot(rslot, static_cast<uint32_t>(next_elems * elem_size));
+                recv_post_off += next_elems;
+                r_inflight++;
+              }
+            } else if (is_rdma_write_wr(wcs[i].wr_id)) {
+              rail.completed_rdma_writes.push_back(wr_rdma_ticket(wcs[i].wr_id));
+            } else {
+              s_inflight--;
+              if (send_elem_off < my_elems) {
+                size_t elems = std::min(chunk_elems, my_elems - send_elem_off);
+                size_t byte_off = (my_off + send_elem_off) * elem_size;
+                uint32_t sslot = rail.send_cursor++ & SEND_SLOTS_MASK;
+                std::memcpy(rail.send_ptr(sslot), in_bytes + byte_off, elems * elem_size);
+                rail.post_send_slot(sslot, static_cast<uint32_t>(elems * elem_size));
+                send_elem_off += elems;
+                s_inflight++;
+              }
+            }
+          }
+        }
+      } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lk(err_mu);
+        if (!had_error.exchange(true)) error_msg = e.what();
+      }
+    };
+
+    if (active_rails <= 1) {
+      worker(0);
+    } else {
+      dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+      dispatch_apply(static_cast<size_t>(active_rails), q, ^(size_t r_idx) { worker(r_idx); });
+    }
+    if (had_error.load()) {
+      throw std::runtime_error(error_msg);
+    }
+  }
+};
+
+class SiliconMeshGroupImpl : public SiliconRDMABaseGroup {
+ public:
+  SiliconMeshGroupImpl(int rank, int world_size, const std::string& mesh_json_str)
+      : rank_(rank), size_(world_size) {
+    if (size_ < 1 || size_ > MAX_MESH_NODES) {
+      throw std::runtime_error(
+          "[silicon_rdma] Invalid mesh world_size=" + std::to_string(size_));
+    }
+    if (rank_ < 0 || rank_ >= size_) {
+      throw std::runtime_error(
+          "[silicon_rdma] Invalid mesh rank=" + std::to_string(rank_));
+    }
+
+    JsonVal cfg;
+    if (!mesh_json_str.empty()) {
+      MiniJsonParser parser(mesh_json_str.c_str());
+      if (!parser.parse(cfg) || cfg.type != JsonVal::Type::Object) {
+        throw std::runtime_error("[silicon_rdma] Failed to parse mesh_json");
+      }
+    } else {
+      cfg.type = JsonVal::Type::Object;
+    }
+
+    if (const auto* lb = cfg.get("loopback"); lb && lb->type == JsonVal::Type::Bool) {
+      loopback_ = lb->b;
+    }
+    if (const auto* topo = cfg.get("topology"); topo && topo->type == JsonVal::Type::String) {
+      topology_ = topo->str;
+    }
+    if (const auto* coord = cfg.get("coordinator");
+        coord && coord->type == JsonVal::Type::String) {
+      coordinator_ = coord->str;
+    }
+    if (coordinator_.empty()) {
+      const char* env = std::getenv("MLX_JACCL_COORDINATOR");
+      if (!env || !env[0]) env = std::getenv("JACCL_COORDINATOR");
+      if (env && env[0]) coordinator_ = env;
+    }
+
+    // Parse per-peer device assignments either from "peers" or "rdma_matrix".
+    std::unordered_map<int, std::vector<std::string>> peer_devices;
+    if (const auto* peers_v = cfg.get("peers"); peers_v && peers_v->type == JsonVal::Type::Array) {
+      for (const auto& entry : peers_v->arr) {
+        if (entry.type != JsonVal::Type::Object) continue;
+        const auto* r_v = entry.get("rank");
+        const auto* d_v = entry.get("devices");
+        if (!r_v || r_v->type != JsonVal::Type::Number) continue;
+        int pr = static_cast<int>(r_v->num);
+        if (pr < 0 || pr >= size_ || pr == rank_) continue;
+        std::vector<std::string> devs;
+        if (d_v && d_v->type == JsonVal::Type::Array) {
+          for (const auto& ds : d_v->arr) {
+            if (ds.type == JsonVal::Type::String && !ds.str.empty()) {
+              devs.push_back(ds.str);
+            }
+          }
+        }
+        if (!devs.empty()) {
+          if (devs.size() > static_cast<size_t>(MAX_RAILS)) {
+            devs.resize(MAX_RAILS);
+          }
+          peer_devices[pr] = std::move(devs);
+        }
+      }
+    } else if (const auto* mat = cfg.get("rdma_matrix");
+               mat && mat->type == JsonVal::Type::Array &&
+               static_cast<int>(mat->arr.size()) > rank_) {
+      const auto& row = mat->arr[static_cast<size_t>(rank_)];
+      if (row.type == JsonVal::Type::Array) {
+        for (int pr = 0; pr < static_cast<int>(row.arr.size()) && pr < size_; ++pr) {
+          if (pr == rank_) continue;
+          const auto& cell = row.arr[static_cast<size_t>(pr)];
+          std::vector<std::string> devs;
+          if (cell.type == JsonVal::Type::String && !cell.str.empty()) {
+            devs.push_back(cell.str);
+          } else if (cell.type == JsonVal::Type::Array) {
+            for (const auto& ds : cell.arr) {
+              if (ds.type == JsonVal::Type::String && !ds.str.empty()) {
+                devs.push_back(ds.str);
+              }
+            }
+          }
+          if (!devs.empty()) {
+            if (devs.size() > static_cast<size_t>(MAX_RAILS)) devs.resize(MAX_RAILS);
+            peer_devices[pr] = std::move(devs);
+          }
+        }
+      }
+    }
+
+    // Parse optional explicit tiers [[a,b],[c,d]] and cross_tier_pairs [[a,c],[b,d]].
+    if (const auto* tiers_v = cfg.get("tiers"); tiers_v && tiers_v->type == JsonVal::Type::Array) {
+      for (const auto& t : tiers_v->arr) {
+        if (t.type != JsonVal::Type::Array) continue;
+        std::vector<int> group;
+        for (const auto& rv : t.arr) {
+          if (rv.type == JsonVal::Type::Number) group.push_back(static_cast<int>(rv.num));
+        }
+        if (!group.empty()) tiers_.push_back(std::move(group));
+      }
+    }
+    if (const auto* ctp = cfg.get("cross_tier_pairs");
+        ctp && ctp->type == JsonVal::Type::Array) {
+      for (const auto& p : ctp->arr) {
+        if (p.type == JsonVal::Type::Array && p.arr.size() == 2 &&
+            p.arr[0].type == JsonVal::Type::Number && p.arr[1].type == JsonVal::Type::Number) {
+          cross_tier_pairs_.push_back(
+              {static_cast<int>(p.arr[0].num), static_cast<int>(p.arr[1].num)});
+        }
+      }
+    }
+
+    // Build global adjacency matrix (size_ x size_).
+    adj_.assign(static_cast<size_t>(size_), std::vector<bool>(static_cast<size_t>(size_), false));
+    uint32_t local_neighbor_mask = 0;
+    for (const auto& [pr, devs] : peer_devices) {
+      adj_[static_cast<size_t>(rank_)][static_cast<size_t>(pr)] = true;
+      adj_[static_cast<size_t>(pr)][static_cast<size_t>(rank_)] = true;
+      local_neighbor_mask |= (1u << pr);
+      total_rails_ += static_cast<int>(devs.size());
+    }
+    if (const auto* adj_v = cfg.get("adjacency");
+        adj_v && adj_v->type == JsonVal::Type::Array) {
+      for (const auto& e : adj_v->arr) {
+        if (e.type == JsonVal::Type::Array && e.arr.size() == 2 &&
+            e.arr[0].type == JsonVal::Type::Number && e.arr[1].type == JsonVal::Type::Number) {
+          int u = static_cast<int>(e.arr[0].num);
+          int v = static_cast<int>(e.arr[1].num);
+          if (u >= 0 && u < size_ && v >= 0 && v < size_ && u != v) {
+            adj_[static_cast<size_t>(u)][static_cast<size_t>(v)] = true;
+            adj_[static_cast<size_t>(v)][static_cast<size_t>(u)] = true;
+          }
+        }
+      }
+    }
+
+    if (loopback_ || size_ == 1) {
+      // Loopback / single-node mode: synthesize connected adjacency if none given.
+      if (total_rails_ == 0 && size_ > 1) {
+        for (int u = 0; u < size_; ++u) {
+          for (int v = u + 1; v < size_; ++v) {
+            adj_[static_cast<size_t>(u)][static_cast<size_t>(v)] = true;
+            adj_[static_cast<size_t>(v)][static_cast<size_t>(u)] = true;
+          }
+        }
+        total_rails_ = size_ - 1;
+      }
+      build_collective_schedule();
+      return;
+    }
+
+    if (coordinator_.empty()) {
+      throw std::runtime_error(
+          "[silicon_rdma] mesh_json missing coordinator and MLX_JACCL_COORDINATOR unset");
+    }
+
+    // 1. Open all local peer RDMA connections & create QPs.
+    std::vector<jaccl::Destination> local_dests(static_cast<size_t>(size_ * MAX_RAILS));
+    std::memset(
+        local_dests.data(), 0, local_dests.size() * sizeof(jaccl::Destination));
+
+    for (const auto& [pr, devs] : peer_devices) {
+      auto link = std::make_unique<PeerLink>();
+      link->peer_rank = pr;
+      link->num_rails = static_cast<int>(devs.size());
+      link->device_names = devs;
+      link->conns = jaccl::create_connections(devs);
+      for (int r = 0; r < link->num_rails; ++r) {
+        link->conns[r].allocate_protection_domain();
+        link->conns[r].create_completion_queue(CQ_DEPTH);
+        link->conns[r].create_queue_pair();
+        link->conns[r].queue_pair_init();
+        try_enable_qp_remote_access(link->conns[r].queue_pair);
+        local_dests[static_cast<size_t>(pr * MAX_RAILS + r)] = link->conns[r].info();
+      }
+      peers_[pr] = std::move(link);
+    }
+
+    // 2. Exchange global neighbor masks + QP Destinations over TCP side channel.
+    auto tcp_ag = std::make_shared<jaccl::TCPAllGather>(rank_, size_, coordinator_.c_str());
+    jaccl::SideChannel sc(
+        rank_,
+        size_,
+        [tcp_ag](const char* src, char* dst, size_t n) { (*tcp_ag)(src, dst, n); });
+
+    auto all_masks = sc.all_gather<uint32_t>(local_neighbor_mask);
+    for (int u = 0; u < size_; ++u) {
+      for (int v = 0; v < size_; ++v) {
+        if ((all_masks[static_cast<size_t>(u)] & (1u << v)) != 0) {
+          adj_[static_cast<size_t>(u)][static_cast<size_t>(v)] = true;
+          adj_[static_cast<size_t>(v)][static_cast<size_t>(u)] = true;
+        }
+      }
+    }
+
+    auto all_dests = sc.all_gather(local_dests);
+
+    // 3. Transition every peer QP to RTR -> RTS and allocate DMA rings.
+    for (auto& [pr, link] : peers_) {
+      for (int r = 0; r < link->num_rails; ++r) {
+        const auto& remote_dst =
+            all_dests[static_cast<size_t>(pr)][static_cast<size_t>(rank_ * MAX_RAILS + r)];
+        link->conns[r].queue_pair_rtr(remote_dst);
+        link->conns[r].queue_pair_rts();
+        link->rails[r].id = r;
+        link->rails[r].device_name = link->device_names[static_cast<size_t>(r)];
+        link->rails[r].conn = &link->conns[r];
+        link->rails[r].init_rings();
+      }
+    }
+
+    // 4. Compute deterministic collective schedule across all ranks & barrier!
+    build_collective_schedule();
+    sc.barrier();
+  }
+
+  ~SiliconMeshGroupImpl() override {
+    cleanup_ring_mr();
+    peers_.clear();
+  }
+
+  Stream communication_stream(StreamOrDevice s = {}) override {
+    if (std::holds_alternative<std::monostate>(s)) {
+      return mlx::core::default_stream(Device::cpu);
+    }
+    auto st = mlx::core::to_stream(s, Device::cpu);
+    if (st.device == Device::cpu) return st;
+    return mlx::core::default_stream(Device::cpu);
+  }
+
+  int rank() override { return rank_; }
+  int size() override { return size_; }
+  int num_rails() const override { return total_rails_; }
+
+  std::shared_ptr<GroupImpl> split(int /*color*/, int /*key*/) override {
+    throw std::runtime_error("[silicon_rdma] split() not implemented for mesh group");
+  }
+
+  void configure(
+      size_t regime1_max_bytes,
+      size_t regime2_max_bytes,
+      size_t chunk_bytes,
+      int zero_copy) override {
+    regime1_max_bytes_ = regime1_max_bytes;
+    regime2_max_bytes_ = std::max(regime2_max_bytes, regime1_max_bytes);
+    chunk_bytes_ = std::clamp<size_t>(chunk_bytes, 4096, MAX_SLOT_BYTES);
+    zero_copy_enabled_ = (zero_copy != 0);
+  }
+
+  // MLX Collectives
+  void all_sum(const array& input, array& output, Stream stream) override {
+    dispatch_all_reduce(input, output, stream, ReduceKind::Sum);
+  }
+  void all_max(const array& input, array& output, Stream stream) override {
+    dispatch_all_reduce(input, output, stream, ReduceKind::Max);
+  }
+  void all_min(const array& input, array& output, Stream stream) override {
+    dispatch_all_reduce(input, output, stream, ReduceKind::Min);
+  }
+  void all_gather(const array& input, array& output, Stream stream) override {
+    auto& encoder = mlx::core::cpu::get_command_encoder(stream);
+    encoder.set_input_array(input);
+    encoder.set_output_array(output);
+    encoder.dispatch([this,
+                      in_ptr = input.data<void>(),
+                      out_ptr = output.data<void>(),
+                      n_bytes = input.nbytes()]() {
+      this->all_gather_sync(in_ptr, out_ptr, n_bytes);
+    });
+  }
+  void sum_scatter(const array& input, array& output, Stream stream) override {
+    auto& encoder = mlx::core::cpu::get_command_encoder(stream);
+    encoder.set_input_array(input);
+    encoder.set_output_array(output);
+    encoder.dispatch([this,
+                      in_ptr = input.data<void>(),
+                      out_ptr = output.data<void>(),
+                      total_elems = input.size(),
+                      part_elems = output.size(),
+                      dtype = input.dtype()]() {
+      std::vector<char> full(total_elems * dtype.size());
+      this->all_reduce_sync(in_ptr, full.data(), total_elems, dtype, ReduceKind::Sum);
+      const size_t part_bytes = part_elems * dtype.size();
+      std::memcpy(out_ptr, full.data() + static_cast<size_t>(rank_) * part_bytes, part_bytes);
+    });
+  }
+  void send(const array& input, int dst, Stream stream) override {
+    auto& encoder = mlx::core::cpu::get_command_encoder(stream);
+    encoder.set_input_array(input);
+    encoder.dispatch([this, in_ptr = input.data<void>(), n_bytes = input.nbytes(), dst]() {
+      if (dst == rank_ || loopback_) return;
+      auto it = peers_.find(dst);
+      if (it == peers_.end()) {
+        throw std::runtime_error("[silicon_rdma] send: no direct RDMA link to peer " + std::to_string(dst));
+      }
+      it->second->send_bytes(in_ptr, n_bytes, chunk_bytes_);
+    });
+  }
+  void recv(array& out, int src, Stream stream) override {
+    auto& encoder = mlx::core::cpu::get_command_encoder(stream);
+    encoder.set_output_array(out);
+    encoder.dispatch([this, out_ptr = out.data<void>(), n_bytes = out.nbytes(), src]() {
+      if (src == rank_ || loopback_) return;
+      auto it = peers_.find(src);
+      if (it == peers_.end()) {
+        throw std::runtime_error("[silicon_rdma] recv: no direct RDMA link from peer " + std::to_string(src));
+      }
+      it->second->recv_bytes(out_ptr, n_bytes, chunk_bytes_);
+    });
+  }
+
+  // Synchronous Mesh Collectives
+  void all_reduce_sync(
+      const void* in_ptr,
+      void* out_ptr,
+      size_t n_elems,
+      Dtype dtype,
+      ReduceKind kind,
+      void* /*in_buf_raw*/ = nullptr,
+      size_t /*in_buf_size*/ = 0) override {
+    if (n_elems == 0) return;
+    const size_t n_bytes = n_elems * dtype.size();
+
+    if (loopback_ || size_ == 1) {
+      if (in_ptr != out_ptr) std::memcpy(out_ptr, in_ptr, n_bytes);
+      return;
+    }
+
+    if (size_ == 2) {
+      int peer = 1 - rank_;
+      auto it = peers_.find(peer);
+      if (it == peers_.end()) {
+        throw std::runtime_error("[silicon_rdma] 2N mesh missing peer link");
+      }
+      it->second->all_reduce_pair(
+          in_ptr, out_ptr, n_elems, dtype, kind, regime1_max_bytes_, chunk_bytes_);
+      return;
+    }
+
+    // 1. Hierarchical 2-Step 4N All-Sum (concurrent intra-tier + cross-tier!)
+    if (use_hierarchical_4n_) {
+      ensure_scratch(n_bytes);
+      // Step 1: Intra-tier pair reduce (tier 0: a<->b || tier 1: c<->d simultaneously)
+      peers_.at(intra_peer_)->all_reduce_pair(
+          in_ptr, scratch_.data(), n_elems, dtype, kind, regime1_max_bytes_, chunk_bytes_);
+      // Step 2: Cross-tier reduce (+ optional parallel intra-tier broadcast if 1 bridge)
+      if (dual_cross_tier_) {
+        peers_.at(cross_peer_)->all_reduce_pair(
+            scratch_.data(), out_ptr, n_elems, dtype, kind, regime1_max_bytes_, chunk_bytes_);
+      } else {
+        if (cross_peer_ >= 0) {
+          peers_.at(cross_peer_)->all_reduce_pair(
+              scratch_.data(), out_ptr, n_elems, dtype, kind, regime1_max_bytes_, chunk_bytes_);
+          peers_.at(intra_peer_)->send_bytes(out_ptr, n_bytes, chunk_bytes_);
+        } else {
+          peers_.at(intra_peer_)->recv_bytes(out_ptr, n_bytes, chunk_bytes_);
+        }
+      }
+      return;
+    }
+
+    // 2. Ring Reduce-Scatter + All-Gather for large payloads on ring topologies
+    if (has_ring_ && topology_ == "ring" && n_bytes >= 64 * 1024 &&
+        n_elems >= static_cast<size_t>(size_)) {
+      all_reduce_ring(in_ptr, out_ptr, n_elems, dtype, kind);
+      return;
+    }
+
+    // 3. Spanning-Tree Fallback (works for ANY connected 2N/3N/4N..16N cable graph)
+    all_reduce_tree(in_ptr, out_ptr, n_elems, dtype, kind);
+  }
+
+  void all_gather_sync(const void* in_ptr, void* out_ptr, size_t n_bytes) override {
+    if (n_bytes == 0) return;
+    char* out_c = static_cast<char*>(out_ptr);
+    if (loopback_ || size_ == 1) {
+      std::memcpy(out_c + static_cast<size_t>(rank_) * n_bytes, in_ptr, n_bytes);
+      return;
+    }
+    // Zero-init all slots, place own slice, then reduce-up + broadcast-down over spanning tree
+    // using slot-presence propagation (each subtree gathers its descendants' slices).
+    const size_t total_bytes = static_cast<size_t>(size_) * n_bytes;
+    std::memset(out_c, 0, total_bytes);
+    std::memcpy(out_c + static_cast<size_t>(rank_) * n_bytes, in_ptr, n_bytes);
+
+    // Gather up to root (rank 0) along BFS spanning tree
+    std::vector<char> child_buf(total_bytes);
+    for (int child : tree_children_) {
+      peers_.at(child)->recv_bytes(child_buf.data(), total_bytes, chunk_bytes_);
+      for (int r : subtree_ranks_[static_cast<size_t>(child)]) {
+        std::memcpy(
+            out_c + static_cast<size_t>(r) * n_bytes,
+            child_buf.data() + static_cast<size_t>(r) * n_bytes,
+            n_bytes);
+      }
+    }
+    if (tree_parent_ >= 0) {
+      peers_.at(tree_parent_)->send_bytes(out_c, total_bytes, chunk_bytes_);
+      peers_.at(tree_parent_)->recv_bytes(out_c, total_bytes, chunk_bytes_);
+    }
+    for (int child : tree_children_) {
+      peers_.at(child)->send_bytes(out_c, total_bytes, chunk_bytes_);
+    }
+  }
+
+  void barrier_sync() override {
+    if (loopback_ || size_ <= 1) return;
+    int32_t tok = 1;
+    int32_t out = 0;
+    all_reduce_sync(&tok, &out, 1, mlx::core::int32, ReduceKind::Sum);
+  }
+
+  // ==========================================================================
+  // One-Sided IBV_WR_RDMA_WRITE Ring-Buffer API
+  // ==========================================================================
+
+  int register_ring_mr(void* addr, size_t bytes) override {
+    if (!addr || bytes == 0) return -1;
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    cleanup_ring_mr_locked();
+    ring_base_ = static_cast<char*>(addr);
+    ring_bytes_ = bytes;
+
+    if (loopback_) {
+      loopback_rkeys_.clear();
+      for (int p = 0; p < size_; ++p) {
+        if (p == rank_) continue;
+        loopback_rkeys_[p] = 0x51C00000u | (static_cast<uint32_t>(rank_) << 8) |
+                             static_cast<uint32_t>(p);
+      }
+      return 0;
+    }
+
+    for (auto& [pr, link] : peers_) {
+      for (int r = 0; r < link->num_rails; ++r) {
+        link->ring_mrs[r] = register_ring_mr_on_pd(
+            link->conns[r].protection_domain, addr, bytes);
+        if (!link->ring_mrs[r]) {
+          cleanup_ring_mr_locked();
+          return -2;
+        }
+      }
+    }
+    return 0;
+  }
+
+  uint32_t get_mr_rkey(int peer_rank) const override {
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    if (!ring_base_) return 0;
+    if (loopback_) {
+      int target = peer_rank;
+      if (target < 0) target = (rank_ == 0 && size_ > 1) ? 1 : 0;
+      auto it = loopback_rkeys_.find(target);
+      return (it != loopback_rkeys_.end()) ? it->second : 0;
+    }
+    if (peer_rank < 0) {
+      if (peers_.empty()) return 0;
+      const auto& first = peers_.begin()->second;
+      return first->ring_mrs[0] ? first->ring_mrs[0]->rkey : 0;
+    }
+    auto it = peers_.find(peer_rank);
+    if (it == peers_.end() || !it->second->ring_mrs[0]) return 0;
+    return it->second->ring_mrs[0]->rkey;
+  }
+
+  int64_t put_async(
+      int peer_rank,
+      size_t local_off,
+      uint64_t remote_addr,
+      uint32_t remote_rkey,
+      size_t bytes) override {
+    if (peer_rank < 0 || peer_rank >= size_ || peer_rank == rank_) return -1;
+    if (bytes == 0 || remote_addr == 0 || remote_rkey == 0) return -2;
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    if (!ring_base_ || local_off + bytes > ring_bytes_) return -3;
+
+    if (loopback_) {
+      // Local loopback verification: perform direct zero-copy memory write into remote_addr.
+      std::memcpy(
+          reinterpret_cast<void*>(static_cast<uintptr_t>(remote_addr)),
+          ring_base_ + local_off,
+          bytes);
+      int64_t ticket = next_put_ticket_++;
+      loopback_pending_tickets_[ticket] = true;
+      return ticket;
+    }
+
+    auto it = peers_.find(peer_rank);
+    if (it == peers_.end()) return -4;
+    PeerLink* link = it->second.get();
+    if (link->num_rails <= 0 || !link->ring_mrs[0]) return -5;
+
+    int rail_idx = static_cast<int>(link->put_rr++ % static_cast<uint64_t>(link->num_rails));
+    if (!link->ring_mrs[rail_idx]) rail_idx = 0;
+
+    int64_t ticket = next_put_ticket_++;
+    link->rails[rail_idx].post_rdma_write(
+        ring_base_ + local_off,
+        static_cast<uint32_t>(bytes),
+        link->ring_mrs[rail_idx]->lkey,
+        remote_addr,
+        remote_rkey,
+        static_cast<uint64_t>(ticket));
+    put_ticket_target_[ticket] = {peer_rank, rail_idx};
+    return ticket;
+  }
+
+  int put_wait(int64_t ticket) override {
+    if (ticket <= 0) return -1;
+    if (loopback_) {
+      std::lock_guard<std::mutex> lk(ring_mu_);
+      auto it = loopback_pending_tickets_.find(ticket);
+      if (it == loopback_pending_tickets_.end()) return -2;
+      loopback_pending_tickets_.erase(it);
+      return 0;
+    }
+
+    std::pair<int, int> target{-1, -1};
+    {
+      std::lock_guard<std::mutex> lk(ring_mu_);
+      auto it = put_ticket_target_.find(ticket);
+      if (it == put_ticket_target_.end()) return -2;
+      target = it->second;
+      put_ticket_target_.erase(it);
+    }
+    auto pit = peers_.find(target.first);
+    if (pit == peers_.end()) return -3;
+    pit->second->rails[target.second].wait_rdma_write(static_cast<uint64_t>(ticket));
+    return 0;
+  }
+
+ private:
+  void dispatch_all_reduce(
+      const array& input,
+      array& output,
+      Stream stream,
+      ReduceKind kind) {
+    auto& encoder = mlx::core::cpu::get_command_encoder(stream);
+    encoder.set_input_array(input);
+    encoder.set_output_array(output);
+    encoder.dispatch([this,
+                      in_ptr = input.data<void>(),
+                      out_ptr = output.data<void>(),
+                      n_elems = input.size(),
+                      dtype = input.dtype(),
+                      kind]() {
+      this->all_reduce_sync(in_ptr, out_ptr, n_elems, dtype, kind);
+    });
+  }
+
+  void ensure_scratch(size_t bytes) {
+    if (scratch_.size() < bytes) {
+      scratch_.resize(bytes);
+    }
+  }
+
+  void build_collective_schedule() {
+    // 1. BFS spanning tree rooted at rank 0 (deterministic across all ranks).
+    std::vector<int> parent(static_cast<size_t>(size_), -1);
+    std::vector<bool> visited(static_cast<size_t>(size_), false);
+    std::vector<std::vector<int>> children(static_cast<size_t>(size_));
+    std::deque<int> q;
+    visited[0] = true;
+    q.push_back(0);
+    while (!q.empty()) {
+      int u = q.front();
+      q.pop_front();
+      for (int v = 0; v < size_; ++v) {
+        if (adj_[static_cast<size_t>(u)][static_cast<size_t>(v)] && !visited[static_cast<size_t>(v)]) {
+          visited[static_cast<size_t>(v)] = true;
+          parent[static_cast<size_t>(v)] = u;
+          children[static_cast<size_t>(u)].push_back(v);
+          q.push_back(v);
+        }
+      }
+    }
+    tree_parent_ = parent[static_cast<size_t>(rank_)];
+    tree_children_ = children[static_cast<size_t>(rank_)];
+
+    // Precompute subtree rank sets for all_gather.
+    subtree_ranks_.assign(static_cast<size_t>(size_), {});
+    std::function<void(int)> collect_sub = [&](int u) {
+      subtree_ranks_[static_cast<size_t>(u)].push_back(u);
+      for (int c : children[static_cast<size_t>(u)]) {
+        collect_sub(c);
+        for (int r : subtree_ranks_[static_cast<size_t>(c)]) {
+          subtree_ranks_[static_cast<size_t>(u)].push_back(r);
+        }
+      }
+    };
+    collect_sub(0);
+
+    // 2. Check if canonical ring 0->1->...->(N-1)->0 exists in adj_.
+    has_ring_ = (size_ >= 3);
+    for (int i = 0; i < size_ && has_ring_; ++i) {
+      int nxt = (i + 1) % size_;
+      if (!adj_[static_cast<size_t>(i)][static_cast<size_t>(nxt)]) {
+        has_ring_ = false;
+      }
+    }
+    if (has_ring_) {
+      ring_next_ = (rank_ + 1) % size_;
+      ring_prev_ = (rank_ + size_ - 1) % size_;
+    }
+
+    // 3. Configure Hierarchical 2-Step 4N Schedule if applicable.
+    use_hierarchical_4n_ = false;
+    if (size_ == 4 && (topology_ == "hierarchical_4n" || topology_ == "auto" || topology_.empty())) {
+      if (tiers_.size() != 2 || tiers_[0].size() != 2 || tiers_[1].size() != 2) {
+        tiers_ = {{0, 1}, {2, 3}};
+      }
+      int t0a = tiers_[0][0], t0b = tiers_[0][1];
+      int t1a = tiers_[1][0], t1b = tiers_[1][1];
+      bool intra_ok = adj_[static_cast<size_t>(t0a)][static_cast<size_t>(t0b)] &&
+                      adj_[static_cast<size_t>(t1a)][static_cast<size_t>(t1b)];
+      if (intra_ok) {
+        // Identify cross-tier pairs.
+        std::vector<std::pair<int, int>> ctp = cross_tier_pairs_;
+        if (ctp.empty()) {
+          if (adj_[static_cast<size_t>(t0a)][static_cast<size_t>(t1a)]) ctp.push_back({t0a, t1a});
+          else if (adj_[static_cast<size_t>(t0a)][static_cast<size_t>(t1b)]) ctp.push_back({t0a, t1b});
+          if (adj_[static_cast<size_t>(t0b)][static_cast<size_t>(t1b)] &&
+              (ctp.empty() || ctp[0].second != t1b)) {
+            ctp.push_back({t0b, t1b});
+          } else if (adj_[static_cast<size_t>(t0b)][static_cast<size_t>(t1a)] &&
+                     (ctp.empty() || ctp[0].second != t1a)) {
+            ctp.push_back({t0b, t1a});
+          }
+        }
+        if (!ctp.empty()) {
+          use_hierarchical_4n_ = true;
+          if (rank_ == t0a) intra_peer_ = t0b;
+          else if (rank_ == t0b) intra_peer_ = t0a;
+          else if (rank_ == t1a) intra_peer_ = t1b;
+          else intra_peer_ = t1a;
+
+          cross_peer_ = -1;
+          for (const auto& [u, v] : ctp) {
+            if (rank_ == u) cross_peer_ = v;
+            else if (rank_ == v) cross_peer_ = u;
+          }
+          dual_cross_tier_ = (ctp.size() == 2);
+        }
+      }
+    }
+  }
+
+  void all_reduce_tree(
+      const void* in_ptr,
+      void* out_ptr,
+      size_t n_elems,
+      Dtype dtype,
+      ReduceKind kind) {
+    const size_t n_bytes = n_elems * dtype.size();
+    if (in_ptr != out_ptr) {
+      std::memcpy(out_ptr, in_ptr, n_bytes);
+    }
+    if (!tree_children_.empty()) {
+      ensure_scratch(n_bytes);
+      for (int child : tree_children_) {
+        peers_.at(child)->recv_bytes(scratch_.data(), n_bytes, chunk_bytes_);
+        reduce_slice(out_ptr, scratch_.data(), out_ptr, n_elems, dtype, kind);
+      }
+    }
+    if (tree_parent_ >= 0) {
+      peers_.at(tree_parent_)->send_bytes(out_ptr, n_bytes, chunk_bytes_);
+      peers_.at(tree_parent_)->recv_bytes(out_ptr, n_bytes, chunk_bytes_);
+    }
+    for (int child : tree_children_) {
+      peers_.at(child)->send_bytes(out_ptr, n_bytes, chunk_bytes_);
+    }
+  }
+
+  void all_reduce_ring(
+      const void* in_ptr,
+      void* out_ptr,
+      size_t n_elems,
+      Dtype dtype,
+      ReduceKind kind) {
+    const size_t elem_size = dtype.size();
+    const size_t n_bytes = n_elems * elem_size;
+    if (in_ptr != out_ptr) {
+      std::memcpy(out_ptr, in_ptr, n_bytes);
+    }
+    char* out_c = static_cast<char*>(out_ptr);
+
+    std::vector<size_t> seg_off(static_cast<size_t>(size_), 0);
+    std::vector<size_t> seg_cnt(static_cast<size_t>(size_), 0);
+    size_t base = n_elems / static_cast<size_t>(size_);
+    size_t rem = n_elems % static_cast<size_t>(size_);
+    size_t cur = 0;
+    size_t max_seg_bytes = 0;
+    for (int i = 0; i < size_; ++i) {
+      seg_off[static_cast<size_t>(i)] = cur;
+      seg_cnt[static_cast<size_t>(i)] = base + (static_cast<size_t>(i) < rem ? 1 : 0);
+      cur += seg_cnt[static_cast<size_t>(i)];
+      max_seg_bytes = std::max(max_seg_bytes, seg_cnt[static_cast<size_t>(i)] * elem_size);
+    }
+    ensure_scratch(max_seg_bytes);
+
+    // Phase 1: Reduce-Scatter (N-1 steps)
+    for (int step = 0; step < size_ - 1; ++step) {
+      int send_seg = (rank_ - step + size_) % size_;
+      int recv_seg = (rank_ - step - 1 + size_) % size_;
+      const char* s_ptr = out_c + seg_off[static_cast<size_t>(send_seg)] * elem_size;
+      size_t s_bytes = seg_cnt[static_cast<size_t>(send_seg)] * elem_size;
+      char* r_ptr = out_c + seg_off[static_cast<size_t>(recv_seg)] * elem_size;
+      size_t r_elems = seg_cnt[static_cast<size_t>(recv_seg)];
+      size_t r_bytes = r_elems * elem_size;
+
+      // Avoid deadlock by ordering send/recv by parity or concurrent dispatch.
+      std::thread recv_thr([&]() {
+        peers_.at(ring_prev_)->recv_bytes(scratch_.data(), r_bytes, chunk_bytes_);
+      });
+      peers_.at(ring_next_)->send_bytes(s_ptr, s_bytes, chunk_bytes_);
+      recv_thr.join();
+      reduce_slice(r_ptr, scratch_.data(), r_ptr, r_elems, dtype, kind);
+    }
+
+    // Phase 2: All-Gather (N-1 steps)
+    for (int step = 0; step < size_ - 1; ++step) {
+      int send_seg = (rank_ - step + 1 + size_) % size_;
+      int recv_seg = (rank_ - step + size_) % size_;
+      const char* s_ptr = out_c + seg_off[static_cast<size_t>(send_seg)] * elem_size;
+      size_t s_bytes = seg_cnt[static_cast<size_t>(send_seg)] * elem_size;
+      char* r_ptr = out_c + seg_off[static_cast<size_t>(recv_seg)] * elem_size;
+      size_t r_bytes = seg_cnt[static_cast<size_t>(recv_seg)] * elem_size;
+
+      std::thread recv_thr([&]() {
+        peers_.at(ring_prev_)->recv_bytes(r_ptr, r_bytes, chunk_bytes_);
+      });
+      peers_.at(ring_next_)->send_bytes(s_ptr, s_bytes, chunk_bytes_);
+      recv_thr.join();
+    }
+  }
+
+  void cleanup_ring_mr_locked() {
+    for (auto& [pr, link] : peers_) {
+      link->cleanup_ring_mrs();
+    }
+    ring_base_ = nullptr;
+    ring_bytes_ = 0;
+    loopback_rkeys_.clear();
+    loopback_pending_tickets_.clear();
+  }
+
+  void cleanup_ring_mr() {
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    cleanup_ring_mr_locked();
+  }
+
+  int rank_{0};
+  int size_{1};
+  int total_rails_{0};
+  bool loopback_{false};
+  std::string topology_{"auto"};
+  std::string coordinator_;
+  std::vector<std::vector<bool>> adj_;
+  std::vector<std::vector<int>> tiers_;
+  std::vector<std::pair<int, int>> cross_tier_pairs_;
+
+  // Spanning tree schedule
+  int tree_parent_{-1};
+  std::vector<int> tree_children_;
+  std::vector<std::vector<int>> subtree_ranks_;
+
+  // Ring schedule
+  bool has_ring_{false};
+  int ring_next_{-1};
+  int ring_prev_{-1};
+
+  // Hierarchical 4N schedule
+  bool use_hierarchical_4n_{false};
+  bool dual_cross_tier_{false};
+  int intra_peer_{-1};
+  int cross_peer_{-1};
+
+  std::unordered_map<int, std::unique_ptr<PeerLink>> peers_;
+  std::vector<char> scratch_;
+
+  size_t regime1_max_bytes_{16 * 1024};
+  size_t regime2_max_bytes_{256 * 1024};
+  size_t chunk_bytes_{256 * 1024};
+  bool zero_copy_enabled_{false};
+
+  mutable std::mutex ring_mu_;
+  char* ring_base_{nullptr};
+  size_t ring_bytes_{0};
+  int64_t next_put_ticket_{1};
+  std::unordered_map<int64_t, std::pair<int, int>> put_ticket_target_;
+  std::unordered_map<int, uint32_t> loopback_rkeys_;
+  std::unordered_map<int64_t, bool> loopback_pending_tickets_;
+};
+
+// Local (no network) N-node hierarchical / ring reduction unit-test helper.
+static int mesh_reduce_local_impl(
+    const void* const* inputs,
+    void* output,
+    int world_size,
+    size_t n_elems,
+    int dtype_code,
+    int hierarchical) {
+  if (!inputs || !output || world_size < 1 || world_size > 64) return -1;
+  for (int r = 0; r < world_size; ++r) {
+    if (!inputs[r] && n_elems > 0) return -2;
+  }
+  if (n_elems == 0) return 0;
+
+  Dtype dtype = dtype_from_code(dtype_code);
+  const size_t n_bytes = n_elems * dtype.size();
+
+  if (world_size == 1) {
+    if (output != inputs[0]) std::memcpy(output, inputs[0], n_bytes);
+    return 0;
+  }
+
+  auto reduce_pair = [&](const void* a, const void* b, void* dst) {
+    if (dtype_code == 1) {
+      // Exact 32-wide NEON BF16 RNE sum (bit-exact with wire kernel).
+      reduce_bf16_sum_scale(a, b, dst, n_elems, 1.0f);
+    } else {
+      reduce_slice(a, b, dst, n_elems, dtype, ReduceKind::Sum);
+    }
+  };
+
+  if (hierarchical != 0 && world_size == 4) {
+    // Exact 2-step hierarchical 4-node reduction:
+    //   Step 1: t01 = in[0] + in[1]   ||   t23 = in[2] + in[3]
+    //   Step 2: out = t01 + t23
+    std::vector<char> t01(n_bytes), t23(n_bytes);
+    reduce_pair(inputs[0], inputs[1], t01.data());
+    reduce_pair(inputs[2], inputs[3], t23.data());
+    reduce_pair(t01.data(), t23.data(), output);
+    return 0;
+  }
+
+  if (hierarchical != 0) {
+    // General binary-tree reduction for arbitrary N.
+    std::vector<std::vector<char>> cur;
+    cur.reserve(static_cast<size_t>(world_size));
+    for (int r = 0; r < world_size; ++r) {
+      std::vector<char> buf(n_bytes);
+      std::memcpy(buf.data(), inputs[r], n_bytes);
+      cur.push_back(std::move(buf));
+    }
+    while (cur.size() > 1) {
+      std::vector<std::vector<char>> nxt;
+      for (size_t i = 0; i < cur.size(); i += 2) {
+        if (i + 1 < cur.size()) {
+          std::vector<char> sum(n_bytes);
+          reduce_pair(cur[i].data(), cur[i + 1].data(), sum.data());
+          nxt.push_back(std::move(sum));
+        } else {
+          nxt.push_back(std::move(cur[i]));
+        }
+      }
+      cur = std::move(nxt);
+    }
+    std::memcpy(output, cur[0].data(), n_bytes);
+    return 0;
+  }
+
+  // Sequential ring reduction: (((in[0] + in[1]) + in[2]) + ...).
+  std::vector<char> acc(n_bytes);
+  std::memcpy(acc.data(), inputs[0], n_bytes);
+  for (int r = 1; r < world_size; ++r) {
+    reduce_pair(acc.data(), inputs[r], acc.data());
+  }
+  std::memcpy(output, acc.data(), n_bytes);
+  return 0;
+}
+
 static Silicon3RailGroupImpl* as_impl(void* handle) {
   if (!handle) return nullptr;
   auto* grp = reinterpret_cast<Group*>(handle);
   return dynamic_cast<Silicon3RailGroupImpl*>(grp->raw_group().get());
+}
+
+static SiliconRDMABaseGroup* as_base(void* handle) {
+  if (!handle) return nullptr;
+  auto* grp = reinterpret_cast<Group*>(handle);
+  return dynamic_cast<SiliconRDMABaseGroup*>(grp->raw_group().get());
 }
 
 } // namespace silicon_rdma
@@ -2272,8 +4152,8 @@ int silicon_rdma_size(void* group_handle) {
 }
 
 int silicon_rdma_num_rails(void* group_handle) {
-  auto* impl = silicon_rdma::as_impl(group_handle);
-  return impl ? impl->num_rails() : 0;
+  auto* base = silicon_rdma::as_base(group_handle);
+  return base ? base->num_rails() : 0;
 }
 
 void silicon_rdma_free_group(void* group_handle) {
@@ -2288,9 +4168,9 @@ void silicon_rdma_configure(
     size_t regime2_max_bytes,
     size_t chunk_bytes,
     int zero_copy) {
-  auto* impl = silicon_rdma::as_impl(group_handle);
-  if (impl) {
-    impl->configure(regime1_max_bytes, regime2_max_bytes, chunk_bytes, zero_copy);
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (base) {
+    base->configure(regime1_max_bytes, regime2_max_bytes, chunk_bytes, zero_copy);
   }
 }
 
@@ -2300,11 +4180,13 @@ int silicon_rdma_all_sum_raw(
     void* out_ptr,
     size_t n_elems,
     int dtype_code) {
-  auto* impl = silicon_rdma::as_impl(group_handle);
-  if (!impl) return -1;
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return -1;
   try {
-    impl->async_drain();
-    impl->all_reduce_sync(
+    if (auto* impl = silicon_rdma::as_impl(group_handle)) {
+      impl->async_drain();
+    }
+    base->all_reduce_sync(
         in_ptr,
         out_ptr,
         n_elems,
@@ -2322,11 +4204,13 @@ int silicon_rdma_all_gather_raw(
     const void* in_ptr,
     void* out_ptr,
     size_t n_bytes) {
-  auto* impl = silicon_rdma::as_impl(group_handle);
-  if (!impl) return -1;
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return -1;
   try {
-    impl->async_drain();
-    impl->all_gather_sync(in_ptr, out_ptr, n_bytes);
+    if (auto* impl = silicon_rdma::as_impl(group_handle)) {
+      impl->async_drain();
+    }
+    base->all_gather_sync(in_ptr, out_ptr, n_bytes);
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
@@ -2335,10 +4219,12 @@ int silicon_rdma_all_gather_raw(
 }
 
 void silicon_rdma_barrier(void* group_handle) {
-  auto* impl = silicon_rdma::as_impl(group_handle);
-  if (impl) {
-    impl->async_drain();
-    impl->barrier_sync();
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (base) {
+    if (auto* impl = silicon_rdma::as_impl(group_handle)) {
+      impl->async_drain();
+    }
+    base->barrier_sync();
   }
 }
 
@@ -2429,11 +4315,115 @@ void silicon_rdma_reduce_bf16_local(
 }
 
 int silicon_rdma_bulk_features(void) {
-  int f = 1 | 2;
+  int f = 1 | 2 | 8 | 16;
 #if defined(__aarch64__)
   if (silicon_rdma::has_native_bf16()) f |= 4;
 #endif
   return f;
+}
+
+int silicon_rdma_probe_local_ports(char* out_json, size_t max_len) {
+  try {
+    std::string payload = silicon_rdma::probe_local_rdma_ports_json();
+    if (out_json && max_len > 0) {
+      size_t copy_len = std::min(payload.size(), max_len - 1);
+      std::memcpy(out_json, payload.data(), copy_len);
+      out_json[copy_len] = '\0';
+    }
+    return static_cast<int>(payload.size());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[silicon_rdma_probe] %s\n", e.what());
+    return -1;
+  }
+}
+
+void* silicon_rdma_init_mesh(
+    int rank,
+    int world_size,
+    const char* mesh_json,
+    int strict) {
+  try {
+    auto impl = std::make_shared<silicon_rdma::SiliconMeshGroupImpl>(
+        rank, world_size, mesh_json ? std::string(mesh_json) : std::string());
+    auto* grp = new mlx::core::distributed::Group(
+        std::static_pointer_cast<mlx::core::distributed::detail::GroupImpl>(impl));
+    return reinterpret_cast<void*>(grp);
+  } catch (const std::exception& e) {
+    if (strict) {
+      std::fprintf(stderr, "%s\n", e.what());
+      std::fflush(stderr);
+    }
+    return nullptr;
+  }
+}
+
+int silicon_rdma_mesh_all_sum_raw(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    int dtype_code) {
+  return silicon_rdma_all_sum_raw(group_handle, in_ptr, out_ptr, n_elems, dtype_code);
+}
+
+int silicon_rdma_register_ring_mr(
+    void* group_handle,
+    void* addr,
+    size_t bytes) {
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return -1;
+  try {
+    return base->register_ring_mr(addr, bytes);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[silicon_rdma_ring_mr] %s\n", e.what());
+    return -2;
+  }
+}
+
+uint32_t silicon_rdma_get_mr_rkey(void* group_handle, int peer_rank) {
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return 0;
+  return base->get_mr_rkey(peer_rank);
+}
+
+long long silicon_rdma_put_async(
+    void* group_handle,
+    int peer_rank,
+    size_t local_off,
+    uint64_t remote_addr,
+    uint32_t remote_rkey,
+    size_t bytes) {
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return -1;
+  try {
+    return static_cast<long long>(
+        base->put_async(peer_rank, local_off, remote_addr, remote_rkey, bytes));
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[silicon_rdma_put_async] %s\n", e.what());
+    return -2;
+  }
+}
+
+int silicon_rdma_put_wait(void* group_handle, long long ticket) {
+  auto* base = silicon_rdma::as_base(group_handle);
+  if (!base) return -1;
+  try {
+    return base->put_wait(static_cast<int64_t>(ticket));
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[silicon_rdma_put_wait] %s\n", e.what());
+    return -2;
+  }
+}
+
+int silicon_rdma_mesh_reduce_local(
+    const void* const* inputs,
+    void* output,
+    int world_size,
+    size_t n_elems,
+    int dtype_code,
+    int hierarchical) {
+  return silicon_rdma::mesh_reduce_local_impl(
+      inputs, output, world_size, n_elems, dtype_code, hierarchical);
 }
 
 double silicon_rdma_bench_mlx_all_sum_us(

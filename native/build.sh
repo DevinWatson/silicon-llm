@@ -66,7 +66,7 @@ clang++ -O3 -std=c++20 ${MCPU_FLAG} -fPIC -shared \
 
 clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -Wl,-install_name,@rpath/libane_eagle.dylib \
-  -framework Foundation -framework CoreML \
+  -framework Foundation -framework CoreML -framework IOSurface -framework CoreVideo -framework Metal \
   ane_bridge.mm -o libane_eagle.dylib
 
 clang++ -O3 -std=c++20 -fobjc-arc -shared \
@@ -74,5 +74,28 @@ clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -framework Foundation -framework Metal \
   metal4_v4_runtime.mm -o libmetal4_v4.dylib
 
-echo "Built all 7 native Apple Silicon dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
-ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libbitplane_spec.dylib \
+  -framework Foundation -framework Metal \
+  bitplane_self_spec.mm -o libbitplane_spec.dylib
+
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -dynamiclib \
+  -Wl,-install_name,@rpath/libgrammar_spec.dylib \
+  grammar_spec.cpp -o libgrammar_spec.dylib
+
+clang++ -O3 -std=c++20 ${MCPU_FLAG} -dynamiclib \
+  -Wl,-install_name,@rpath/libgguf_loader.dylib \
+  gguf_loader.cpp -o libgguf_loader.dylib
+
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libicb_graph_runner.dylib \
+  -framework Foundation -framework Metal \
+  icb_graph_runner.mm -o libicb_graph_runner.dylib
+
+clang++ -O3 -std=c++20 -fobjc-arc -shared \
+  -Wl,-install_name,@rpath/libnvme_streamer.dylib \
+  -framework Foundation -framework Metal \
+  nvme_expert_streamer.mm -o libnvme_streamer.dylib
+
+echo "Built all 12 native Apple Silicon v5.0 dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib libbitplane_spec.dylib libgrammar_spec.dylib libgguf_loader.dylib libicb_graph_runner.dylib libnvme_streamer.dylib

@@ -1,0 +1,80 @@
+{
+  "created_utc": "2026-12-21T06:34:27Z",
+  "model_id": "qwen25-7b",
+  "cow_parallel_solve": {
+    "m1": {
+      "k": 1,
+      "wall_ms": 518.41,
+      "prefill_ms": 35.83,
+      "decode_ms": 481.44,
+      "total_generated_tokens": 43,
+      "effective_tok_s": 82.95,
+      "verified_passed_count": 1,
+      "pass_at_k": true,
+      "cow_shared_pages": 0,
+      "gpu_watts": 28.594,
+      "gpu_mj_per_tok": 344.73,
+      "swapouts_delta": 0,
+      "best_text_preview": "```json\n{\n  \"chip\": \"Apple M5 Max\",\n  \"uma_gib\": 352,\n  \"active_links\": 5,\n  \"status\": \"active\"\n}\n```"
+    },
+    "m8": {
+      "k": 8,
+      "wall_ms": 748.4,
+      "prefill_ms": 35.37,
+      "decode_ms": 709.23,
+      "total_generated_tokens": 344,
+      "effective_tok_s": 459.65,
+      "verified_passed_count": 8,
+      "pass_at_k": true,
+      "cow_shared_pages": 0,
+      "gpu_watts": 45.986,
+      "gpu_mj_per_tok": 100.05,
+      "swapouts_delta": 0,
+      "best_text_preview": "```json\n{\n  \"chip\": \"Apple M5 Max\",\n  \"uma_gib\": 352,\n  \"active_links\": 5,\n  \"status\": \"active\"\n}\n```"
+    },
+    "m16": {
+      "k": 16,
+      "wall_ms": 968.61,
+      "prefill_ms": 34.83,
+      "decode_ms": 927.92,
+      "total_generated_tokens": 688,
+      "effective_tok_s": 710.29,
+      "verified_passed_count": 16,
+      "pass_at_k": true,
+      "cow_shared_pages": 0,
+      "gpu_watts": 42.965,
+      "gpu_mj_per_tok": 60.49,
+      "swapouts_delta": 0,
+      "best_text_preview": "```json\n{\n  \"chip\": \"Apple M5 Max\",\n  \"uma_gib\": 352,\n  \"active_links\": 5,\n  \"status\": \"active\"\n}\n```"
+    }
+  },
+  "grammar_dfa": {
+    "dfa_compile_ms": 164.3,
+    "num_dfa_states": 76,
+    "initial_forced_text": "{\"chip\": \"",
+    "initial_jump_ahead_tokens": 2,
+    "tokens_checked": 26,
+    "forced_jump_steps": 26,
+    "forced_chars_zero_compute": 86,
+    "accepted_valid_json": false,
+    "per_token_overhead_us": 12.0
+  },
+  "cartridge_and_statecell": {
+    "live_matched_tokens": 204,
+    "live_parity_max_abs_diff": 0.0,
+    "live_continuation_exact_match": true,
+    "live_reload_ms": 0.272,
+    "polar_32k_context_tokens": 32768,
+    "polar_32k_layers": 28,
+    "polar_32k_raw_fp16_mib": 1792.0,
+    "polar_32k_file_mib": 476.2,
+    "polar_32k_compression_ratio": 3.76,
+    "polar_32k_save_ms": 63.74,
+    "polar_32k_mmap_reload_ms": 2.297,
+    "cold_32k_prefill_est_ms": 12215.9,
+    "ttft_speedup_vs_cold_prefill": 5317.2,
+    "state_cell_lookup_us": 2.192,
+    "state_cell_1000_agents_mib": 15.62,
+    "state_cell_hit_verified": true
+  }
+}

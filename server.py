@@ -29,14 +29,28 @@ import numpy as np
 try:
     from checkpoint import load_silicon_checkpoint
     from cli import recommend_apple_silicon_sizing
-    from continuous_batcher import ContinuousBatchScheduler
+    from continuous_batcher import (
+        ContinuousBatchScheduler,
+        PagedRadixKVCache,
+        RadixPrefixCache,
+        _infer_model_kv_geometry,
+        parallel_solve_with_cow_fork,
+    )
     from cpp_engine import NativeSiliconEngine
+    from memory.cartridge_store import CartridgeStore
     from profile_silicon_llm import SiliconTelemetryMonitor
 except ImportError:
     from silicon_llm.checkpoint import load_silicon_checkpoint
     from silicon_llm.cli import recommend_apple_silicon_sizing
-    from silicon_llm.continuous_batcher import ContinuousBatchScheduler
+    from silicon_llm.continuous_batcher import (
+        ContinuousBatchScheduler,
+        PagedRadixKVCache,
+        RadixPrefixCache,
+        _infer_model_kv_geometry,
+        parallel_solve_with_cow_fork,
+    )
     from silicon_llm.cpp_engine import NativeSiliconEngine
+    from silicon_llm.memory.cartridge_store import CartridgeStore
     from silicon_llm.profile_silicon_llm import SiliconTelemetryMonitor
 
 
@@ -341,8 +355,14 @@ class SiliconInferenceRuntime:
                 telemetry_monitor=self._monitor,
             )
 
+        self._standalone_paged_cache: PagedRadixKVCache | None = None
+        self._standalone_radix_cache: RadixPrefixCache | None = None
+        self._cartridge_store = CartridgeStore()
+        self._loaded_cartridges: dict[str, Any] = {}
+
         self.stats = {
             "version": "4.0.0",
+            "engine_version": "5.0.0",
             "spec_mode": self.spec_mode,
             "kv_quant": self.kv_quant,
             "kv_compression_ratio": round(self.kv_compression_ratio, 3),
@@ -393,11 +413,329 @@ class SiliconInferenceRuntime:
         if getattr(self, "batch_scheduler", None) is not None:
             self.batch_scheduler.close()
             self.batch_scheduler = None
+        if getattr(self, "_standalone_paged_cache", None) is not None:
+            self._standalone_paged_cache.close()
+            self._standalone_paged_cache = None
+        for handle in getattr(self, "_loaded_cartridges", {}).values():
+            try:
+                handle.close()
+            except Exception:
+                pass
+        if hasattr(self, "_loaded_cartridges"):
+            self._loaded_cartridges.clear()
         if getattr(self, "_dvfs", None) is not None:
             self._dvfs.close()
         if self._monitor is not None:
             self._monitor.__exit__(None, None, None)
             self._monitor = None
+
+    def _render_messages_to_prompt_ids(self, messages: list[dict[str, str]]) -> list[int]:
+        if hasattr(self.tokenizer, "apply_chat_template") and getattr(self.tokenizer, "chat_template", None):
+            try:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True
+                )
+            return list(self.tokenizer.encode(rendered))
+        joined = "\n".join(f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages) + "\nASSISTANT:"
+        return list(self.tokenizer.encode(joined))
+
+    def _get_radix_cache(self) -> RadixPrefixCache:
+        if self.batch_scheduler is not None:
+            return self.batch_scheduler.prefix_cache
+        if self._standalone_radix_cache is None:
+            _, _, head_dim, _ = _infer_model_kv_geometry(self.model)
+            self._standalone_radix_cache = RadixPrefixCache(
+                max_mb=max(256.0, self.prefix_cache_mb),
+                kv_quant=self.kv_quant,
+                head_dim=head_dim if head_dim > 0 else 128,
+            )
+        return self._standalone_radix_cache
+
+    def save_cartridge(
+        self,
+        name: str,
+        *,
+        text: str = "",
+        prompt_ids: list[int] | None = None,
+        facts: list[dict[str, Any]] | None = None,
+        episodic_summary: str = "",
+        cartridge_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Prefill (if needed) and persist a prefix KV subtree + `StateCell128` facts into `<name>.skv`."""
+        from mlx_lm.models.cache import KVCache
+
+        store = CartridgeStore(cartridge_dir) if cartridge_dir else self._cartridge_store
+        rcache = self._get_radix_cache()
+        toks = list(prompt_ids) if prompt_ids else (list(self.tokenizer.encode(text)) if text else [])
+        if toks:
+            matched, _ = rcache.match_prefix(toks, leave_one_token=False, record_stats=False)
+            if matched < len(toks):
+                with self._lock:
+                    layers = getattr(getattr(self.model, "model", self.model), "layers", [])
+                    caches = [KVCache() for _ in layers]
+                    out = self.model(mx.array([toks], dtype=mx.int32), cache=caches)
+                    mx.eval(out)
+                    layer_kvs = [
+                        (c.keys[..., : c.offset, :], c.values[..., : c.offset, :])
+                        for c in caches
+                        if c.keys is not None and c.values is not None
+                    ]
+                    rcache.insert(toks, layer_kvs)
+
+        res = store.save_radix_cache(
+            name,
+            rcache,
+            model_id=self.model_id,
+            prefix_filter=toks if toks else None,
+            facts=facts,
+            source_text=text,
+            episodic_summary=episodic_summary,
+        )
+        return {
+            "status": "saved",
+            "name": res.name,
+            "path": res.path,
+            "file_bytes": res.file_bytes,
+            "save_ms": round(res.save_ms, 3),
+            "kv_quant": res.kv_quant,
+            "dtype": res.dtype,
+            "n_layers": res.n_layers,
+            "n_kv_heads": res.n_kv_heads,
+            "head_dim": res.head_dim,
+            "total_tokens": res.total_tokens,
+            "num_nodes": res.num_nodes,
+            "num_facts": res.num_facts,
+            "state_cell_slots": res.state_cell_slots,
+        }
+
+    def load_cartridge(
+        self,
+        name: str,
+        *,
+        cartridge_dir: str | None = None,
+        query_symbol: str | None = None,
+    ) -> dict[str, Any]:
+        """Zero-copy `mmap`-reload `<name>.skv` into `RadixPrefixCache` in `<5 ms` (`0.0 ms` GPU prefill)."""
+        store = CartridgeStore(cartridge_dir) if cartridge_dir else self._cartridge_store
+        rcache = self._get_radix_cache()
+        loaded = store.load_into_radix_cache(name, rcache)
+        old = self._loaded_cartridges.get(loaded.name)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self._loaded_cartridges[loaded.name] = loaded.cartridge
+        out: dict[str, Any] = {
+            "status": "loaded",
+            "name": loaded.name,
+            "path": loaded.path,
+            "load_ms": round(loaded.load_ms, 3),
+            "file_bytes": loaded.file_bytes,
+            "kv_quant": loaded.kv_quant,
+            "dtype": loaded.dtype,
+            "n_layers": loaded.n_layers,
+            "n_kv_heads": loaded.n_kv_heads,
+            "head_dim": loaded.head_dim,
+            "total_tokens": loaded.total_tokens,
+            "num_nodes": loaded.num_nodes,
+            "num_facts": loaded.num_facts,
+            "state_cell_slots": loaded.state_cell_slots,
+            "prefill_ms": 0.0,
+        }
+        if query_symbol:
+            out["fact_lookup"] = loaded.cartridge.query_fact(query_symbol)
+        return out
+
+    def parallel_solve(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        k: int = 16,
+        max_tokens: int = 256,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        verifier: str = "majority_consensus",
+        verifier_config: dict[str, Any] | None = None,
+        prune_early: bool = True,
+        include_greedy_branch: bool = True,
+        grammar_schema: dict[str, Any] | str | None = None,
+    ) -> dict[str, Any]:
+        """Iso-Latency Copy-on-Write `kv_fork(k)` parallel reasoning with pluggable verifiers."""
+        prompt_ids = self._render_messages_to_prompt_ids(messages)
+        k_clamped = max(1, min(int(k), 64))
+        max_new = max(1, min(int(max_tokens), 2048))
+        dvfs_snap_pre = self._dvfs.snapshot()
+
+        watts = 0.0
+        joules = 0.0
+        if self.batch_scheduler is not None:
+            res = self.batch_scheduler.parallel_solve(
+                prompt_ids,
+                k=k_clamped,
+                max_tokens=max_new,
+                temperature=float(temperature),
+                top_p=float(top_p),
+                verifier=str(verifier),
+                verifier_config=verifier_config,
+                tokenizer=self.tokenizer,
+                prune_early=bool(prune_early),
+                include_greedy_branch=bool(include_greedy_branch),
+                grammar_schema=grammar_schema,
+            )
+        else:
+            self._dvfs.notify_request_start()
+            try:
+                with self._lock:
+                    mx.synchronize()
+                    self._monitor.begin()
+                    prefix_pages = (len(prompt_ids) + 15) // 16 + 2
+                    need_pages = max(256, prefix_pages + k_clamped * ((max_new + 15) // 16 + 2) + 32)
+                    if self._standalone_paged_cache is None or self._standalone_paged_cache.num_pages < need_pages:
+                        if self._standalone_paged_cache is not None:
+                            self._standalone_paged_cache.close()
+                        n_layers, n_kv_heads, head_dim, dtype = _infer_model_kv_geometry(self.model)
+                        self._standalone_paged_cache = PagedRadixKVCache(
+                            n_layers=n_layers,
+                            n_kv_heads=n_kv_heads,
+                            head_dim=head_dim,
+                            num_pages=need_pages,
+                            kv_quant=self.kv_quant,
+                            dtype=dtype,
+                        )
+                    res = parallel_solve_with_cow_fork(
+                        self.model,
+                        prompt_ids,
+                        tokenizer=self.tokenizer,
+                        eos_ids=self.eos_ids,
+                        k=k_clamped,
+                        max_tokens=max_new,
+                        temperature=float(temperature),
+                        top_p=float(top_p),
+                        verifier=str(verifier),
+                        verifier_config=verifier_config,
+                        prune_early=bool(prune_early),
+                        include_greedy_branch=bool(include_greedy_branch),
+                        kv_quant=self.kv_quant,
+                        paged_cache=self._standalone_paged_cache,
+                        grammar_schema=grammar_schema,
+                    )
+                    mx.synchronize()
+                    telem = self._monitor.end()
+                    joules = float(telem.get("gpu_joules", 0.0))
+                    watts = float(telem.get("gpu_watts", 0.0))
+            finally:
+                self._dvfs.notify_request_end()
+
+        active_mem_mib = float(mx.get_active_memory()) / (1024.0 * 1024.0)
+        uma_active_gib = active_mem_mib / 1024.0
+        swap_mib = _query_swap_used_mib()
+        mj_tok = (joules * 1000.0) / max(1, res.total_generated_tokens)
+        nax_avail = bool(mx.metal.is_nax_available())
+        nax_util_pct = _estimate_nax_util_pct(
+            {"tokens_per_deep_sweep": float(k_clamped)},
+            prompt_len=len(prompt_ids),
+            spec_mode=self.spec_mode,
+            nax_available=nax_avail,
+        )
+
+        with self._stats_lock:
+            self.stats["requests_served"] += 1
+            self.stats["cumulative_prompt_tokens"] += len(prompt_ids)
+            self.stats["cumulative_completion_tokens"] += res.total_generated_tokens
+            self.stats["cumulative_gpu_joules"] += joules
+            self.stats["last_decode_tps"] = round(res.effective_tok_per_sec, 2)
+            self.stats["last_gpu_watts"] = round(watts, 2)
+            self.stats["last_gpu_mj_per_tok"] = round(mj_tok, 2)
+            self.stats["last_nax_util_pct"] = nax_util_pct
+            self.stats["last_uma_active_gib"] = round(uma_active_gib, 3)
+            self.stats["last_cluster_swap_mib"] = round(swap_mib, 2)
+
+        choices = [
+            {
+                "index": c.index,
+                "message": {"role": "assistant", "content": c.text},
+                "finish_reason": c.finish_reason,
+                "score": round(c.score, 4),
+                "passed": c.passed,
+                "pruned_early": c.pruned_early,
+                "verifier_detail": c.verifier_detail,
+            }
+            for c in res.candidates
+        ]
+        res_dict = res.to_dict()
+        return {
+            "id": f"psolve-{uuid.uuid4().hex[:16]}",
+            "object": "silicon.parallel_solve",
+            "created": int(time.time()),
+            "model": self.model_id,
+            "best_index": res.best_index,
+            "verified": res.verified,
+            "best_score": round(res.best_score, 4),
+            "verifier": res.verifier,
+            "best_choice": choices[res.best_index],
+            "choices": choices,
+            "candidates": res_dict["candidates"],
+            "usage": {
+                "prompt_tokens": len(prompt_ids),
+                "completion_tokens": res.total_generated_tokens,
+                "best_completion_tokens": len(res.best_tokens),
+                "total_tokens": len(prompt_ids) + res.total_generated_tokens,
+            },
+            "apple_silicon_telemetry": {
+                "engine": f"SiliconLLM v5.0 CoW kv_fork(K={k_clamped}) + PagedRadixKV + Metal 4 NAX",
+                "version": "4.0.0",
+                "engine_version": "5.0.0",
+                "preset": self.meta.get("preset", "stock"),
+                "spec_mode": self.spec_mode,
+                "kv_quant": self.kv_quant,
+                "kv_compression_ratio": round(self.kv_compression_ratio, 3),
+                "draft_engine": self.draft_engine_kind,
+                "continuous_batching": bool(self.batch_scheduler is not None),
+                "parallel_k": k_clamped,
+                "active_batch_size": k_clamped,
+                "peak_batch_size": k_clamped,
+                "prefix_matched_tokens": int(res.prefix_matched_tokens),
+                "prefix_cache_hit_pct": round(100.0 * res.prefix_matched_tokens / max(1, len(prompt_ids)), 2),
+                "decode_tok_per_sec": round(res.effective_tok_per_sec, 2),
+                "decode_tok_s": round(res.effective_tok_per_sec, 2),
+                "effective_tok_per_sec": round(res.effective_tok_per_sec, 2),
+                "step_tok_per_sec": round(res.step_tok_per_sec, 2),
+                "tokens_per_sweep": float(k_clamped),
+                "prefill_ms": round(res.prefill_ms, 2),
+                "ttft_ms": round(res.prefill_ms, 2),
+                "decode_ms": round(res.decode_ms, 2),
+                "total_ms": round(res.total_ms, 2),
+                "cow_pages_shared": int(res.cow_pages_shared),
+                "cow_pages_copied": int(res.cow_pages_copied),
+                "cow_bytes_saved": int(res.cow_bytes_saved),
+                "branches_pruned": int(res.branches_pruned),
+                "verifier": res.verifier,
+                "verified": bool(res.verified),
+                "gpu_watts": round(watts, 2),
+                "gpu_mj_per_token": round(mj_tok, 2),
+                "mj_per_token": round(mj_tok, 2),
+                "active_kv_mib": round(
+                    (res.cow_pages_shared + res.cow_pages_copied) * 0.016, 2
+                ),
+                "kv_cache_mib": round(
+                    (res.cow_pages_shared + res.cow_pages_copied) * 0.016, 2
+                ),
+                "active_mem_mib": round(active_mem_mib, 2),
+                "uma_active_gib": round(uma_active_gib, 3),
+                "cluster_swap_mib": round(swap_mib, 2),
+                "nax_util_pct": nax_util_pct,
+                "dvfs_protected": bool(dvfs_snap_pre["protected"]),
+                "dvfs_state": str(dvfs_snap_pre["state"]),
+                "dvfs_interval_ms": float(dvfs_snap_pre["interval_ms"]),
+                "rdma_mode": self.rdma_mode,
+                "zero_cloud_egress": True,
+            },
+        }
 
     def _generate_polarquant(self, prompt_ids: list[int], max_new_tokens: int) -> tuple[list[int], dict[str, Any]]:
         """Run single-pass DoubleKV Metal PolarQuant KV cache (`3.765x` compression) decode."""
@@ -442,7 +780,43 @@ class SiliconInferenceRuntime:
         speculative: bool = True,
         spec_mode: str | None = None,
         kv_quant: str | None = None,
+        n: int = 1,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        verifier: str = "none",
+        verifier_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if int(n) > 1:
+            ps = self.parallel_solve(
+                messages,
+                k=int(n),
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                verifier=verifier or "none",
+                verifier_config=verifier_config,
+            )
+            return {
+                "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+                "object": "chat.completion",
+                "created": ps["created"],
+                "model": self.model_id,
+                "choices": [
+                    {
+                        "index": c["index"],
+                        "message": c["message"],
+                        "finish_reason": c["finish_reason"],
+                    }
+                    for c in ps["choices"]
+                ],
+                "usage": {
+                    "prompt_tokens": ps["usage"]["prompt_tokens"],
+                    "completion_tokens": ps["usage"]["completion_tokens"],
+                    "total_tokens": ps["usage"]["total_tokens"],
+                },
+                "apple_silicon_telemetry": ps["apple_silicon_telemetry"],
+            }
+
         effective_spec_mode = str(spec_mode or self.spec_mode)
         if effective_spec_mode not in ("linear", "tree"):
             effective_spec_mode = self.spec_mode
@@ -772,6 +1146,9 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                     preset=preset,
                 )
                 self._send_json(200, rec)
+            elif self.path == "/v1/silicon/cartridges":
+                store = getattr(runtime, "_cartridge_store", None) or CartridgeStore()
+                self._send_json(200, {"object": "list", "data": store.list_cartridges()})
             else:
                 self._send_json(404, {"error": f"Unknown path {self.path}"})
 
@@ -795,12 +1172,67 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                 self._send_json(200, rec)
                 return
 
+            if self.path == "/v1/silicon/parallel_solve":
+                messages = req.get("messages") or [{"role": "user", "content": str(req.get("prompt", ""))}]
+                resp = runtime.parallel_solve(
+                    messages,
+                    k=int(req.get("k", 16)),
+                    max_tokens=int(req.get("max_tokens", 256)),
+                    temperature=float(req.get("temperature", 0.7)),
+                    top_p=float(req.get("top_p", 0.95)),
+                    verifier=str(req.get("verifier", "majority_consensus")),
+                    verifier_config=req.get("verifier_config"),
+                    prune_early=bool(req.get("prune_early", True)),
+                    include_greedy_branch=bool(req.get("include_greedy_branch", True)),
+                    grammar_schema=req.get("grammar_schema"),
+                )
+                tel = resp["apple_silicon_telemetry"]
+                headers = {
+                    "X-Apple-Silicon-Engine": str(tel["engine"]),
+                    "X-Apple-Silicon-Parallel-K": str(tel["parallel_k"]),
+                    "X-Apple-Silicon-Effective-Tok-Per-Sec": str(tel["effective_tok_per_sec"]),
+                    "X-Apple-Silicon-Tok-Per-Sec": str(tel["decode_tok_per_sec"]),
+                    "X-Apple-Silicon-CoW-Pages-Shared": str(tel["cow_pages_shared"]),
+                    "X-Apple-Silicon-CoW-Pages-Copied": str(tel["cow_pages_copied"]),
+                    "X-Apple-Silicon-Verified": "true" if resp.get("verified") else "false",
+                }
+                self._send_json(200, resp, extra_headers=headers)
+                return
+
+            if self.path == "/v1/silicon/cartridges/save":
+                try:
+                    out = runtime.save_cartridge(
+                        str(req["name"]),
+                        text=str(req.get("text", "")),
+                        prompt_ids=req.get("prompt_ids"),
+                        facts=req.get("facts"),
+                        episodic_summary=str(req.get("episodic_summary", "")),
+                        cartridge_dir=req.get("cartridge_dir"),
+                    )
+                    self._send_json(200, out)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if self.path == "/v1/silicon/cartridges/load":
+                try:
+                    out = runtime.load_cartridge(
+                        str(req["name"]),
+                        cartridge_dir=req.get("cartridge_dir"),
+                        query_symbol=req.get("query_symbol"),
+                    )
+                    self._send_json(200, out)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
             if self.path == "/v1/chat/completions":
                 messages = req.get("messages") or [{"role": "user", "content": str(req.get("prompt", ""))}]
                 max_tokens = int(req.get("max_tokens", 256))
                 speculative = bool(req.get("speculative", True))
                 req_spec_mode = req.get("spec_mode")
                 req_kv_quant = req.get("kv_quant")
+                req_n = int(req.get("n", 1))
                 kwargs_cc: dict[str, Any] = {
                     "max_tokens": max_tokens,
                     "speculative": speculative,
@@ -808,6 +1240,14 @@ def create_http_server(runtime: SiliconInferenceRuntime, host: str = "127.0.0.1"
                 }
                 if req_kv_quant in ("none", "polar") and hasattr(runtime, "_polar_patched"):
                     kwargs_cc["kv_quant"] = str(req_kv_quant)
+                if req_n > 1:
+                    kwargs_cc["n"] = req_n
+                    kwargs_cc["temperature"] = float(req.get("temperature", 0.7))
+                    kwargs_cc["top_p"] = float(req.get("top_p", 0.95))
+                    if req.get("verifier") is not None:
+                        kwargs_cc["verifier"] = str(req["verifier"])
+                    if req.get("verifier_config") is not None:
+                        kwargs_cc["verifier_config"] = req["verifier_config"]
                 resp = runtime.complete_chat(messages, **kwargs_cc)
                 tel = resp["apple_silicon_telemetry"]
                 headers = {

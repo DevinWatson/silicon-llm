@@ -198,8 +198,119 @@ void silicon_rdma_reduce_bf16_local(
     size_t n_elems,
     float scale);
 
-/** Returns a bitmask of bulk/async features (1=bulk bf16, 2=async worker, 4=neon bf16 kernel). */
+/** Returns a bitmask of bulk/async features (1=bulk bf16, 2=async worker, 4=neon bf16 kernel, 8=n-node mesh, 16=one-sided rdma_write). */
 int silicon_rdma_bulk_features(void);
+
+/* ==========================================================================
+ * v5.0 Phase 4.1: Generalized N-Node Mesh RDMA & One-Sided IBV_WR_RDMA_WRITE
+ * ========================================================================== */
+
+/**
+ * Dynamically probe all local `rdma_*` Thunderbolt 5 RDMA ports via
+ * dlopen("/usr/lib/librdma.dylib") + ibv_get_device_list + ibv_query_port +
+ * ibv_query_gid with zero hardcoded port names.
+ *
+ * Writes null-terminated JSON into `out_json` (up to `max_len` bytes).
+ * Returns the full JSON byte length (>= 0) on success (if >= max_len, output
+ * was truncated; pass out_json=NULL, max_len=0 to query required size), or
+ * < 0 on fatal error.
+ */
+int silicon_rdma_probe_local_ports(char* out_json, size_t max_len);
+
+/**
+ * Initialize a generalized N-node multi-peer QP mesh (2N, 3N, 4N, ... up to 16N)
+ * returning an opaque heap-allocated `mlx::core::distributed::Group*` cast to
+ * `void*` (100% compatible with silicon_rdma_rank/size/num_rails/free_group/
+ * barrier/all_sum_raw and mlx::core::distributed::all_sum).
+ *
+ * `mesh_json` schema:
+ *   {
+ *     "coordinator": "host:port",
+ *     "topology": "hierarchical_4n" | "tree" | "ring" | "full_mesh",
+ *     "loopback": false,
+ *     "peers": [{"rank": 1, "devices": ["rdma_enX", ...]}, ...],
+ *     "tiers": [[0, 1], [2, 3]],
+ *     "cross_tier_pairs": [[0, 2], [1, 3]]
+ *   }
+ * Returns NULL if initialization fails and strict == 0.
+ */
+void* silicon_rdma_init_mesh(
+    int rank,
+    int world_size,
+    const char* mesh_json,
+    int strict);
+
+/**
+ * Execute an N-node mesh all_sum (hierarchical 2-step on 4N tiered topologies,
+ * automatic tree/ring fallback for arbitrary N, or 2N fast-path on legacy groups).
+ * dtype_code: 0 = float32, 1 = bfloat16, 2 = float16, 3 = int32.
+ * Returns 0 on success, non-zero on error.
+ */
+int silicon_rdma_mesh_all_sum_raw(
+    void* group_handle,
+    const void* in_ptr,
+    void* out_ptr,
+    size_t n_elems,
+    int dtype_code);
+
+/**
+ * Register a pre-allocated UMA/GPU ring buffer (`addr[0..bytes)`) for one-sided
+ * IBV_WR_RDMA_WRITE / RDMA_READ across all active peer protection domains on
+ * `group_handle`. Returns 0 on success, < 0 on error.
+ */
+int silicon_rdma_register_ring_mr(
+    void* group_handle,
+    void* addr,
+    size_t bytes);
+
+/**
+ * Return the remote key (`rkey`) of the registered ring buffer MR for `peer_rank`
+ * (pass peer_rank = -1 to query the default peer on a 2-node group).
+ * Returns 0 if unregistered or invalid.
+ */
+uint32_t silicon_rdma_get_mr_rkey(
+    void* group_handle,
+    int peer_rank);
+
+/**
+ * Post an asynchronous one-sided IBV_WR_RDMA_WRITE from `ring_base + local_off`
+ * directly into `(remote_addr, remote_rkey)` on `peer_rank` (<8 us EP=4 MoE
+ * token dispatch & remote PolarQuant KV slab transfer).
+ * Returns a positive monotonic ticket (> 0) on success, or < 0 on error.
+ */
+long long silicon_rdma_put_async(
+    void* group_handle,
+    int peer_rank,
+    size_t local_off,
+    uint64_t remote_addr,
+    uint32_t remote_rkey,
+    size_t bytes);
+
+/**
+ * Wait until the one-sided RDMA write associated with `ticket` completes.
+ * Returns 0 on success, < 0 on error.
+ */
+int silicon_rdma_put_wait(
+    void* group_handle,
+    long long ticket);
+
+/**
+ * Local (no network) N-node reduction helper for deterministic numerical parity
+ * verification of hierarchical 4-node ((r0+r1)+(r2+r3)) and tree/ring reductions
+ * using the exact NEON/native BF16/FP16/FP32/INT32 kernels used on the wire.
+ *
+ * `inputs`: array of `world_size` non-null pointers, each with `n_elems` items.
+ * `dtype_code`: 0 = float32, 1 = bfloat16, 2 = float16, 3 = int32.
+ * `hierarchical`: 1 = 2-step 4N / binary-tree reduce, 0 = sequential ring reduce.
+ * Returns 0 on success, < 0 on error.
+ */
+int silicon_rdma_mesh_reduce_local(
+    const void* const* inputs,
+    void* output,
+    int world_size,
+    size_t n_elems,
+    int dtype_code,
+    int hierarchical);
 
 #ifdef __cplusplus
 }

@@ -27,8 +27,11 @@ from engine_adapters import (
     run_metalrt,
     run_mlx_lm,
     run_ollama,
+    run_siliconllm_bitplane_spec,
     run_siliconllm_cpp,
+    run_siliconllm_eco_ane,
     run_siliconllm_metal4,
+    run_siliconllm_universal,
     run_uzu,
 )
 from model_catalog import CACHE_ROOT, EXISTING_CACHE, FLAGSHIP_CROSSCHECK, USER_26_CATALOG
@@ -286,6 +289,12 @@ def main() -> None:
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)
 
+            if "siliconllm_v5_selfspec" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "siliconllm_v5_selfspec", single_wks)):
+                recs = run_siliconllm_bitplane_spec(args.config, m, mlx_dir, args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
             if "mlx_lm" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "mlx_lm", single_wks)):
                 recs = run_mlx_lm(args.config, m, mlx_dir, args.prompt_lens, args.max_new)
                 _print_recs(recs)
@@ -359,11 +368,27 @@ def main() -> None:
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)
 
-        # ANEMLL Core ML ANE engine
+        # SiliconLLM v5.0 Universal ICB Compiler (MLX or GGUF, 150+ architectures)
+        if "siliconllm_v5_universal" in engines_set and (assets["mlx"] or assets["gguf"]):
+            if not (args.resume and _has_done(rep, args.config, mid, "siliconllm_v5_universal", single_wks)):
+                recs = run_siliconllm_universal(args.config, m, assets["mlx"], assets["gguf"], args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        # ANEMLL Core ML ANE engine + SiliconLLM v5.0 Eco ANE Gear
         if "anemll" in engines_set and assets["anemll"]:
             ane_wks = [f"single_pp256_tg{args.max_new}"]
             if not (args.resume and _has_done(rep, args.config, mid, "anemll", ane_wks)):
                 recs = run_anemll(args.config, m, assets["anemll"], args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        if "siliconllm_v5_eco_ane" in engines_set and assets["anemll"]:
+            ane_wks = [f"single_pp256_tg{args.max_new}"]
+            if not (args.resume and _has_done(rep, args.config, mid, "siliconllm_v5_eco_ane", ane_wks)):
+                recs = run_siliconllm_eco_ane(args.config, m, assets["anemll"], args.max_new)
                 _print_recs(recs)
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)

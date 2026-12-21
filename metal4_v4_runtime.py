@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import json
+import mmap
 import struct
 from pathlib import Path
 from typing import Any
@@ -184,6 +185,43 @@ class Metal4V4Runtime:
         ]
         lib.metal4_v4_forward_model_prefill.restype = ct.c_double
 
+        # v5.0 Zero-Copy mmap, ResidencySet, QK-Norm, Split-KV & 105 TOPS W4A8 INT8 NAX APIs
+        lib.metal4_v4_model_map_file.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_uint64]
+        lib.metal4_v4_model_map_file.restype = ct.c_int
+        lib.metal4_v4_model_finalize_residency.argtypes = [ct.c_void_p]
+        lib.metal4_v4_model_set_w4a8_prefill.argtypes = [ct.c_void_p, ct.c_int]
+        lib.metal4_v4_model_set_layer_qknorm.argtypes = [ct.c_void_p, ct.c_uint32, ct.c_void_p, ct.c_void_p]
+        lib.metal4_v4_model_set_globals_mapped.argtypes = [
+            ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_int, ct.c_uint64, ct.c_void_p,
+            ct.c_void_p,
+        ]
+        lib.metal4_v4_model_set_layer_mapped.argtypes = [
+            ct.c_void_p, ct.c_uint32,
+            ct.POINTER(ct.c_int), ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_void_p),
+        ]
+        lib.metal4_v4_run_w4a8_qmm.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p,
+            ct.c_void_p, ct.c_void_p, ct.c_void_p,
+            ct.c_uint32, ct.c_uint32, ct.c_uint32,
+            ct.c_int, ct.c_int,
+        ]
+        lib.metal4_v4_run_w4a8_qmm.restype = ct.c_double
+        lib.metal4_v4_run_split_kv_decode.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p,
+            ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_float,
+            ct.c_int, ct.c_int,
+        ]
+        lib.metal4_v4_run_split_kv_decode.restype = ct.c_double
+
         self._lib = lib
         self._ctx = lib.metal4_v4_create()
         if not self._ctx:
@@ -222,6 +260,58 @@ class Metal4V4Runtime:
             self._ctx, _ptr(x), _ptr(w), _ptr(s), _ptr(b),
             _ptr(bias_c), _ptr(res_c), _ptr(out),
             M, N, K, iters, warmup,
+        )
+        return out, float(sec)
+
+    def w4a8_qmm(
+        self,
+        x: np.ndarray,
+        w: np.ndarray,
+        s: np.ndarray,
+        b: np.ndarray,
+        bias: np.ndarray | None = None,
+        residual: np.ndarray | None = None,
+        iters: int = 1,
+        warmup: int = 0,
+    ) -> tuple[np.ndarray, float]:
+        x = np.ascontiguousarray(x, dtype=np.float16)
+        w = np.ascontiguousarray(w, dtype=np.uint32)
+        s = np.ascontiguousarray(s, dtype=np.float16)
+        b = np.ascontiguousarray(b, dtype=np.float16)
+        bias_c = np.ascontiguousarray(bias, dtype=np.float16) if bias is not None else None
+        res_c = np.ascontiguousarray(residual, dtype=np.float16) if residual is not None else None
+        M, K = x.shape
+        N = w.shape[0]
+        out = np.empty((M, N), dtype=np.float16)
+        sec = self._lib.metal4_v4_run_w4a8_qmm(
+            self._ctx, _ptr(x), _ptr(w), _ptr(s), _ptr(b),
+            _ptr(bias_c), _ptr(res_c), _ptr(out),
+            M, N, K, iters, warmup,
+        )
+        return out, float(sec)
+
+    def split_kv_decode(
+        self,
+        q: np.ndarray,
+        kv_k: np.ndarray,
+        kv_v: np.ndarray,
+        seq_len: int,
+        scale: float | None = None,
+        iters: int = 1,
+        warmup: int = 0,
+    ) -> tuple[np.ndarray, float]:
+        """q: [n_heads, D], kv_k/kv_v: [n_kv_heads, max_seq, D] -> out: [n_heads, D]."""
+        q = np.ascontiguousarray(q, dtype=np.float16)
+        kv_k = np.ascontiguousarray(kv_k, dtype=np.float16)
+        kv_v = np.ascontiguousarray(kv_v, dtype=np.float16)
+        n_heads, head_dim = q.shape
+        n_kv_heads, max_seq, _ = kv_k.shape
+        sc = float(scale) if scale is not None else (1.0 / np.sqrt(float(head_dim)))
+        out = np.empty_like(q)
+        sec = self._lib.metal4_v4_run_split_kv_decode(
+            self._ctx, _ptr(q), _ptr(kv_k), _ptr(kv_v), _ptr(out),
+            int(seq_len), int(max_seq), int(n_heads), int(n_kv_heads), int(head_dim), sc,
+            iters, warmup,
         )
         return out, float(sec)
 
@@ -301,14 +391,21 @@ class Metal4V4Runtime:
         )
         return norm_out, q_out, k_out, float(sec)
 
-    def load_model(self, model_dir: str | Path) -> "Metal4V4Model":
-        return Metal4V4Model(self, model_dir)
+    def load_model(self, model_dir: str | Path, *, zero_copy_mmap: bool = True, w4a8_prefill: bool = False) -> "Metal4V4Model":
+        return Metal4V4Model(self, model_dir, zero_copy_mmap=zero_copy_mmap, w4a8_prefill=w4a8_prefill)
 
 
 class Metal4V4Model:
-    """Full 4-bit transformer loaded into UMA MTLBuffers for single-CommandBuffer prefill."""
+    """Full 4-bit transformer loaded into UMA MTLBuffers (v5.0 Zero-Copy mmap + MTLResidencySet)."""
 
-    def __init__(self, rt: Metal4V4Runtime, model_dir: str | Path) -> None:
+    def __init__(
+        self,
+        rt: Metal4V4Runtime,
+        model_dir: str | Path,
+        *,
+        zero_copy_mmap: bool = True,
+        w4a8_prefill: bool = False,
+    ) -> None:
         self.rt = rt
         self.model_dir = Path(model_dir)
         cfg = json.loads((self.model_dir / "config.json").read_text())
@@ -323,6 +420,7 @@ class Metal4V4Model:
         self.vocab_size = int(cfg["vocab_size"])
         self.rms_eps = float(cfg.get("rms_norm_eps", 1e-5))
         self.tie_word_embeddings = bool(cfg.get("tie_word_embeddings", False))
+        self.zero_copy_shards = 0
 
         self._handle = rt._lib.metal4_v4_model_create(
             rt._ctx,
@@ -339,9 +437,143 @@ class Metal4V4Model:
         if not self._handle:
             raise RuntimeError("metal4_v4_model_create returned NULL")
 
-        tensors = load_safetensors_numpy(self.model_dir)
+        rt._lib.metal4_v4_model_set_w4a8_prefill(self._handle, 1 if w4a8_prefill else 0)
         inv_freq = compute_rope_inv_freq(cfg)
 
+        if zero_copy_mmap:
+            self._load_zero_copy_mmap(inv_freq)
+        else:
+            self._load_legacy_numpy(inv_freq)
+        rt._lib.metal4_v4_model_finalize_residency(self._handle)
+
+    def _load_zero_copy_mmap(self, inv_freq: np.ndarray) -> None:
+        """Zero-copy mmap safetensors directly into page-aligned UMA MTLBuffers (0 extra weight RAM!)."""
+        index_path = self.model_dir / "model.safetensors.index.json"
+        if index_path.exists():
+            weight_map = json.loads(index_path.read_text())["weight_map"]
+            shard_files = sorted(set(weight_map.values()))
+        else:
+            shard_files = ["model.safetensors"]
+
+        # Map each shard file directly in C++ -> ONE newBufferWithBytesNoCopy per shard
+        # (zero-copy mmap if base%16==0, or 16B-aligned 1.0x pread if header has odd length!)
+        meta_index: dict[str, tuple[int, int, int, str, tuple[int, ...], Path, int]] = {}
+        for fname in shard_files:
+            fpath = self.model_dir / fname
+            with fpath.open("rb") as f:
+                hdr_len = struct.unpack("<Q", f.read(8))[0]
+                hdr = json.loads(f.read(hdr_len).decode("utf-8"))
+            base = 8 + hdr_len
+            sh_idx = int(self.rt._lib.metal4_v4_model_map_file(self._handle, str(fpath).encode("utf-8"), int(base)))
+            if sh_idx >= 0:
+                self.zero_copy_shards += 1
+            for name, info in hdr.items():
+                if name == "__metadata__":
+                    continue
+                start, end = info["data_offsets"]
+                meta_index[name] = (sh_idx, start, base + start, info["dtype"], tuple(info["shape"]), fpath, end - start)
+
+        # Open lightweight read-only Python mmaps only if BF16 conversion (norms/scales) is needed
+        py_mmaps: dict[Path, tuple[Any, mmap.mmap]] = {}
+        keep_tmp: list[np.ndarray] = []
+
+        def _resolve(name: str | None) -> tuple[int, int, Any]:
+            if not name or name not in meta_index:
+                return (-1, 0, ct.c_void_p(0))
+            sh_idx, rel_off, abs_off, dt, shape, fpath, nbytes = meta_index[name]
+            # Direct zero-copy / 1.0x aligned path for U32 weights (16B aligned) and F16 scales/biases/norms!
+            if sh_idx >= 0 and dt in ("U32", "F16", "I32", "F32", "U8") and (rel_off % 16 == 0 or dt != "U32"):
+                return (sh_idx, rel_off, ct.c_void_p(0))
+            # Convert BF16 -> FP16 (only small scales/biases/norms) using mmap slice (0 full-file copy)
+            if fpath not in py_mmaps:
+                fh = fpath.open("rb")
+                py_mmaps[fpath] = (fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
+            mm = py_mmaps[fpath][1]
+            mv = memoryview(mm)[abs_off : abs_off + nbytes]
+            if dt == "BF16":
+                arr = np.ascontiguousarray(_bf16_bytes_to_fp16(mv, shape))
+            else:
+                dt_map = {"U32": np.uint32, "I32": np.int32, "F16": np.float16, "F32": np.float32, "U8": np.uint8}
+                arr = np.ascontiguousarray(np.frombuffer(mv, dtype=dt_map[dt]).reshape(shape))
+            mv.release()
+            keep_tmp.append(arr)
+            return (-1, 0, _ptr(arr))
+
+        try:
+            ew = _resolve("model.embed_tokens.weight")
+            es = _resolve("model.embed_tokens.scales")
+            eb = _resolve("model.embed_tokens.biases")
+            if self.tie_word_embeddings or "lm_head.weight" not in meta_index:
+                lw = ls = lb = (-1, 0, ct.c_void_p(0))
+            else:
+                lw = _resolve("lm_head.weight")
+                ls = _resolve("lm_head.scales")
+                lb = _resolve("lm_head.biases")
+            fn = _resolve("model.norm.weight")
+
+            self.rt._lib.metal4_v4_model_set_globals_mapped(
+                self._handle,
+                ew[0], ew[1], ew[2],
+                es[0], es[1], es[2],
+                eb[0], eb[1], eb[2],
+                lw[0], lw[1], lw[2],
+                ls[0], ls[1], ls[2],
+                lb[0], lb[1], lb[2],
+                fn[0], fn[1], fn[2],
+                _ptr(inv_freq),
+            )
+            keep_tmp.clear()
+
+            for i in range(self.n_layers):
+                pfx = f"model.layers.{i}"
+                slot_names = [
+                    f"{pfx}.input_layernorm.weight",
+                    f"{pfx}.post_attention_layernorm.weight",
+                    f"{pfx}.self_attn.q_norm.weight",
+                    f"{pfx}.self_attn.k_norm.weight",
+                    f"{pfx}.self_attn.q_proj.weight",
+                    f"{pfx}.self_attn.q_proj.scales",
+                    f"{pfx}.self_attn.q_proj.biases",
+                    f"{pfx}.self_attn.q_proj.bias",
+                    f"{pfx}.self_attn.k_proj.weight",
+                    f"{pfx}.self_attn.k_proj.scales",
+                    f"{pfx}.self_attn.k_proj.biases",
+                    f"{pfx}.self_attn.k_proj.bias",
+                    f"{pfx}.self_attn.v_proj.weight",
+                    f"{pfx}.self_attn.v_proj.scales",
+                    f"{pfx}.self_attn.v_proj.biases",
+                    f"{pfx}.self_attn.v_proj.bias",
+                    f"{pfx}.self_attn.o_proj.weight",
+                    f"{pfx}.self_attn.o_proj.scales",
+                    f"{pfx}.self_attn.o_proj.biases",
+                    f"{pfx}.mlp.gate_proj.weight",
+                    f"{pfx}.mlp.gate_proj.scales",
+                    f"{pfx}.mlp.gate_proj.biases",
+                    f"{pfx}.mlp.up_proj.weight",
+                    f"{pfx}.mlp.up_proj.scales",
+                    f"{pfx}.mlp.up_proj.biases",
+                    f"{pfx}.mlp.down_proj.weight",
+                    f"{pfx}.mlp.down_proj.scales",
+                    f"{pfx}.mlp.down_proj.biases",
+                ]
+                sh_arr = (ct.c_int * 28)()
+                off_arr = (ct.c_uint64 * 28)()
+                ptr_arr = (ct.c_void_p * 28)()
+                for idx_s, sname in enumerate(slot_names):
+                    sh_i, off_i, ptr_i = _resolve(sname)
+                    sh_arr[idx_s] = sh_i
+                    off_arr[idx_s] = off_i
+                    ptr_arr[idx_s] = ptr_i
+                self.rt._lib.metal4_v4_model_set_layer_mapped(self._handle, i, sh_arr, off_arr, ptr_arr)
+                keep_tmp.clear()
+        finally:
+            keep_tmp.clear()
+            for fh, mm in py_mmaps.values():
+                mm.close()
+                fh.close()
+
+    def _load_legacy_numpy(self, inv_freq: np.ndarray) -> None:
+        tensors = load_safetensors_numpy(self.model_dir)
         emb_w = tensors["model.embed_tokens.weight"]
         emb_s = tensors["model.embed_tokens.scales"]
         emb_b = tensors["model.embed_tokens.biases"]
@@ -350,7 +582,7 @@ class Metal4V4Model:
         lm_b = None if self.tie_word_embeddings else tensors.get("lm_head.biases")
         final_norm = tensors["model.norm.weight"]
 
-        rt._lib.metal4_v4_model_set_globals(
+        self.rt._lib.metal4_v4_model_set_globals(
             self._handle,
             _ptr(emb_w), _ptr(emb_s), _ptr(emb_b),
             _ptr(lm_w), _ptr(lm_s), _ptr(lm_b),
@@ -359,7 +591,7 @@ class Metal4V4Model:
 
         for i in range(self.n_layers):
             pfx = f"model.layers.{i}"
-            rt._lib.metal4_v4_model_set_layer(
+            self.rt._lib.metal4_v4_model_set_layer(
                 self._handle, i,
                 _ptr(tensors[f"{pfx}.input_layernorm.weight"]),
                 _ptr(tensors[f"{pfx}.post_attention_layernorm.weight"]),
@@ -388,8 +620,14 @@ class Metal4V4Model:
                 _ptr(tensors[f"{pfx}.mlp.down_proj.scales"]),
                 _ptr(tensors[f"{pfx}.mlp.down_proj.biases"]),
             )
-        # Drop temporary host NumPy dicts immediately (weights now live in UMA MTLBuffers)
+            qn = tensors.get(f"{pfx}.self_attn.q_norm.weight")
+            kn = tensors.get(f"{pfx}.self_attn.k_norm.weight")
+            if qn is not None and kn is not None:
+                self.rt._lib.metal4_v4_model_set_layer_qknorm(self._handle, i, _ptr(qn), _ptr(kn))
         tensors.clear()
+
+    def set_w4a8_prefill(self, enabled: bool) -> None:
+        self.rt._lib.metal4_v4_model_set_w4a8_prefill(self._handle, 1 if enabled else 0)
 
     def prefill(
         self,

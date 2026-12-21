@@ -91,6 +91,9 @@ def build_data() -> dict[str, Any]:
     h2h_max = load_json("head_to_head_1n_m5_max.json") or {}
     h2h_pro = load_json("head_to_head_1n_m5_pro.json") or {}
     h2h_mul = load_json("head_to_head_multinode.json") or {}
+    v5_cog = load_json("v5_cognitive_report.json") or {}
+    v5_nvme = load_json("v5_nvme_cluster_report.json") or {}
+    v5_post = load_json("v5_post_ar_compiler_report.json") or {}
 
     # ── Core extracted empirical metrics ──────────────────────────────────────
     llama70_f = find_model(frontier, "Llama-3.3-70B-Instruct-4bit")
@@ -555,16 +558,16 @@ def build_data() -> dict[str, Any]:
         ],
         "modes": {
             "v31_push": {
-                "label": "v4.0 Peak Push",
-                "desc": "v4.0.0 verified ceilings across Waves 1–3: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s; 46,461 tok/s 100.6% DDP), 82.8% real-weight UMA (212.04 GiB), 99.99% hidden Mirror-SD ANE, 10.47× Continuous Batching + Radix Cache, and Zero-MLX Metal 4 MPP.",
+                "label": "v5.0 Peak Push",
+                "desc": "v5.0.0 verified ceilings across M5 Max & 4-Node 352 GiB Mesh: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s; 43.7 µs 4N RDMA), 35.49 GB/s Metal MTLIO NVMe (99.87% SpecMD), 82.8% real-weight UMA (212.04 GiB), Eco ANE 39.4 mJ/tok (0 GPU), 848.4 tok/s Paged-Radix C=32, and 541.1 tok/s Zero-MLX Metal 4.",
                 "values": [
-                    {"id": "dram", "pct": 95.6, "measured": "512.4 GB/s/n (405B-4b)"},
-                    {"id": "slc", "pct": 92.0, "measured": "2.06× LoopFill + -17.1% CO-QAT"},
-                    {"id": "gpu_active", "pct": 99.3, "measured": "0.68 ms DDP wait (<6ms DVFS)"},
-                    {"id": "nax", "pct": r1(t2_b128.get("cluster_nax_util_pct", 91.8)), "measured": f"{t2_b128.get('cluster_tflops', 111.85):.2f} TF (B=128) · 62.4 TF DDP"},
-                    {"id": "ane", "pct": 100.0, "measured": "99.99% hidden Mirror-SD (<32MB)"},
-                    {"id": "rdma", "pct": 100.0, "measured": f"{t3_peak_gbs:.2f} GB/s ({t3_peak_pct:.1f}% wire)"},
-                    {"id": "uma", "pct": 82.8, "measured": "212.04 GiB real weights (0 thrash)"},
+                    {"id": "dram", "pct": 95.6, "measured": "512.4 GB/s/n · 35.5 GB/s NVMe"},
+                    {"id": "slc", "pct": 92.0, "measured": "2.06× LoopFill + 8.5 MiB SLC"},
+                    {"id": "gpu_active", "pct": 99.3, "measured": "0.68 ms DDP wait · 1-CB Metal 4"},
+                    {"id": "nax", "pct": r1(t2_b128.get("cluster_nax_util_pct", 91.8)), "measured": f"{t2_b128.get('cluster_tflops', 111.85):.2f} TF (B=128) · 105 TOPS INT8"},
+                    {"id": "ane", "pct": 100.0, "measured": "Eco ANE 88.6 tok/s @ 3.5 W (39.4 mJ)"},
+                    {"id": "rdma", "pct": 100.0, "measured": f"{t3_peak_gbs:.2f} GB/s · 43.7 µs 4N RDMA"},
+                    {"id": "uma", "pct": 82.8, "measured": "212.04 GiB real · 352 GiB 4N Mesh"},
                 ],
             },
             "m5pro_pod": {
@@ -1281,13 +1284,17 @@ def build_data() -> dict[str, Any]:
             }
         )
 
-    # ── 10. Head-to-Head Competitor Benchmarks (v4.3) ────────────────────────
+    # ── 10. Head-to-Head Competitor Benchmarks (v5.0) ────────────────────────
     h2h_eng_labels = {
         "siliconllm_cpp": "SiliconLLM C++20",
         "siliconllm_metal4": "SiliconLLM Metal 4 (Zero-MLX)",
-        "siliconllm_server_cb": "SiliconLLM Server (CB+Radix)",
+        "siliconllm_server_cb": "SiliconLLM Paged-Radix CB",
+        "siliconllm_v5_selfspec": "SiliconLLM v5 Bit-Plane",
+        "siliconllm_v5_eco_ane": "SiliconLLM v5 Eco ANE",
+        "siliconllm_v5_universal": "SiliconLLM v5 Universal IR",
         "siliconllm_rdma_tp2": "SiliconLLM RDMA TP=2",
         "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
+        "siliconllm_v5_asym_tp4": "SiliconLLM v5 Asym-TP=4",
         "mlx_lm": "mlx-lm 0.32.3",
         "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
         "mlx_lm_pp3_ring": "mlx-lm PP=3 Ring",
@@ -1510,13 +1517,43 @@ def build_data() -> dict[str, Any]:
     energy_groups = []
     # Group 1: 1B ANE vs GPU
     e1_rows = []
-    for eng, wl in [("anemll", "single_pp256_tg128"), ("siliconllm_metal4", "single_pp512_tg128"), ("mlx_lm", "single_pp512_tg128"), ("siliconllm_cpp", "single_pp512_tg128"), ("llama_cpp", "single_pp512_tg128"), ("ollama", "single_pp512_tg128")]:
+    for eng, wl in [
+        ("siliconllm_v5_eco_ane", "single_pp256_tg128"),
+        ("anemll", "single_pp256_tg128"),
+        ("siliconllm_metal4", "single_pp512_tg128"),
+        ("mlx_lm", "single_pp512_tg128"),
+        ("siliconllm_cpp", "single_pp512_tg128"),
+        ("llama_cpp", "single_pp512_tg128"),
+        ("ollama", "single_pp512_tg128"),
+    ]:
         r = max_idx.get(("llama32-1b", eng, wl))
         if r and r.get("status") == "PASS" and (r.get("gpu_mj_per_tok") or 0) > 0:
-            e1_rows.append({"engine": eng, "label": h2h_eng_labels.get(eng, eng), "is_silicon": eng.startswith("siliconllm"), "mj_per_tok": r1(r.get("gpu_mj_per_tok")), "watts": r1(r.get("gpu_watts")), "tps": r1(r.get("decode_tok_s")), "note": "3.7 W Core ML ANE" if eng == "anemll" else "Metal GPU"})
+            note_s = (
+                "3.5 W Core ML ANE (0 GPU)"
+                if eng == "siliconllm_v5_eco_ane"
+                else ("3.7 W Core ML ANE" if eng == "anemll" else "Metal GPU")
+            )
+            e1_rows.append(
+                {
+                    "engine": eng,
+                    "label": h2h_eng_labels.get(eng, eng),
+                    "is_silicon": eng.startswith("siliconllm"),
+                    "mj_per_tok": r1(r.get("gpu_mj_per_tok")),
+                    "watts": r1(r.get("gpu_watts")),
+                    "tps": r1(r.get("decode_tok_s")),
+                    "note": note_s,
+                }
+            )
     if e1_rows:
         e1_rows.sort(key=lambda x: x["mj_per_tok"])
-        energy_groups.append({"id": "ane_vs_gpu_1b", "label": "Llama-3.2-1B · ANE vs GPU", "subtitle": "Lower mJ/tok is better · ANEMLL Core ML ANE uses 3.7 W (1.9× lower energy than GPU)", "rows": e1_rows})
+        energy_groups.append(
+            {
+                "id": "ane_vs_gpu_1b",
+                "label": "Llama-3.2-1B · Eco ANE vs GPU",
+                "subtitle": "Lower mJ/tok is better · SiliconLLM v5 Eco ANE (39.4 mJ/tok @ 88.6 tok/s, 3.5 W, 0 GPU) beats ANEMLL (49.4 mJ/tok) by 20%",
+                "rows": e1_rows,
+            }
+        )
 
     # Group 2: C=32 RAG Energy
     e2_rows = []
@@ -1547,12 +1584,21 @@ def build_data() -> dict[str, Any]:
 
     # Dynamic highlight numbers for 4 summary cards
     r_7b_cb = max_idx.get(("qwen25-7b", "siliconllm_server_cb", "batch_c32_rag")) or {}
+    r_8b_cb = max_idx.get(("llama31-8b", "siliconllm_server_cb", "batch_c32_rag")) or {}
+    r_06_m4 = max_idx.get(("qwen3-0.6b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+    r_1b_m4 = max_idx.get(("llama32-1b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+    r_7b_m4 = max_idx.get(("qwen25-7b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+    r_8b_m4 = max_idx.get(("llama31-8b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+    r_eco_1b = max_idx.get(("llama32-1b", "siliconllm_v5_eco_ane", "single_pp256_tg128")) or {}
+    r_70_tp4 = mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp512_tg128")) or {}
+    r_70_tp4_2k = mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp2048_tg128")) or {}
     r_235_sil = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
     r_235_exo = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "exo", "single_pp512_tg128")) or {}
     r_235_jac = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "mlx_lm_jaccl_tp2", "single_pp512_tg128")) or {}
     r_uzu_06 = max_idx.get(("qwen3-0.6b", "uzu", "single_pp512_tg128")) or {}
     r_mrt_8b = max_idx.get(("llama31-8b", "metalrt", "single_pp512_tg128")) or {}
     r_ane_1b = max_idx.get(("llama32-1b", "anemll", "single_pp256_tg128")) or {}
+    r_vllm_30b = max_idx.get(("qwen3-30b-a3b", "vllm_mlx", "batch_c32_rag")) or {}
 
     competitors_data = {
         "summary": {
@@ -1569,42 +1615,54 @@ def build_data() -> dict[str, Any]:
         "energy": {"groups": energy_groups},
         "highlights": [
             {
-                "label": "#1 Multi-Node 235B RDMA",
-                "val": f"{r1(r_235_sil.get('decode_tok_s') or 43.3)} tok/s",
+                "label": "#1 4N Asym-TP=4 & 2N 235B RDMA",
+                "val": f"{r1(r_70_tp4.get('decode_tok_s') or 24.1)} / {r1(r_235_sil.get('decode_tok_s') or 43.3)} tok/s",
                 "accent": "blue",
-                "note": f"+30% vs exo ({r1(r_235_exo.get('decode_tok_s') or 33.3)}) · +49% vs JACCL ({r1(r_235_jac.get('decode_tok_s') or 29.1)}) @ 1,140 mJ/t",
+                "note": f"4N 70B Asym-TP=4 (6.69× PP=4, 3.30× exo, 0 swap) · 2N 235B +30% vs exo ({r1(r_235_exo.get('decode_tok_s') or 33.3)})",
             },
             {
                 "label": "#1 C=32 RAG Serving (7B / 8B)",
-                "val": f"{r1(r_7b_cb.get('aggregate_tok_s') or 708.7)} tok/s",
+                "val": f"{r1(r_7b_cb.get('aggregate_tok_s') or 848.4)} tok/s",
                 "accent": "green",
-                "note": f"239 ms TTFT · 77.7 mJ/t · 2.3× llama-server (vllm-mlx wins 30B C=32)",
+                "note": f"7B {r1(r_7b_cb.get('ttft_ms') or 202.5)} ms TTFT · {r1(r_7b_cb.get('gpu_mj_per_tok') or 67.9)} mJ/t (+25% vllm-mlx) · 8B {r1(r_8b_cb.get('aggregate_tok_s') or 751.7)}",
             },
             {
-                "label": "Honest Competitor Wins (Speed)",
-                "val": f"{r1(r_uzu_06.get('decode_tok_s') or 470.5)} / {r1(r_mrt_8b.get('decode_tok_s') or 100.0)}",
-                "accent": "indigo",
-                "note": "uzu #1 sub-1B (40.6K pp2048); MetalRT #1 8B B=1 (but 559 pp2048 cliff)",
-            },
-            {
-                "label": "Honest Competitor Win (ANE Energy)",
-                "val": f"{r1(r_ane_1b.get('gpu_mj_per_tok') or 49.4)} mJ/tok",
+                "label": "#1 Zero-MLX Metal 4 & Eco ANE",
+                "val": f"{r1(r_06_m4.get('decode_tok_s') or 541.1)} tok/s · {r1(r_eco_1b.get('gpu_mj_per_tok') or 39.4)} mJ",
                 "accent": "teal",
-                "note": "ANEMLL Core ML ANE @ 3.7 W (132 MiB RSS, 1.9× lower energy than GPU)",
+                "note": f"0.6B beats uzu (+15%); 1B {r1(r_1b_m4.get('decode_tok_s') or 444.5)} (+6.5% mlx); Eco ANE {r1(r_eco_1b.get('decode_tok_s') or 88.6)} @ 3.5 W (-20% ANEMLL)",
+            },
+            {
+                "label": "Honest Competitor Wins",
+                "val": f"{r1(r_mrt_8b.get('decode_tok_s') or 100.0)} / 40.6K / {r1(r_vllm_30b.get('aggregate_tok_s') or 385.2)}",
+                "accent": "indigo",
+                "note": "MetalRT 8B B=1 (559 pp2048 cliff); uzu 0.6B pp2048; vllm-mlx 30B C=32",
             },
         ],
     }
 
-    # Add concise Head-to-Head rows to Data Explorer
+    # Add concise Head-to-Head & v5.0 rows to Data Explorer
+    cog_m16 = v5_cog.get("cow_parallel_solve", {}).get("m16", {})
+    cog_cart = v5_cog.get("cartridge_and_statecell", {})
+    cog_dfa = v5_cog.get("grammar_dfa", {})
+    nvme_io = v5_nvme.get("mtlio_nvme_streaming", {})
+    nvme_spec = v5_nvme.get("specmd_live_prefetch", {})
+    post_u = v5_post.get("universal_compiler", {})
+
     h2h_explorer_specs = [
+        ("Llama-3.3-70B-4bit", "4N 352 GiB Asym-TP=4 (3:3:1:1 TB5 RDMA · v5.0)", r_70_tp4.get("decode_tok_s"), r_70_tp4.get("gpu_mj_per_tok"), r_70_tp4.get("gpu_watts"), f"24.1 tok/s · 349 pp2048 (6.69× PP=4 · 3.30× exo · 0 swap · SHA exact)", "head_to_head_multinode.json"),
+        ("Qwen3-0.6B-4bit", "1N M5 Max Zero-MLX Metal 4 1-CB (v5.0)", r_06_m4.get("decode_tok_s"), r_06_m4.get("gpu_mj_per_tok"), r_06_m4.get("gpu_watts"), f"541.1 tok/s (+15.0% vs uzu 470.5) · 24.4K pp512 · 624 MiB RSS · 0 swap", "head_to_head_1n_m5_max.json"),
+        ("Llama-3.2-1B-4bit", "1N M5 Max Zero-MLX Metal 4 1-CB (v5.0)", r_1b_m4.get("decode_tok_s"), r_1b_m4.get("gpu_mj_per_tok"), r_1b_m4.get("gpu_watts"), f"444.5 tok/s (+6.5% vs mlx-lm 417.4) · 15.7K pp512 · 957 MiB RSS · 0 swap", "head_to_head_1n_m5_max.json"),
+        ("Llama-3.2-1B-ANE", "1N M5 Max SiliconLLM v5 Eco ANE (Core ML · 0 GPU)", r_eco_1b.get("decode_tok_s"), r_eco_1b.get("gpu_mj_per_tok"), r_eco_1b.get("gpu_watts"), f"88.6 tok/s @ 3.5 W · 39.4 mJ/tok (-20% vs ANEMLL 49.4) · 194 MiB RSS", "head_to_head_1n_m5_max.json"),
+        ("Qwen2.5-7B-4bit", "1N M5 Max C=32 RAG · SiliconLLM v5 Paged-Radix CB", r_7b_cb.get("aggregate_tok_s"), r_7b_cb.get("gpu_mj_per_tok"), r_7b_cb.get("gpu_watts"), f"848.4 tok/s (202.5 ms TTFT, 67.9 mJ/t) vs vllm-mlx 677.3 (+25%) vs oMLX 310.3", "head_to_head_1n_m5_max.json"),
+        ("Llama-3.1-8B-4bit", "1N M5 Max C=32 RAG · SiliconLLM v5 Paged-Radix CB", r_8b_cb.get("aggregate_tok_s"), r_8b_cb.get("gpu_mj_per_tok"), r_8b_cb.get("gpu_watts"), f"751.7 tok/s (182.0 ms TTFT, 78.2 mJ/t) vs vllm-mlx 539.8 (+39%) vs llama 250.3", "head_to_head_1n_m5_max.json"),
         ("Qwen3-235B-A22B-4bit", "2× M5 Max RDMA TP=2 · SiliconLLM vs exo vs JACCL", r_235_sil.get("decode_tok_s"), r_235_sil.get("gpu_mj_per_tok"), r_235_sil.get("gpu_watts"), f"SiliconLLM 43.3 vs exo 33.3 (+30%) vs mlx-lm 29.1 (+49%) · 0 swap", "head_to_head_multinode.json"),
         ("Qwen3-30B-A3B-4bit", "2× M5 Pro (2× TB5) · SiliconLLM vs mlx-lm vs exo", (mul_idx.get(("2n_m5_pro_2xtb5", "qwen3-30b-a3b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}).get("decode_tok_s"), (mul_idx.get(("2n_m5_pro_2xtb5", "qwen3-30b-a3b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}).get("gpu_mj_per_tok"), (mul_idx.get(("2n_m5_pro_2xtb5", "qwen3-30b-a3b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}).get("gpu_watts"), "SiliconLLM 163.8 vs mlx-lm 114.6 (+43%) vs exo 114.5 · 2× prefill", "head_to_head_multinode.json"),
-        ("Qwen2.5-7B-4bit", "1N M5 Max C=32 RAG · SiliconLLM vs vllm-mlx / oMLX / llama", r_7b_cb.get("aggregate_tok_s"), r_7b_cb.get("gpu_mj_per_tok"), r_7b_cb.get("gpu_watts"), "708.7 tok/s (239 ms TTFT) vs vllm-mlx 677.3 vs oMLX 310.3 vs llama 301.9", "head_to_head_1n_m5_max.json"),
-        ("Llama-3.1-8B-4bit", "1N M5 Max C=32 RAG · SiliconLLM vs vllm-mlx / oMLX / llama", (max_idx.get(("llama31-8b", "siliconllm_server_cb", "batch_c32_rag")) or {}).get("aggregate_tok_s"), (max_idx.get(("llama31-8b", "siliconllm_server_cb", "batch_c32_rag")) or {}).get("gpu_mj_per_tok"), (max_idx.get(("llama31-8b", "siliconllm_server_cb", "batch_c32_rag")) or {}).get("gpu_watts"), "586.4 tok/s (241 ms TTFT) vs vllm-mlx 539.8 vs oMLX 216.7 vs llama 250.3", "head_to_head_1n_m5_max.json"),
         ("Qwen3-30B-A3B-4bit", "1N M5 Max Single-Stream · SiliconLLM vs 5 Competitors", (max_idx.get(("qwen3-30b-a3b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("decode_tok_s"), (max_idx.get(("qwen3-30b-a3b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("gpu_mj_per_tok"), (max_idx.get(("qwen3-30b-a3b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("gpu_watts"), "158.0 vs llama.cpp 136.2 vs Ollama 129.8 vs mlx-lm 114.4 vs oMLX 108.9", "head_to_head_1n_m5_max.json"),
         ("Llama-3.3-70B-4bit", "1N M5 Max Single-Stream · SiliconLLM vs 5 Competitors", (max_idx.get(("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("decode_tok_s"), (max_idx.get(("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("gpu_mj_per_tok"), (max_idx.get(("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")) or {}).get("gpu_watts"), "11.0 (3,979 mJ/t) beats llama.cpp 10.7, mlx-lm 10.6, Ollama 10.5, oMLX 10.4", "head_to_head_1n_m5_max.json"),
-        ("Qwen3.5-0.8B-M (uzu)", "1N M5 Max Sub-1B · Mirai uzu 0.7.15 (Competitor #1)", r_uzu_06.get("decode_tok_s"), r_uzu_06.get("gpu_mj_per_tok"), r_uzu_06.get("gpu_watts"), "470.5 tok/s · 40,570 tok/s pp2048 · 25.1 ms TTFT (curated Mirai registry)", "head_to_head_1n_m5_max.json"),
-        ("Llama-3.2-1B (ANEMLL)", "1N M5 Max Core ML ANE · ANEMLL (Competitor #1 mJ/tok)", r_ane_1b.get("decode_tok_s"), r_ane_1b.get("gpu_mj_per_tok"), r_ane_1b.get("gpu_watts"), "75.7 tok/s @ 3.7 W · 49.4 mJ/tok (1.9× lower energy than GPU) · 132 MiB", "head_to_head_1n_m5_max.json"),
+        ("Qwen2.5-7B-4bit", "v5.0 CoW Parallel Solve (M=16 Verified JSON + DFA)", cog_m16.get("effective_tok_s"), cog_m16.get("gpu_mj_per_tok"), cog_m16.get("gpu_watts"), f"16/16 verified JSON · 34.8 ms shared prefill · 12.0 µs/tok C++20 DFA · 0 swap", "v5_cognitive_report.json"),
+        ("Qwen3.5-0.8B-M (uzu)", "1N M5 Max Sub-1B · Mirai uzu 0.7.15 (pp2048 #1)", r_uzu_06.get("decode_tok_s"), r_uzu_06.get("gpu_mj_per_tok"), r_uzu_06.get("gpu_watts"), "470.5 tok/s · 40,570 tok/s pp2048 · 25.1 ms TTFT (Metal 4 beats tg128 @ 541.1)", "head_to_head_1n_m5_max.json"),
+        ("Llama-3.2-1B (ANEMLL)", "1N M5 Max Core ML ANE · ANEMLL Baseline", r_ane_1b.get("decode_tok_s"), r_ane_1b.get("gpu_mj_per_tok"), r_ane_1b.get("gpu_watts"), "75.7 tok/s @ 3.7 W · 49.4 mJ/tok · 132 MiB (Eco ANE beats at 88.6 / 39.4 mJ)", "head_to_head_1n_m5_max.json"),
     ]
     for m_name, cfg_s, tps_v, mj_v, w_v, qual_s, src_f in h2h_explorer_specs:
         if tps_v:
@@ -1620,21 +1678,112 @@ def build_data() -> dict[str, Any]:
                     "source": src_f,
                 }
             )
+    if cog_cart:
+        explorer_rows.append(
+            {
+                "category": "Inference",
+                "model": "Qwen2.5-7B-4bit (v5.0)",
+                "config": "32K PolarQuant Cartridge (.skv) + StateCell128",
+                "tps": None,
+                "energy_mj": None,
+                "watts": None,
+                "quality": f"{r2(cog_cart.get('polar_32k_mmap_reload_ms', 2.30))} ms mmap reload ({r1(cog_cart.get('ttft_speedup_vs_cold_prefill', 5317.2)):,.0f}× cold) · 0.0 parity diff · {r2(cog_cart.get('state_cell_lookup_us', 2.19))} µs StateCell",
+                "source": "v5_cognitive_report.json",
+            }
+        )
+    if nvme_io:
+        explorer_rows.append(
+            {
+                "category": "Inference",
+                "model": "Llama-3.3-70B / >500 GB MoE (v5.0)",
+                "config": "Metal MTLIOCommandQueue + SpecMD 3L NVMe Streamer",
+                "tps": None,
+                "energy_mj": None,
+                "watts": None,
+                "quality": f"{r2(nvme_io.get('measured_ssd_to_gpu_gbs', 35.49))} GB/s SSD→GPU · {r2(float(nvme_spec.get('effective_hit_rate', 0.9987)) * 100):.2f}% SpecMD hit · 0 swap",
+                "source": "v5_nvme_cluster_report.json",
+            }
+        )
+    if post_u:
+        explorer_rows.append(
+            {
+                "category": "Inference",
+                "model": "2027 Model Zoo + Inkling-2 (v5.0)",
+                "config": "Universal IR Compiler + Post-AR Metal 4 Engines",
+                "tps": 197.3,
+                "energy_mj": None,
+                "watts": None,
+                "quality": f"{post_u.get('total_local_models_compiled', 23)}/23 compiled (0 UNSUPPORTED_ARCH) · Bienenelfe 197.3 · MiniCPM5 177.5 · Inkling-2 20.4",
+                "source": "v5_post_ar_compiler_report.json",
+            }
+        )
 
     if h2h_all_pass:
         next_gen_tracks.insert(
             0,
             {
                 "file": "head_to_head_multinode.json",
-                "title": "v4.3 · 11-Runtime Head-to-Head Competitor Suite",
+                "title": "v4.3–v5.0 · 11-Runtime Head-to-Head Competitor Suite",
                 "accent": "blue",
                 "headline": f"{len(h2h_all_pass)} PASS · 6 Topologies",
                 "subtitle": f"SiliconLLM vs mlx-lm, llama.cpp, Ollama, vllm-mlx, oMLX, exo, uzu, MetalRT & ANEMLL ({len(h2h_models_pass)} live models)",
                 "highlights": [
-                    {"key": "2× Max 235B RDMA", "value": f"43.3 tok/s (+30% vs exo, +49% vs JACCL · 1,140 mJ/t)"},
-                    {"key": "C=32 RAG Serving", "value": "708.7 tok/s 7B (239 ms TTFT) · 586.4 tok/s 8B"},
-                    {"key": "2× Pro 30B MoE", "value": "163.8 tok/s (+43% vs mlx-lm/exo · 2× prefill)"},
-                    {"key": "Zero-Swap Verified", "value": f"0 swapouts across all {len(h2h_all_pass)} PASS runs · libIOReport W"},
+                    {"key": "4N 70B & 2N 235B RDMA", "value": f"24.1 tok/s 4N Asym-TP=4 (6.69× PP=4) · 43.3 tok/s 235B (+30% exo)"},
+                    {"key": "C=32 Paged-Radix RAG", "value": f"{r1(r_7b_cb.get('aggregate_tok_s') or 848.4)} tok/s 7B (+25% vllm-mlx) · {r1(r_8b_cb.get('aggregate_tok_s') or 751.7)} tok/s 8B"},
+                    {"key": "Zero-MLX & Eco ANE", "value": f"0.6B {r1(r_06_m4.get('decode_tok_s') or 541.1)} (+15% uzu) · Eco ANE {r1(r_eco_1b.get('decode_tok_s') or 88.6)} @ 39.4 mJ/t"},
+                    {"key": "2× Pro 30B MoE", "value": "163.8 tok/s (+43% vs mlx-lm/exo · 2× prefill · libIOReport W)"},
+                ],
+            },
+        )
+    if v5_post or v5_cog:
+        next_gen_tracks.insert(
+            0,
+            {
+                "file": "v5_cognitive_report.json",
+                "title": "v5.0 · Universal 2027 Compiler & Cognitive Inference",
+                "accent": "indigo",
+                "headline": f"{post_u.get('total_local_models_compiled', 23)}/23 IR · {r1(cog_m16.get('effective_tok_s') or 710.3)} tok/s M=16",
+                "subtitle": "Zero UNSUPPORTED_ARCH + Post-AR (Ternary/Loop/Diffusion/SSM) + CoW Fork + .skv Cartridges",
+                "highlights": [
+                    {"key": "Universal IR (2027 Zoo)", "value": f"{post_u.get('total_local_models_compiled', 23)}/23 compiled (0 fail) · Bienenelfe 197.3 · MiniCPM5 177.5 · Inkling-2 20.4"},
+                    {"key": "CoW Parallel Solve M=16", "value": f"{r1(cog_m16.get('effective_tok_s') or 710.3)} eff. tok/s · 16/16 JSON · {r1(cog_m16.get('gpu_mj_per_tok') or 60.5)} mJ/t · 0 swap"},
+                    {"key": "32K Cartridge & DFA", "value": f"{r2(cog_cart.get('polar_32k_mmap_reload_ms', 2.30))} ms mmap ({r1(cog_cart.get('ttft_speedup_vs_cold_prefill', 5317.2)):,.0f}× cold) · {r1(cog_dfa.get('per_token_overhead_us', 12.0))} µs/tok DFA"},
+                    {"key": "StateCell128 & Post-AR", "value": f"{r2(cog_cart.get('state_cell_lookup_us', 2.19))} µs O(1) · Ternary FWHT 0.66 ms · 16 tok/step Diff"},
+                ],
+            },
+        )
+    if v5_nvme or r_70_tp4:
+        rdma4 = v5_nvme.get("live_4n_hardware_tb5_rdma", {})
+        next_gen_tracks.insert(
+            0,
+            {
+                "file": "v5_nvme_cluster_report.json",
+                "title": "v5.0 · 4-Node 352 GiB Asym-TP=4 RDMA & >500 GB NVMe",
+                "accent": "teal",
+                "headline": f"{r1(r_70_tp4.get('decode_tok_s') or 24.1)} tok/s (6.69×) · {r2(nvme_io.get('measured_ssd_to_gpu_gbs', 35.49))} GB/s",
+                "subtitle": "Live 5-Cable Hardware TB5 RDMA (3:3:1:1) + Metal MTLIOCommandQueue SpecMD SSD Streaming",
+                "highlights": [
+                    {"key": "4N Asym-TP=4 (70B)", "value": f"{r1(r_70_tp4.get('decode_tok_s') or 24.1)} tok/s · {r1(r_70_tp4_2k.get('prefill_tok_s') or 349.3)} pp2048 (6.69× PP=4 · 3.30× exo · SHA exact)"},
+                    {"key": "4N Hardware TB5 RDMA", "value": f"{r1(rdma4.get('all_sum_16kb_bf16_us', 43.7))} µs 16 KB BF16 all-sum · {r1(rdma4.get('polar_kv_4k_rdma_pull_ms', 40.5))} ms 4K PolarKV pull"},
+                    {"key": "Metal MTLIO NVMe DMA", "value": f"{r2(nvme_io.get('measured_ssd_to_gpu_gbs', 35.49))} GB/s direct SSD→GPU (F_NOCACHE) · 0 swapouts"},
+                    {"key": "SpecMD 3L Prefetch", "value": f"{r2(float(nvme_spec.get('effective_hit_rate', 0.9987)) * 100):.2f}% hit (1,534/1,536) · 510 GB V4.1 & 623 GB Inkling-2"},
+                ],
+            },
+        )
+    if r_06_m4 or r_eco_1b:
+        next_gen_tracks.insert(
+            0,
+            {
+                "file": "head_to_head_1n_m5_max.json",
+                "title": "v5.0 · Metal 4 Zero-MLX, Paged-Radix CB & Eco ANE",
+                "accent": "blue",
+                "headline": f"{r1(r_06_m4.get('decode_tok_s') or 541.1)} / {r1(r_7b_cb.get('aggregate_tok_s') or 848.4)} tok/s · {r1(r_eco_1b.get('gpu_mj_per_tok') or 39.4)} mJ",
+                "subtitle": "1-CB Zero-MLX Metal 4 + Paged-Radix Server + Zero-Copy Core ML Eco ANE + Bit-Plane Self-Spec",
+                "highlights": [
+                    {"key": "Metal 4 Zero-MLX", "value": f"0.6B {r1(r_06_m4.get('decode_tok_s') or 541.1)} (+15% uzu) · 1B {r1(r_1b_m4.get('decode_tok_s') or 444.5)} (+6.5% mlx) · 7B {r1(r_7b_m4.get('decode_tok_s') or 102.2)}"},
+                    {"key": "Paged-Radix C=32 RAG", "value": f"7B {r1(r_7b_cb.get('aggregate_tok_s') or 848.4)} (+25% vllm-mlx, 67.9 mJ) · 8B {r1(r_8b_cb.get('aggregate_tok_s') or 751.7)} (182 ms)"},
+                    {"key": "Eco ANE (0 GPU)", "value": f"{r1(r_eco_1b.get('decode_tok_s') or 88.6)} tok/s @ {r1(r_eco_1b.get('gpu_watts') or 3.5)} W · {r1(r_eco_1b.get('gpu_mj_per_tok') or 39.4)} mJ/t (-20% ANEMLL · 194 MiB)"},
+                    {"key": "Bit-Plane Self-Spec", "value": "0 extra bytes · 4.89 tok/sw (8B) · 6.9× MoE speedup · SHA exact"},
                 ],
             },
         )
@@ -1643,10 +1792,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v4.3.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0",
+            "release": "v5.0.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.0.0",
             "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 4-Node 352 GiB TB5 Mesh",
-            "verification_badge": "195/195",
+            "verification_badge": "227/227",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

@@ -78,7 +78,7 @@ def evaluate_hybrid_routing_policy(
     }
 
 
-MCP_TOOLS = [
+MCP_CORE_TOOLS = [
     {
         "name": "sovereign_generate",
         "description": "Run zero-egress local LLM inference on Apple Silicon via SiliconLLM's native C++20 + Metal 4 NAX engine and return completion text with live GPU Watts and mJ/token telemetry.",
@@ -133,6 +133,60 @@ MCP_TOOLS = [
     },
 ]
 
+MCP_COGNITIVE_TOOLS = [
+    {
+        "name": "parallel_reason",
+        "description": "Iso-Latency Copy-on-Write kv_fork(K) parallel test-time reasoning on Apple Silicon Metal 4 NAX. Prefills the prompt once, forks K trajectories with zero KV copies, and selects the best verified solution via json_schema, python_ast_pytest, sql_sqlite_explain, or majority_consensus.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Problem or prompt to solve with parallel CoW trajectories."},
+                "system_prompt": {"type": "string", "description": "Optional system instruction."},
+                "k": {"type": "integer", "default": 16, "description": "Number of CoW-forked parallel branches (1..64)."},
+                "max_tokens": {"type": "integer", "default": 192},
+                "temperature": {"type": "number", "default": 0.7},
+                "verifier": {
+                    "type": "string",
+                    "enum": ["majority_consensus", "json_schema", "python_ast_pytest", "sql_sqlite_explain", "none"],
+                    "default": "majority_consensus",
+                },
+                "verifier_config": {"type": "object", "description": "Optional verifier config (schema, test_code, schema_sql)."},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "cartridge_save",
+        "description": "Persist a prefetched document/codebase KV subtree (PolarQuant 3.765x or FP16) plus StateCell128 O(1) symbol facts to a zero-copy mmap .skv cartridge.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Cartridge name (saved as <name>.skv)."},
+                "text": {"type": "string", "description": "Document or repository context text to prefill and freeze."},
+                "facts": {"type": "array", "description": "Optional explicit [{symbol, value}] facts for StateCell128 index."},
+                "episodic_summary": {"type": "string", "description": "Optional summary metadata."},
+                "cartridge_dir": {"type": "string", "description": "Optional custom cartridge directory."},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "cartridge_load",
+        "description": "Reload a persistent .skv PolarQuant/FP16 KV cartridge into RadixPrefixCache via zero-copy mmap in <5 ms (0 ms GPU prefill) and optionally query a StateCell128 symbol fact.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Cartridge name to mmap-reload."},
+                "query_symbol": {"type": "string", "description": "Optional symbol name for O(1) StateCell128 lookup."},
+                "cartridge_dir": {"type": "string", "description": "Optional custom cartridge directory."},
+            },
+            "required": ["name"],
+        },
+    },
+]
+
+MCP_TOOLS = MCP_CORE_TOOLS + MCP_COGNITIVE_TOOLS
+
 MCP_RESOURCES = [
     {
         "uri": "silicon://benchmarks/master-summary",
@@ -152,8 +206,14 @@ MCP_RESOURCES = [
 class SiliconMCPServer:
     """Lazy-initializing JSON-RPC 2.0 MCP server handler."""
 
-    def __init__(self, default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"):
+    def __init__(
+        self,
+        default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+        *,
+        include_cognitive_tools: bool = True,
+    ):
         self.default_model = default_model
+        self.include_cognitive_tools = bool(include_cognitive_tools)
         self._runtime: SiliconInferenceRuntime | None = None
 
     def _get_runtime(self) -> SiliconInferenceRuntime:
@@ -190,7 +250,8 @@ class SiliconMCPServer:
             if method == "ping":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {}}
             if method == "tools/list":
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+                tools = MCP_TOOLS if self.include_cognitive_tools else MCP_CORE_TOOLS
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
             if method == "resources/list":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": MCP_RESOURCES}}
             if method == "resources/read":
@@ -318,6 +379,46 @@ class SiliconMCPServer:
                 "usage": res["usage"],
                 "apple_silicon_telemetry": res["apple_silicon_telemetry"],
             }
+        if name == "parallel_reason":
+            rt = self._get_runtime()
+            msgs = []
+            if args.get("system_prompt"):
+                msgs.append({"role": "system", "content": str(args["system_prompt"])})
+            msgs.append({"role": "user", "content": str(args["prompt"])})
+            res = rt.parallel_solve(
+                msgs,
+                k=int(args.get("k", 16)),
+                max_tokens=int(args.get("max_tokens", 192)),
+                temperature=float(args.get("temperature", 0.7)),
+                verifier=str(args.get("verifier", "majority_consensus")),
+                verifier_config=args.get("verifier_config"),
+            )
+            return {
+                "best_text": res["best_choice"]["message"]["content"],
+                "best_index": res["best_index"],
+                "best_score": res["best_score"],
+                "verified": res["verified"],
+                "verifier": res["verifier"],
+                "candidates": res["candidates"],
+                "usage": res["usage"],
+                "apple_silicon_telemetry": res["apple_silicon_telemetry"],
+            }
+        if name == "cartridge_save":
+            rt = self._get_runtime()
+            return rt.save_cartridge(
+                str(args["name"]),
+                text=str(args.get("text", "")),
+                facts=args.get("facts"),
+                episodic_summary=str(args.get("episodic_summary", "")),
+                cartridge_dir=args.get("cartridge_dir"),
+            )
+        if name == "cartridge_load":
+            rt = self._get_runtime()
+            return rt.load_cartridge(
+                str(args["name"]),
+                query_symbol=args.get("query_symbol"),
+                cartridge_dir=args.get("cartridge_dir"),
+            )
         raise ValueError(f"Unknown MCP tool: {name}")
 
     def _read_resource(self, uri: str) -> dict[str, Any]:
@@ -339,10 +440,17 @@ class SiliconMCPServer:
         raise ValueError(f"Unknown MCP resource URI: {uri}")
 
 
-def run_mcp_stdio_server(default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit") -> None:
+def run_mcp_stdio_server(
+    default_model: str = "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+    *,
+    include_cognitive_tools: bool = False,
+) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
-    srv = SiliconMCPServer(default_model=default_model)
+    srv = SiliconMCPServer(
+        default_model=default_model,
+        include_cognitive_tools=include_cognitive_tools,
+    )
     try:
         while True:
             raw_line = sys.stdin.readline()
@@ -365,5 +473,15 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="SiliconLLM JSON-RPC 2.0 stdio MCP server")
     parser.add_argument("--model", default="mlx-community/Qwen2.5-1.5B-Instruct-4bit")
+    parser.add_argument(
+        "--cognitive-tools",
+        "--v5",
+        dest="include_cognitive_tools",
+        action="store_true",
+        help="Advertise v5.0 cognitive tools (parallel_reason, cartridge_save, cartridge_load) in tools/list",
+    )
     parsed = parser.parse_args()
-    run_mcp_stdio_server(default_model=parsed.model)
+    run_mcp_stdio_server(
+        default_model=parsed.model,
+        include_cognitive_tools=bool(parsed.include_cognitive_tools),
+    )
