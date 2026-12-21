@@ -59,31 +59,30 @@ _SWAP_CACHE: tuple[float, float] = (0.0, 0.0)
 
 
 def _query_swap_used_mib() -> float:
-    """Read macOS `vm.swapusage` used MiB with a 2-second cache to keep hot paths zero-overhead."""
+    """Read macOS `vm.swapusage` used MiB with a lock-serialized 5-second cache (prevents C=32 sysctl thundering herd)."""
     global _SWAP_CACHE
     now = time.monotonic()
     with _SWAP_CACHE_LOCK:
         ts, val = _SWAP_CACHE
-        if now - ts < 2.0:
+        if now - ts < 5.0:
             return val
-    used_mib = 0.0
-    try:
-        out = subprocess.check_output(
-            ["sysctl", "-n", "vm.swapusage"],
-            stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1.0,
-        )
-        m = re.search(r"used\s*=\s*([0-9.]+)\s*([MG])", out)
-        if m:
-            num = float(m.group(1))
-            used_mib = num * 1024.0 if m.group(2) == "G" else num
-    except Exception:
-        used_mib = 0.0
-    with _SWAP_CACHE_LOCK:
+        used_mib = val
+        try:
+            out = subprocess.check_output(
+                ["sysctl", "-n", "vm.swapusage"],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.0,
+            )
+            m = re.search(r"used\s*=\s*([0-9.]+)\s*([MG])", out)
+            if m:
+                num = float(m.group(1))
+                used_mib = num * 1024.0 if m.group(2) == "G" else num
+        except Exception:
+            used_mib = 0.0
         _SWAP_CACHE = (now, used_mib)
-    return used_mib
+        return used_mib
 
 
 class MiniMeshDVFSKeepalive:

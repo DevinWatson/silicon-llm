@@ -1,7 +1,7 @@
 {
-  "created_utc": "2026-12-21T06:14:49Z",
+  "created_utc": "2026-12-21T16:19:27Z",
   "universal_compiler": {
-    "total_local_models_compiled": 23,
+    "total_local_models_compiled": 28,
     "unsupported_arch_failures": 0,
     "mlx_lm_known_architectures": 154,
     "models": [
@@ -13,7 +13,7 @@
         "hidden_size": 1024,
         "num_ir_nodes": 226,
         "op_counts": {},
-        "compile_ms": 0.57,
+        "compile_ms": 0.6,
         "status": "COMPILED_OK"
       },
       {
@@ -24,7 +24,7 @@
         "hidden_size": 2048,
         "num_ir_nodes": 130,
         "op_counts": {},
-        "compile_ms": 0.91,
+        "compile_ms": 0.79,
         "status": "COMPILED_OK"
       },
       {
@@ -35,7 +35,7 @@
         "hidden_size": 3584,
         "num_ir_nodes": 226,
         "op_counts": {},
-        "compile_ms": 0.52,
+        "compile_ms": 0.66,
         "status": "COMPILED_OK"
       },
       {
@@ -46,7 +46,7 @@
         "hidden_size": 2048,
         "num_ir_nodes": 338,
         "op_counts": {},
-        "compile_ms": 0.7,
+        "compile_ms": 0.79,
         "status": "COMPILED_OK"
       },
       {
@@ -57,7 +57,7 @@
         "hidden_size": 8192,
         "num_ir_nodes": 642,
         "op_counts": {},
-        "compile_ms": 2.85,
+        "compile_ms": 1.44,
         "status": "COMPILED_OK"
       },
       {
@@ -68,7 +68,7 @@
         "hidden_size": 4096,
         "num_ir_nodes": 258,
         "op_counts": {},
-        "compile_ms": 0.75,
+        "compile_ms": 0.69,
         "status": "COMPILED_OK"
       },
       {
@@ -79,7 +79,7 @@
         "hidden_size": 4096,
         "num_ir_nodes": 258,
         "op_counts": {},
-        "compile_ms": 0.55,
+        "compile_ms": 0.67,
         "status": "COMPILED_OK"
       },
       {
@@ -90,7 +90,7 @@
         "hidden_size": 5120,
         "num_ir_nodes": 322,
         "op_counts": {},
-        "compile_ms": 1.06,
+        "compile_ms": 0.8,
         "status": "COMPILED_OK"
       },
       {
@@ -101,7 +101,7 @@
         "hidden_size": 3072,
         "num_ir_nodes": 178,
         "op_counts": {},
-        "compile_ms": 79.84,
+        "compile_ms": 6.29,
         "status": "COMPILED_OK"
       },
       {
@@ -112,7 +112,7 @@
         "hidden_size": 5120,
         "num_ir_nodes": 530,
         "op_counts": {},
-        "compile_ms": 1.47,
+        "compile_ms": 1.31,
         "status": "COMPILED_OK"
       },
       {
@@ -123,7 +123,7 @@
         "hidden_size": 2560,
         "num_ir_nodes": 338,
         "op_counts": {},
-        "compile_ms": 0.98,
+        "compile_ms": 0.99,
         "status": "COMPILED_OK"
       },
       {
@@ -134,7 +134,7 @@
         "hidden_size": 4096,
         "num_ir_nodes": 234,
         "op_counts": {},
-        "compile_ms": 13.02,
+        "compile_ms": 12.29,
         "status": "COMPILED_OK"
       },
       {
@@ -145,7 +145,7 @@
         "hidden_size": 1024,
         "num_ir_nodes": 352,
         "op_counts": {},
-        "compile_ms": 1.02,
+        "compile_ms": 0.97,
         "status": "COMPILED_OK"
       },
       {
@@ -156,7 +156,7 @@
         "hidden_size": 2048,
         "num_ir_nodes": 202,
         "op_counts": {},
-        "compile_ms": 17.85,
+        "compile_ms": 16.88,
         "status": "COMPILED_OK"
       },
       {
@@ -167,7 +167,7 @@
         "hidden_size": 4480,
         "num_ir_nodes": 402,
         "op_counts": {},
-        "compile_ms": 1.03,
+        "compile_ms": 0.91,
         "status": "COMPILED_OK"
       },
       {
@@ -178,7 +178,7 @@
         "hidden_size": 5120,
         "num_ir_nodes": 467,
         "op_counts": {},
-        "compile_ms": 1.19,
+        "compile_ms": 1.31,
         "status": "COMPILED_OK"
       },
       {
@@ -189,7 +189,7 @@
         "hidden_size": 5120,
         "num_ir_nodes": 530,
         "op_counts": {},
-        "compile_ms": 1.0,
+        "compile_ms": 0.98,
         "status": "COMPILED_OK"
       },
       {
@@ -200,7 +200,7 @@
         "hidden_size": 5376,
         "num_ir_nodes": 482,
         "op_counts": {},
-        "compile_ms": 1.46,
+        "compile_ms": 1.32,
         "status": "COMPILED_OK"
       },
       {
@@ -211,7 +211,7 @@
         "hidden_size": 2048,
         "num_ir_nodes": 199,
         "op_counts": {},
-        "compile_ms": 0.69,
+        "compile_ms": 0.71,
         "status": "COMPILED_OK"
       },
       {
@@ -222,7 +222,7 @@
         "hidden_size": 2048,
         "num_ir_nodes": 212,
         "op_counts": {},
-        "compile_ms": 13.82,
+        "compile_ms": 13.8,
         "status": "COMPILED_OK"
       },
       {
@@ -233,7 +233,62 @@
         "hidden_size": 6656,
         "num_ir_nodes": 418,
         "op_counts": {},
-        "compile_ms": 2.11,
+        "compile_ms": 2.03,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "nemotron-cascade-30b",
+        "source_format": "mlx_dir",
+        "model_type": "nemotron_h",
+        "num_layers": 52,
+        "hidden_size": 2688,
+        "num_ir_nodes": 366,
+        "op_counts": {},
+        "compile_ms": 0.78,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "nemotron-lightning-30b",
+        "source_format": "mlx_dir",
+        "model_type": "nemotron_h",
+        "num_layers": 52,
+        "hidden_size": 2688,
+        "num_ir_nodes": 366,
+        "op_counts": {},
+        "compile_ms": 0.58,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "qwen4-35b-a3b",
+        "source_format": "mlx_dir",
+        "model_type": "qwen4_moe",
+        "num_layers": 40,
+        "hidden_size": 2048,
+        "num_ir_nodes": 252,
+        "op_counts": {},
+        "compile_ms": 0.82,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "flint",
+        "source_format": "gguf",
+        "model_type": "flint",
+        "num_layers": 49,
+        "hidden_size": 2048,
+        "num_ir_nodes": 296,
+        "op_counts": {},
+        "compile_ms": 12.55,
+        "status": "COMPILED_OK"
+      },
+      {
+        "model_id": "nemochonk-95b-a7b",
+        "source_format": "gguf",
+        "model_type": "nemochonk",
+        "num_layers": 40,
+        "hidden_size": 3072,
+        "num_ir_nodes": 212,
+        "op_counts": {},
+        "compile_ms": 10.47,
         "status": "COMPILED_OK"
       },
       {
@@ -244,7 +299,7 @@
         "hidden_size": 2304,
         "num_ir_nodes": 171,
         "op_counts": {},
-        "compile_ms": 1.21,
+        "compile_ms": 1.05,
         "status": "COMPILED_OK"
       },
       {
@@ -255,7 +310,7 @@
         "hidden_size": 2304,
         "num_ir_nodes": 171,
         "op_counts": {},
-        "compile_ms": 1.0,
+        "compile_ms": 0.99,
         "status": "COMPILED_OK"
       }
     ]

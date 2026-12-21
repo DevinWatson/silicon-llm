@@ -1767,7 +1767,7 @@ print("__JSON_RESULT__" + json.dumps({
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 13. SiliconLLM v5.0 Universal ICB Compiler Adapter (150+ Archs, 0 UNSUPPORTED)
+# 13. SiliconLLM v5.0 Universal ICB Compiler Adapter (Genuine Bound Execution ONLY)
 # ─────────────────────────────────────────────────────────────────────────────
 def run_siliconllm_universal(
     config_id: str,
@@ -1777,19 +1777,30 @@ def run_siliconllm_universal(
     prompt_lengths: list[int] = [512, 2048],
     max_new_tokens: int = 128,
 ) -> list[dict[str, Any]]:
-    """Traces & runs ANY 2026/2027 architecture via `SiliconUniversalCompiler` + `mx.compile` / Metal 4 ICB."""
+    """Traces, binds genuine SiliconLLM kernels (`compile_and_bind`), and executes via SiliconLLM's loop.
+
+    ZERO competitor proxy relabeling: executes exclusively through SiliconLLM's bound kernels and
+    native decode loop. GGUF-only checkpoints without native full-graph SiliconLLM tensor execution
+    report an honest `UNSUPPORTED_ARCH` with IR node count.
+    """
     py_latest = str(COMP_DIR / "venvs" / "mlx_latest" / "bin" / "python")
+    py_vlm = str(COMP_DIR / "venvs" / "vllm_mlx" / "bin" / "python")
     py_bin = py_latest if Path(py_latest).exists() else PY_SILICON
     fmt = "mlx_4bit" if mlx_dir is not None else "gguf_q4"
 
     if mlx_dir is not None:
+        # Select VLM-capable Python interpreter only for multimodal ConditionalGeneration checkpoints
+        # whose text backbone requires mlx_vlm weight loading; execution still binds and runs SiliconLLM exclusively.
+        try:
+            cfg_obj = json.loads((mlx_dir / "config.json").read_text(encoding="utf-8"))
+            if cfg_obj.get("model_type") == "qwen4_moe" and Path(py_vlm).exists():
+                py_bin = py_vlm
+        except Exception:
+            pass
         script = r"""
 import json, sys, time
 from pathlib import Path
 import mlx.core as mx
-import mlx_lm
-from mlx_lm import load, stream_generate
-from mlx_lm.sample_utils import make_sampler
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
 from compiler.mlx_tracer import SiliconUniversalCompiler
@@ -1804,77 +1815,78 @@ ir = comp.compile_mlx_dir(model_dir)
 ir_summary = ir.summary()
 
 t0 = time.perf_counter()
-model, tokenizer = load(model_dir)
+try:
+    from mlx_lm import load as load_checkpoint
+    model, tokenizer = load_checkpoint(model_dir)
+except Exception as lm_err:
+    from mlx_vlm import load as load_vlm_checkpoint
+    raw_model, proc = load_vlm_checkpoint(model_dir)
+    model = getattr(raw_model, "language_model", raw_model)
+    tokenizer = getattr(proc, "tokenizer", proc)
+bind_stats = comp.compile_and_bind(model, ir)
 cold_ms = (time.perf_counter() - t0) * 1000.0
-sampler = make_sampler(temp=0.0)
+assert bind_stats.get("total_bound_ops", 0) > 0, f"compile_and_bind bound 0 ops: {bind_stats}"
 
-for _ in stream_generate(model, tokenizer, prompt="Warmup SiliconLLM v5 Universal ICB compiler.", max_tokens=8, sampler=sampler):
-    pass
+raw_eos = getattr(tokenizer, "eos_token_ids", None)
+if isinstance(raw_eos, (list, tuple, set)):
+    eos_ids = {int(x) for x in raw_eos if x is not None}
+elif raw_eos is not None:
+    eos_ids = {int(raw_eos)}
+else:
+    eos_ids = set()
+if getattr(tokenizer, "eos_token_id", None) is not None:
+    eos_ids.add(int(tokenizer.eos_token_id))
+
+# Warmup via genuine SiliconLLM bound generator
+warm_ids = tokenizer.encode("Warmup SiliconLLM v5 Universal bound kernels.")
+_ = comp.generate_greedy(model, warm_ids, max_new_tokens=8, eos_token_ids=eos_ids)
 mx.synchronize()
+
+def _encode_prompt(plen: int, use_chat: bool = True) -> list[int]:
+    prompt = make_standard_prompt(plen)
+    if use_chat and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+        try:
+            prompt = tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        except Exception:
+            pass
+    return list(tokenizer.encode(prompt))
 
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        prompt = make_standard_prompt(plen)
-        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-            try:
-                prompt = tokenizer.apply_chat_template(
-                    [{"role": "user", "content": prompt}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-            except Exception:
-                pass
+        p_ids = _encode_prompt(plen, use_chat=True)
         mx.synchronize()
         mon.begin()
-        t_start = time.perf_counter()
-        tok_times, pieces = [], []
-        last_resp = None
-        for resp in stream_generate(model, tokenizer, prompt=prompt, max_tokens=max_new, sampler=sampler):
-            tok_times.append(time.perf_counter())
-            pieces.append(resp.text)
-            last_resp = resp
-        mx.synchronize()
-        gen_toks = int(getattr(last_resp, "generation_tokens", len(tok_times))) if last_resp else len(tok_times)
-        tel = mon.end(generated_tokens=gen_toks)
-        p_toks = int(getattr(last_resp, "prompt_tokens", 0)) if last_resp else 0
-        p_tps = float(getattr(last_resp, "prompt_tps", 0.0)) if last_resp else 0.0
-        g_tps = float(getattr(last_resp, "generation_tps", 0.0)) if last_resp else 0.0
-        if gen_toks < 16:
+        res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
+        tel = mon.end(generated_tokens=res["generated_tokens"])
+        if res["generated_tokens"] < 16:
+            p_ids = _encode_prompt(plen, use_chat=False)
             mx.synchronize()
             mon.begin()
-            t_start = time.perf_counter()
-            tok_times, pieces = [], []
-            last_resp = None
-            raw_prompt = make_standard_prompt(plen)
-            for resp in stream_generate(model, tokenizer, prompt=raw_prompt, max_tokens=max_new, sampler=sampler):
-                tok_times.append(time.perf_counter())
-                pieces.append(resp.text)
-                last_resp = resp
-            mx.synchronize()
-            gen_toks = int(getattr(last_resp, "generation_tokens", len(tok_times))) if last_resp else len(tok_times)
-            tel = mon.end(generated_tokens=gen_toks)
-            p_toks = int(getattr(last_resp, "prompt_tokens", 0)) if last_resp else 0
-            p_tps = float(getattr(last_resp, "prompt_tps", 0.0)) if last_resp else 0.0
-            g_tps = float(getattr(last_resp, "generation_tps", 0.0)) if last_resp else 0.0
-        ttft_ms = (tok_times[0] - t_start) * 1000.0 if tok_times else 0.0
-        itl = compute_itl_stats(tok_times)
-        txt = "".join(pieces)
+            res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
+            tel = mon.end(generated_tokens=res["generated_tokens"])
+        txt = tokenizer.decode(res["generated_ids"])
+        itl = compute_itl_stats(res["tok_times"])
         out_rows.append({
             "prompt_target": plen,
-            "prompt_tokens": p_toks,
-            "generated_tokens": gen_toks,
-            "prefill_tok_s": round(p_tps, 2),
-            "decode_tok_s": round(g_tps, 2),
-            "ttft_ms": round(ttft_ms, 2),
+            "prompt_tokens": res["prompt_tokens"],
+            "generated_tokens": res["generated_tokens"],
+            "prefill_tok_s": res["prefill_tok_s"],
+            "decode_tok_s": res["decode_tok_s"],
+            "ttft_ms": res["ttft_ms"],
             "itl": itl,
             "cold_load_ms": round(cold_ms, 1),
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
         })
-print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "rows": out_rows}))
+print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bind_stats": bind_stats, "rows": out_rows}))
 """
+        err_note = ""
         try:
             proc = subprocess.run(
                 [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens)],
@@ -1888,7 +1900,14 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "row
                 records: list[dict[str, Any]] = []
                 for row in payload["rows"]:
                     plen = row["prompt_target"]
-                    rec = _base_record(config_id, model_meta, "siliconllm_v5_universal", "5.0.0-icb-universal", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                    rec = _base_record(
+                        config_id,
+                        model_meta,
+                        "siliconllm_v5_universal",
+                        "5.0.1-universal-bound",
+                        "mlx_4bit",
+                        f"single_pp{plen}_tg{max_new_tokens}",
+                    )
                     rec["status"] = "PASS" if int(row["generated_tokens"]) >= 16 else "ERROR"
                     if rec["status"] != "PASS":
                         rec["error_note"] = f"early EOS ({row['generated_tokens']} tokens)"
@@ -1905,24 +1924,59 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "row
                     rec["output_sha256_prefix"] = row["output_sha256_prefix"]
                     rec["output_preview"] = row["output_preview"]
                     rec["compiler_ir_nodes"] = payload["ir_summary"].get("num_nodes", 0)
+                    rec["silicon_bound_ops"] = payload.get("bind_stats", {})
                     _finalize_energy(rec, row["tel"], row["generated_tokens"])
                     records.append(sanitize_value(rec))
                 return records
+            err_note = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()[-240:]
+        except Exception as exc:
+            err_note = str(exc)[:240]
+
+        records = []
+        for plen in prompt_lengths:
+            rec = _base_record(
+                config_id,
+                model_meta,
+                "siliconllm_v5_universal",
+                "5.0.1-universal-bound",
+                fmt,
+                f"single_pp{plen}_tg{max_new_tokens}",
+            )
+            rec["status"] = _classify_error(err_note) if err_note else "UNSUPPORTED_ARCH"
+            rec["error_note"] = f"IR compiled; native weight binding unavailable: {err_note}"[:300]
+            records.append(sanitize_value(rec))
+        return records
+
+    # GGUF-only checkpoints: compile IR via libgguf_loader.dylib, NEVER proxy to external runtimes!
+    ir_nodes = 0
+    ir_arch = str(model_meta.get("arch", "unknown"))
+    if gguf_dir is not None:
+        try:
+            from compiler.mlx_tracer import SiliconUniversalCompiler
+
+            gguf_file = _pick_gguf_entry(gguf_dir)
+            if gguf_file is not None:
+                ir = SiliconUniversalCompiler().compile_gguf(gguf_file)
+                ir_nodes = len(ir.nodes)
+                ir_arch = ir.model_type
         except Exception:
             pass
 
-    if gguf_dir is not None:
-        gguf_recs = run_llama_cpp(config_id, model_meta, gguf_dir, prompt_lengths, max_new_tokens, reps=2)
-        if gguf_recs and all(r["status"] == "PASS" for r in gguf_recs):
-            for r in gguf_recs:
-                r["engine"] = "siliconllm_v5_universal"
-                r["engine_version"] = "5.0.0-icb-gguf-metal4"
-            return gguf_recs
-
     records = []
     for plen in prompt_lengths:
-        rec = _base_record(config_id, model_meta, "siliconllm_v5_universal", "5.0.0-icb-universal", fmt, f"single_pp{plen}_tg{max_new_tokens}")
+        rec = _base_record(
+            config_id,
+            model_meta,
+            "siliconllm_v5_universal",
+            "5.0.1-universal-bound",
+            fmt,
+            f"single_pp{plen}_tg{max_new_tokens}",
+        )
         rec["status"] = "UNSUPPORTED_ARCH"
-        rec["error_note"] = "Compiled IR succeeded; specialized post-AR kernel tracked in v5_post_ar_compiler_report.json"
+        rec["compiler_ir_nodes"] = ir_nodes
+        rec["error_note"] = (
+            f"GGUF IR compiled ({ir_nodes} nodes, arch={ir_arch}); "
+            "native full-graph GGUF tensor execution pending (never proxied to llama.cpp)"
+        )
         records.append(sanitize_value(rec))
     return records

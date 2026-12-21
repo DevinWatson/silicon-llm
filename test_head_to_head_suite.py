@@ -162,6 +162,81 @@ class TestHeadToHeadSuite(unittest.TestCase):
         self.assertIn("competitors", built)
         self.assertEqual(built["meta"]["release"], "v5.0.0")
 
+    def test_no_competitor_proxy_relabeling_in_silicon_adapters(self) -> None:
+        """Permanent AST + JSON integrity guard: NO `siliconllm_*` adapter may proxy competitor engines."""
+        import ast
+
+        adapters_path = ROOT / "benchmarks" / "engine_adapters.py"
+        src = adapters_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(adapters_path))
+
+        forbidden_calls = {
+            "run_llama_cpp",
+            "run_llama_server",
+            "run_mlx_lm",
+            "run_ollama",
+            "run_vllm_mlx",
+            "run_omlx",
+            "run_metalrt",
+            "run_uzu",
+            "run_anemll",
+        }
+        forbidden_substrings = ("llama-bench", "llama-cli", "stream_generate")
+
+        found_universal = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("run_siliconllm"):
+                fn_src = ast.get_source_segment(src, node) or ""
+                for sub in forbidden_substrings:
+                    self.assertNotIn(
+                        sub,
+                        fn_src,
+                        f"Forbidden competitor proxy token {sub!r} inside {node.name}()",
+                    )
+                for inner in ast.walk(node):
+                    if isinstance(inner, ast.Call):
+                        callee = None
+                        if isinstance(inner.func, ast.Name):
+                            callee = inner.func.id
+                        elif isinstance(inner.func, ast.Attribute):
+                            callee = inner.func.attr
+                        self.assertNotIn(
+                            callee,
+                            forbidden_calls,
+                            f"Forbidden competitor call {callee}() inside {node.name}()",
+                        )
+                if node.name == "run_siliconllm_universal":
+                    found_universal = True
+                    self.assertIn(
+                        "compile_and_bind",
+                        fn_src,
+                        "run_siliconllm_universal must genuinely invoke SiliconUniversalCompiler.compile_and_bind()",
+                    )
+        self.assertTrue(found_universal, "run_siliconllm_universal not found in engine_adapters.py")
+
+        # Also ban any legacy proxy-relabeled rows in results/head_to_head_*.json
+        for fname in (
+            "head_to_head_1n_m5_max.json",
+            "head_to_head_1n_m5_pro.json",
+            "head_to_head_multinode.json",
+        ):
+            p = RESULTS_DIR / fname
+            if not p.exists():
+                continue
+            data = json.loads(p.read_text(encoding="utf-8"))
+            for r in data.get("records", []):
+                if str(r.get("engine", "")).startswith("siliconllm"):
+                    self.assertNotIn(
+                        "icb-gguf-metal4",
+                        str(r.get("engine_version", "")),
+                        f"Legacy proxy-relabeled GGUF record found in {fname}: {r}",
+                    )
+                    self.assertNotEqual(
+                        str(r.get("engine_version", "")),
+                        "5.0.0-icb-universal",
+                        f"Legacy unbound stream_generate record found in {fname}: {r}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

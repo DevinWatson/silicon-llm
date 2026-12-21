@@ -3452,9 +3452,10 @@ class ContinuousBatchScheduler:
             self._total_batched_prefills += 1
 
         # Cache uncached prompt prefixes so subsequent staggered arrivals hit them!
+        # Skip extracting per-request unique suffixes during large shared-prefix RAG waves (bsz > 4).
         if self.prefix_cache.max_bytes > 0:
             for i, (req, m_len, sl) in enumerate(zip(reqs, matched_lens, suf_lens)):
-                if m_len == 0 or bsz <= 4 or sl >= 32:
+                if m_len == 0 or bsz <= 4:
                     extracted = [bc.extract(i) for bc in batch_caches]
                     prompt_kvs = [
                         (c.keys[..., : c.offset, :], c.values[..., : c.offset, :])
@@ -3643,6 +3644,30 @@ class ContinuousBatchScheduler:
                 # Phase A: Admit waiting requests & advance chunked prefill ONLY when no pipelined decode
                 # step is in flight (keeps `_batch_caches` and `_active` 100% lockstep-consistent!).
                 if self._inflight_toks is None:
+                    # Adaptive micro-coalescing (1.5 ms idle quiet / max 10 ms) when starting from idle
+                    # so concurrent HTTP waves (C=8..32) land together in ONE batched prefill instead of
+                    # fragmenting into 6 serial BatchKVCache.extend() copies!
+                    if not self._active and not self._chunked_prefills and self.batched_prefill:
+                        t_coal0 = time.perf_counter()
+                        with self._queue_lock:
+                            last_n = len(self._waiting)
+                        if 0 < last_n < self.max_batch_size:
+                            last_change = t_coal0
+                            while True:
+                                time.sleep(0.0005)
+                                now_c = time.perf_counter()
+                                with self._queue_lock:
+                                    cur_n = len(self._waiting)
+                                if cur_n >= self.max_batch_size:
+                                    break
+                                if cur_n != last_n:
+                                    last_n = cur_n
+                                    last_change = now_c
+                                elif (now_c - last_change) >= 0.0018:
+                                    break
+                                if (now_c - t_coal0) >= 0.012:
+                                    break
+
                     admitted: list[_ActiveRequest] = []
                     capacity = self.max_batch_size - len(self._active) - len(self._chunked_prefills)
                     if capacity > 0:
@@ -3855,7 +3880,10 @@ class ContinuousBatchScheduler:
 
                 _, step_watts = self._mon_flush(force=False)
                 per_req_j = (step_watts * step_s) / float(bsz)
-                kv_mib = self._current_kv_mib()
+                if (self._total_decode_steps & 15) == 0:
+                    kv_mib = self._current_kv_mib()
+                else:
+                    kv_mib = self._last_active_kv_mib
 
                 with self._stats_lock:
                     self._active_batch_size = bsz

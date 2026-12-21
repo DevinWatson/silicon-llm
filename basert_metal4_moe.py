@@ -476,7 +476,12 @@ class BaseRTSwitchGLU(nn.Module):
         self.gu_weight: mx.array | None = None
         self.gu_scales: mx.array | None = None
         self.gu_biases: mx.array | None = None
+        self._fused_swiglu = None
+        self._num_experts = int(self.gate_proj["weight"].shape[0]) if self._can_fuse else 0
         if self._can_fuse and self.mode == "hybrid":
+            from metal4_fused_kernels import fused_swiglu
+
+            self._fused_swiglu = fused_swiglu
             self.gu_weight = mx.concatenate([self.gate_proj["weight"], self.up_proj["weight"]], axis=1)
             self.gu_scales = mx.concatenate([self.gate_proj["scales"], self.up_proj["scales"]], axis=1)
             self.gu_biases = mx.concatenate([self.gate_proj["biases"], self.up_proj["biases"]], axis=1)
@@ -491,9 +496,8 @@ class BaseRTSwitchGLU(nn.Module):
             return self._orig(x, indices)
 
         if self.mode == "hybrid" and self.gu_weight is not None:
-            from metal4_fused_kernels import fused_swiglu
-
             x_e = mx.expand_dims(x, (-2, -3))
+            # Sorted gather_qmm engages M5 NAX even at 2 tok/expert (545 vs 467 tok/s on 30B C=32!)
             do_sort = int(indices.size) >= 64
             if do_sort:
                 order = mx.argsort(indices.reshape(-1))
@@ -514,7 +518,7 @@ class BaseRTSwitchGLU(nn.Module):
                 bits=self._bits,
                 sorted_indices=do_sort,
             )
-            act = fused_swiglu(gu)
+            act = self._fused_swiglu(gu)
             out = self.down_proj(act, idx_s, sorted_indices=do_sort)
             if do_sort:
                 out = out[inv].reshape(*indices.shape, -1)
