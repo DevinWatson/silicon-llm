@@ -6,7 +6,7 @@
     "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0",
     "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 4-Node 352 GiB TB5 Mesh",
     "verification_badge": "195/195",
-    "generated_at": "2026-12-21T01:41:33Z",
+    "generated_at": "2026-12-21T02:07:28Z",
     "source_files": [
       "ane_gpu_overlap.json",
       "ane_tree_spec_report.json",
@@ -1093,8 +1093,8 @@
   },
   "competitors": {
     "summary": {
-      "total_pass": 277,
-      "total_records": 363,
+      "total_pass": 279,
+      "total_records": 379,
       "models_benchmarked": 20,
       "engines_count": 17,
       "topologies_count": 6
@@ -2675,14 +2675,14 @@
           "id": "cellgemma-e4b",
           "label": "CellGemma-E4B",
           "arch": "gemma4_text",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
+          "winner_engine": "mlx_lm",
+          "winner_label": "mlx-lm 0.32.3",
           "is_silicon": false,
-          "decode_tps": 65.9,
-          "prefill_tps": 6075.3,
-          "mj_per_tok": 483.4,
-          "peak_rss_mib": 8494.3,
-          "runners_up": "Ollama 0.40.25 (64.2)"
+          "decode_tps": 69.7,
+          "prefill_tps": 6577.9,
+          "mj_per_tok": 353.8,
+          "peak_rss_mib": 8346.7,
+          "runners_up": "llama.cpp 1.2.0 (65.9), Ollama 0.40.25 (64.2)"
         },
         {
           "id": "phi4-14b",
@@ -3627,7 +3627,7 @@
       "file": "head_to_head_multinode.json",
       "title": "v4.3 · 11-Runtime Head-to-Head Competitor Suite",
       "accent": "blue",
-      "headline": "277 PASS · 6 Topologies",
+      "headline": "279 PASS · 6 Topologies",
       "subtitle": "SiliconLLM vs mlx-lm, llama.cpp, Ollama, vllm-mlx, oMLX, exo, uzu, MetalRT & ANEMLL (20 live models)",
       "highlights": [
         {
@@ -3644,7 +3644,7 @@
         },
         {
           "key": "Zero-Swap Verified",
-          "value": "0 swapouts across all 277 PASS runs · libIOReport W"
+          "value": "0 swapouts across all 279 PASS runs · libIOReport W"
         }
       ]
     },

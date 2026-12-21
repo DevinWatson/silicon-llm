@@ -53,12 +53,10 @@ ALL_CATALOG: list[dict[str, Any]] = FLAGSHIP_CROSSCHECK + USER_26_CATALOG
 
 
 def _dir_is_complete(d: Path, kind: str) -> bool:
-    """Return True only when a downloaded repo dir has weights and zero active .incomplete files."""
+    """Return True when a downloaded repo dir has all required weights."""
     if not d.exists() or not d.is_dir():
         return False
     dl_cache = d / ".cache" / "huggingface" / "download"
-    if dl_cache.exists() and any(dl_cache.rglob("*.incomplete")):
-        return False
     if kind == "mlx":
         if not (d / "config.json").exists():
             return False
@@ -70,13 +68,16 @@ def _dir_is_complete(d: Path, kind: str) -> bool:
             try:
                 wmap = json.loads(idx.read_text()).get("weight_map", {})
                 needed = set(wmap.values())
-                have = {p.name for p in d.glob("*.safetensors")}
-                if not needed.issubset(have):
-                    return False
+                have = {p.name for p in d.glob("*.safetensors") if p.stat().st_size > 1_000_000}
+                return bool(needed) and needed.issubset(have)
             except Exception:
                 return False
+        if dl_cache.exists() and any(dl_cache.rglob("*.incomplete")):
+            return False
         return True
     if kind == "gguf":
+        if dl_cache.exists() and any(dl_cache.rglob("*.incomplete")):
+            return False
         ggufs = [
             p for p in d.rglob("*.gguf")
             if p.is_file() and "mmproj" not in p.name.lower() and p.stat().st_size > 10_000_000

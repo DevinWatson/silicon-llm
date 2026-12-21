@@ -1,6 +1,6 @@
 # SiliconLLM Head-to-Head Competitor Benchmarks on Apple M5 Silicon
 
-> **Generated directly from verified empirical telemetry JSONs** (`results/head_to_head_1n_m5_max.json`, `results/head_to_head_1n_m5_pro.json`, `results/head_to_head_multinode.json`, `results/disagg_3node_and_m5pro_eagle3_report.json`) — **277 PASS records** (363 total recorded runs including honest `UNSUPPORTED_ARCH` / `ERROR` entries) across **20 live models**, **11 runtimes**, and **6 live Apple M5 cluster topologies**.
+> **Generated directly from verified empirical telemetry JSONs** (`results/head_to_head_1n_m5_max.json`, `results/head_to_head_1n_m5_pro.json`, `results/head_to_head_multinode.json`, `results/disagg_3node_and_m5pro_eagle3_report.json`) — **279 PASS records** (379 total recorded runs including honest `UNSUPPORTED_ARCH` / `ERROR` entries) across **20 live models**, **11 runtimes**, and **6 live Apple M5 cluster topologies**.
 
 ---
 
@@ -250,7 +250,7 @@ Every single one of the **30 user-requested Hugging Face models** (original 26 +
 | 3 | `microsoft/phi-4` | `phi3` | `public` | **mlx-lm (0.32.3)**: **51.3 tok/s** (`pp=1738`, `792 mJ/t`) | oMLX 0.8.7=48.2; vllm-mlx 0.7.0=47.6; Ollama 0.40.25=45.5 |
 | 4 | `Nanbeige/Nanbeige4.3-3B` | `nanbeige` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **84.3 tok/s** (`pp=2612`, `606 mJ/t`) | Ollama 0.40.25=82.2 |
 | 5 | `LoyalAI/loyal-6gb` | `custom_gguf` | `public` | **oMLX 0.8.7**: **40.9 tok/s** (`pp=739`, `2147 mJ/t`) | mlx-lm (0.32.3)=40.8 |
-| 6 | `google/cellgemma-e4b` | `gemma4_text` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **65.9 tok/s** (`pp=6075`, `483 mJ/t`) | Ollama 0.40.25=64.2 |
+| 6 | `google/cellgemma-e4b` | `gemma4_text` | `public` | **mlx-lm (0.32.3)**: **69.7 tok/s** (`pp=6578`, `354 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=65.9; Ollama 0.40.25=64.2 |
 | 7 | `HuggingFaceSwarms/SmolSwarm-9B` | `qwen3_5` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **73.5 tok/s** (`pp=2303`, `720 mJ/t`) | Ollama 0.40.25=70.7 |
 | 8 | `Aleph-Alpha/Bienenelfe-Mini` | `bienenelfe1` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **190.4 tok/s** (`pp=7018`, `95 mJ/t`) | Ollama 0.40.25=170.4 |
 | 9 | `Zyphra/ZAYA1.5-8B-Diffusion` | `zaya` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **113.6 tok/s** (`pp=6540`, `190 mJ/t`) | Ollama 0.40.25=102.5 |

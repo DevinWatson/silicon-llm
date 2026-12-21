@@ -96,6 +96,11 @@ class TestHeadToHeadSuite(unittest.TestCase):
                             1500.0,
                             f"Suspect 1-token EOS artifact in single-stream record: {r}",
                         )
+                        self.assertGreaterEqual(
+                            int(r.get("generated_tokens") or 0),
+                            16,
+                            f"Too few generated_tokens in single-stream PASS record: {r}",
+                        )
         self.assertGreaterEqual(total_pass, 270)
 
     def test_multinode_six_topology_coverage(self) -> None:
