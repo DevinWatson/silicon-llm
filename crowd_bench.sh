@@ -177,6 +177,8 @@ if [[ "${NO_BUILD}" -eq 0 && "${DRY_RUN}" -eq 0 && -d "${NATIVE_DIR}" ]]; then
     *"M3"*) CAND_CPU="apple-m3" ;;
     *"M2"*) CAND_CPU="apple-m2" ;;
     *"M1"*) CAND_CPU="apple-m1" ;;
+    *"A19"*) CAND_CPU="apple-a19" ;;
+    *"A18"*) CAND_CPU="apple-a18" ;;
   esac
 
   if echo "int main(){return 0;}" | clang++ -x c++ - -mcpu="${CAND_CPU}" -o /dev/null >/dev/null 2>&1; then

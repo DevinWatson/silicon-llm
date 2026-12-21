@@ -15,7 +15,7 @@ fi
 
 MLX_DIR=$("${PY_BIN}" -c "import mlx; print(list(mlx.__path__)[0])")
 
-# Portable Apple Silicon CPU tuning across M1, M2, M3, M4, and M5 families
+# Portable Apple Silicon CPU tuning across M1..M5 and A18/A19 (MacBook Neo) families
 BRAND=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple")
 CAND_CPU="native"
 case "${BRAND}" in
@@ -24,6 +24,8 @@ case "${BRAND}" in
   *"M3"*) CAND_CPU="apple-m3" ;;
   *"M2"*) CAND_CPU="apple-m2" ;;
   *"M1"*) CAND_CPU="apple-m1" ;;
+  *"A19"*) CAND_CPU="apple-a19" ;;
+  *"A18"*) CAND_CPU="apple-a18" ;;
 esac
 
 if echo "int main(){return 0;}" | clang++ -x c++ - -mcpu="${CAND_CPU}" -o /dev/null >/dev/null 2>&1; then

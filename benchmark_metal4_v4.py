@@ -40,6 +40,8 @@ def _detect_peak_nax_tflops() -> float:
         name = str(mx.device_info().get("device_name", "")).lower()
     except Exception:
         name = ""
+    if "a18 pro" in name or "a18" in name:
+        return 1.51  # Empirically measured Apple A18 Pro (5-core Metal 4 GPU, MacBook Neo) FP16 peak
     if "m5 pro" in name:
         return 29.96  # Empirically measured Apple M5 Pro (20-core NAX) 1-node FP16 peak
     if "m5 ultra" in name:

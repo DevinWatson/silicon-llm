@@ -94,6 +94,7 @@ def build_data() -> dict[str, Any]:
     v5_cog = load_json("v5_cognitive_report.json") or {}
     v5_nvme = load_json("v5_nvme_cluster_report.json") or {}
     v5_post = load_json("v5_post_ar_compiler_report.json") or {}
+    neo = load_json("macbook_neo_report.json") or {}
 
     # ── Core extracted empirical metrics ──────────────────────────────────────
     llama70_f = find_model(frontier, "Llama-3.3-70B-Instruct-4bit")
@@ -186,7 +187,7 @@ def build_data() -> dict[str, Any]:
     t1_prose_trees = t1_ane.get("llama70b_tp2_tree_spec", {}).get("prose_trees", [])
     t1_m48 = next((x for x in t1_prose_trees if x.get("M") == 48), {})
 
-    # ── 1. Hero & 4-Tile Keynote Bento Metrics (All 1-Line Primary Values) ───
+    # ── 1. Hero & 4-Tile Keynote Bento Metrics (Full Apple Silicon Spectrum) ──
     hero_tiles = [
         {
             "id": "llama70b-peak",
@@ -199,34 +200,34 @@ def build_data() -> dict[str, Any]:
             "source": "results/m5_minmax_report.json",
         },
         {
-            "id": "ane-gpu-overlap",
-            "eyebrow": "40-Core GPU + 16-Core ANE",
-            "value": f"{cluster_concurrent_tflops:.2f}",
+            "id": "silicon-native-lm",
+            "eyebrow": "Metal 4 NAX · M5 Max & M5 Pro",
+            "value": f"{t2_b128.get('cluster_tflops', 111.85):.2f}",
             "unit": "TFLOPS",
-            "headline": f"{overlap.get('wall_overlap_speedup', 2.03):.2f}× overlap · 100% hidden ANE",
-            "sub": f"0.000 ms ANE wait · {t1_7b_k.get('s_batch_cand_per_sec', 9504):,.0f} cand/s S=4 batched",
-            "accent": "indigo",
-            "source": "results/ane_tree_spec_report.json",
+            "headline": f"{t2_b128.get('cluster_nax_util_pct', 91.8):.1f}% M5 Max · 95.6% M5 Pro NAX",
+            "sub": "817.0 tok/s (2× M5 Max) · 422.8 tok/s (2× M5 Pro) · 105 TOPS INT8",
+            "accent": "teal",
+            "source": "results/metal4_fused_nax_report.json",
         },
         {
             "id": "tb5-ddp-scaling",
-            "eyebrow": "3× 80 Gbps TB5 RDMA & DDP",
+            "eyebrow": "Multi-Rail TB5 RDMA & 3-Node Disagg",
             "value": f"{t3_peak_gbs:.2f}",
             "unit": "GB/s",
-            "headline": f"{t3_peak_pct:.1f}% wire · {t3_nat_async.get('scaling_efficiency_pct', 95.9):.1f}%–{t3_lora_async.get('scaling_efficiency_pct', 103.8):.1f}% DDP",
-            "sub": f"0 ULP bit-exact · exposed stall 7.49% → {t3_nat_async.get('rdma_exposed_pct_of_step', 1.18):.2f}%",
-            "accent": "green",
-            "source": "results/rdma_async_ddp_report.json",
+            "headline": f"{t3_peak_pct:.1f}% 3× TB5 wire · 62.6× lower p99 ITL",
+            "sub": "14.83 µs 4KB · 16/16 exact 224 GiB PolarKV handoff · 100.6% DDP",
+            "accent": "indigo",
+            "source": "results/disagg_3node_and_m5pro_eagle3_report.json",
         },
         {
-            "id": "silicon-native-lm",
-            "eyebrow": "SiliconNativeLM-70B · Metal 4 NAX",
-            "value": f"{t2_b128.get('cluster_tflops', 111.85):.2f}",
-            "unit": "TFLOPS",
-            "headline": f"{t2_b128.get('cluster_nax_util_pct', 91.8):.1f}% Cluster NAX · {t2_b128.get('tok_per_sec', 817.0):.1f} tok/s",
-            "sub": f"B=128 (96.3% 1N) · {t4_405.get('cluster_uma_pct_peak', 81.6):.1f}% UMA ({t4_405.get('cluster_peak_gib', 208.96):.2f} GiB, 0 swap)",
-            "accent": "teal",
-            "source": "results/metal4_fused_nax_report.json",
+            "id": "macbook-neo-edge",
+            "eyebrow": "$599 MacBook Neo · A18 Pro 8 GiB",
+            "value": "397.3",
+            "unit": "tok/s",
+            "headline": "10.8 mJ/tok (0.5B) · 49.3 tok/s (4B-3b)",
+            "sub": "3.08× 16c ANE+GPU · Qwen3-4B 4/4 (100%) Ent · 32K PolarKV in 3.0 GiB",
+            "accent": "green",
+            "source": "results/macbook_neo_report.json",
         },
     ]
 
@@ -391,6 +392,78 @@ def build_data() -> dict[str, Any]:
                 },
             ],
         },
+        "macbook_neo": {
+            "title": "MacBook Neo ($599, Apple A18 Pro, 8 GB UMA) — 0.5B–4B & 32K PolarKV",
+            "subtitle": "Fanless 5-core Metal 4 GPU (3–4 W) + 16-Core ANE (3.08× het compute): Qwen3-4B 4/4 (100%) Enterprise → 4.13× CB-Radix-Polar → 397.3 tok/s @ 10.8 mJ/tok",
+            "unit": "tok/s",
+            "baseline": float(neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {}).get("serialized_b1_tps", 8.15)),
+            "stages": [
+                {
+                    "stage": "Qwen3-4B Serialized",
+                    "detail": "4× Shared RAG Cold Prefill",
+                    "tps": r2(neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {}).get("serialized_b1_tps", 8.15)),
+                    "mj": r1(neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {}).get("serialized_mj_per_tok", 450.0)),
+                    "delta": "1.00×",
+                    "category": "baseline",
+                },
+                {
+                    "stage": "Qwen3-4B-4bit Ent",
+                    "detail": "4/4 (100%) Enterprise · 3.4 W",
+                    "tps": r2(neo.get("suite3_enterprise", {}).get("Qwen3-4B-4bit", {}).get("mean_treespec_tps", 17.72)),
+                    "mj": r1(neo.get("suite3_enterprise", {}).get("Qwen3-4B-4bit", {}).get("mean_mj_per_tok", 193.6)),
+                    "delta": "2.17×",
+                    "category": "spec",
+                },
+                {
+                    "stage": "Qwen3-4B CB+Polar C=4",
+                    "detail": "RadixCache (6.9× TTFT) · 3.77× KV",
+                    "tps": r2(neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {}).get("cb_radix_polar_tps", 33.71)),
+                    "mj": r1(neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {}).get("cb_mj_per_tok", 113.0)),
+                    "delta": "4.13×",
+                    "category": "optimized",
+                },
+                {
+                    "stage": "Qwen3-4B-3bit Spec",
+                    "detail": "3.28 tok/sw · 82.7 mJ/tok @ 4.1 W",
+                    "tps": r2(49.32),
+                    "mj": 82.7,
+                    "delta": "6.05×",
+                    "category": "optimized",
+                },
+                {
+                    "stage": "Llama-1B Metal 4 1-CB",
+                    "detail": "Zero MLX · 1 CommandBuffer (3.2 W)",
+                    "tps": r2(neo.get("suite2_models", {}).get("llama32_1b_4bit", {}).get("pure_metal4_zero_mlx_1cb", {}).get("decode_128tok_1cb_tps", 63.9)),
+                    "mj": r1(neo.get("suite2_models", {}).get("llama32_1b_4bit", {}).get("pure_metal4_zero_mlx_1cb", {}).get("decode_mj_per_tok", 50.2)),
+                    "delta": "7.84×",
+                    "category": "native",
+                },
+                {
+                    "stage": "Llama-1B C++20 Spec",
+                    "detail": "3.26 tok/sw · 24.8 mJ/tok",
+                    "tps": r2(neo.get("suite2_models", {}).get("llama32_1b_4bit", {}).get("cpp20_engine", {}).get("treespec_decode_tps", 156.23)),
+                    "mj": r1(neo.get("suite2_models", {}).get("llama32_1b_4bit", {}).get("cpp20_engine", {}).get("treespec_mj_per_tok", 24.8)),
+                    "delta": "19.2×",
+                    "category": "spec",
+                },
+                {
+                    "stage": "Qwen-0.5B Fast 3-Bit",
+                    "detail": "76.29 < 78.63 4b PPL · 14.9 mJ/tok",
+                    "tps": 286.74,
+                    "mj": 14.9,
+                    "delta": "35.2×",
+                    "category": "optimized",
+                },
+                {
+                    "stage": "Qwen-0.5B UltraFast 2b",
+                    "detail": "10.77 mJ/tok @ 4.28 W (Beats M5 Max mJ!)",
+                    "tps": 397.25,
+                    "mj": 10.8,
+                    "delta": "48.7×",
+                    "category": "peak",
+                },
+            ],
+        },
         "qwen235b": {
             "title": "Qwen3-235B-A22B MoE Progression",
             "subtitle": "123.2 GiB 128-Expert MoE (OOM on 1 Node) → 2-Node 3× TB5 RDMA + Metal 4 fused moe_down_combine_qmv4 → SiliconNativeLM-235B",
@@ -549,17 +622,19 @@ def build_data() -> dict[str, Any]:
     scorecard = {
         "subsystems": [
             {"id": "dram", "name": "Metal DRAM Streaming", "ceiling": "536 GB/s / node", "unit": "%"},
-            {"id": "slc", "name": "28 MB SLC Cache Reuse", "ceiling": "853.9 GB/s", "unit": "%"},
+            {"id": "slc", "name": "On-Die SLC Cache Reuse", "ceiling": "853.9 GB/s", "unit": "%"},
             {"id": "gpu_active", "name": "GPU Active Duty Cycle", "ceiling": "100% (xctrace)", "unit": "%"},
-            {"id": "nax", "name": "Metal 4 NAX Tensor Core", "ceiling": "121.8 TFLOPS (2N)", "unit": "%"},
+            {"id": "nax", "name": "Metal 4 Matrix / NAX", "ceiling": "121.8 TFLOPS (2N)", "unit": "%"},
             {"id": "ane", "name": "16-Core ANE Overlap", "ceiling": "14.3 TFLOPS (2N)", "unit": "%"},
-            {"id": "rdma", "name": "3× TB5 RDMA Wire", "ceiling": "27.71 GB/s (240 Gbps)", "unit": "%"},
-            {"id": "uma", "name": "256 GiB Combined UMA", "ceiling": "256 GiB Cluster", "unit": "%"},
+            {"id": "rdma", "name": "Thunderbolt 5 RDMA Wire", "ceiling": "27.71 GB/s (240 Gbps)", "unit": "%"},
+            {"id": "uma", "name": "Unified Memory Residency", "ceiling": "256 GiB Cluster", "unit": "%"},
         ],
         "modes": {
             "v31_push": {
                 "label": "v5.0 Peak Push",
-                "desc": "v5.0.0 verified ceilings across M5 Max & 4-Node 352 GiB Mesh: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s; 43.7 µs 4N RDMA), 35.49 GB/s Metal MTLIO NVMe (99.87% SpecMD), 82.8% real-weight UMA (212.04 GiB), Eco ANE 39.4 mJ/tok (0 GPU), 1,051.4 tok/s Paged-Radix C=32 (457.3 tok/s 30B MoE), and 646.0 tok/s Zero-MLX Metal 4.",
+                "chart_title": "M5 Max & 4-Node 352 GiB Subsystem Utilization — v5.0 Peak Push",
+                "caption": "DRAM 536 GB/s/n · SLC 854 GB/s · NAX 121.8 TFLOPS · 3× TB5 27.71 GB/s · NVMe 35.49 GB/s",
+                "desc": "v5.0/v5.1 verified ceilings across M5 Max & 4-Node 352 GiB Mesh: 95.6% DRAM (512.4 GB/s/n), 91.8% Cluster NAX (111.85 TF), 100.3% 3× TB5 wire (27.80 GB/s; 43.7 µs 4N RDMA @ 27.1 tok/s 70B), 35.49 GB/s Metal MTLIO NVMe (99.87% SpecMD), 82.8% real-weight UMA (212.04 GiB), Eco ANE 39.4 mJ/tok (0 GPU), 1,051+ tok/s Paged-Radix C=32, and 640+ tok/s Zero-MLX Metal 4.",
                 "values": [
                     {"id": "dram", "pct": 95.6, "measured": "512.4 GB/s/n · 35.5 GB/s NVMe"},
                     {"id": "slc", "pct": 92.0, "measured": "2.06× LoopFill + 8.5 MiB SLC"},
@@ -572,15 +647,32 @@ def build_data() -> dict[str, Any]:
             },
             "m5pro_pod": {
                 "label": "2× M5 Pro Minis",
-                "desc": "2× Apple Mac mini M5 Pro (96 GiB UMA, 40 GPU cores, 2× 80 Gbps = 160 Gbps TB5 RDMA): 95.6% Cluster NAX (56.75 / 59.93 TF), 99.9% 2× TB5 wire (18.59 GB/s, 15.75 µs 4 KB), 80.1% of 96 GiB UMA (76.94 GiB), 98.3% DDP scaling, and 101.9% ANE concurrent retention.",
+                "chart_title": "2× Mac mini M5 Pro (96 GiB Pod) Subsystem Utilization",
+                "caption": "DRAM 245 GB/s/n · 24 MB SLC · NAX 59.93 TFLOPS · 2× TB5 18.6 GB/s",
+                "desc": "2× Apple Mac mini M5 Pro (96 GiB UMA, 2× 20-core GPU, 2× 80 Gbps = 160 Gbps TB5 RDMA): 95.6% Cluster NAX (56.75 / 59.93 TF), 99.9% 2× TB5 wire (18.59 GB/s, 15.75 µs 4 KB), 80.1% of 96 GiB UMA (76.94 GiB), 98.3% DDP scaling, and 101.9% ANE concurrent retention.",
                 "values": [
-                    {"id": "dram", "pct": 93.4, "measured": "229.2 GB/s/n (458 GB/s 2N)"},
-                    {"id": "slc", "pct": 88.0, "measured": "143.2 GB/s 24 MB SLC"},
-                    {"id": "gpu_active", "pct": 98.3, "measured": "98.3% 2N NativeLM DDP"},
-                    {"id": "nax", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_nax_util_pct", 95.6)), "measured": "56.75 / 59.93 TF (B=128)"},
-                    {"id": "ane", "pct": 100.0, "measured": "64.17 TF cluster (1.75× overlap)"},
-                    {"id": "rdma", "pct": 99.9, "measured": "18.59 GB/s · 15.75 µs 4 KB"},
-                    {"id": "uma", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("uma_96gb_coresidency", {}).get("cluster_uma_pct_peak", 80.1)), "measured": "76.94 / 96 GiB real weights"},
+                    {"id": "dram", "pct": 93.4, "measured": "229.2 GB/s/n (458 GB/s 2N)", "ceiling": "245 GB/s / mini"},
+                    {"id": "slc", "pct": 88.0, "measured": "143.2 GB/s 24 MB SLC", "ceiling": "162 GB/s (24 MB)"},
+                    {"id": "gpu_active", "pct": 98.3, "measured": "98.3% 2N NativeLM DDP", "ceiling": "100% (2× 20c GPU)"},
+                    {"id": "nax", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_nax_util_pct", 95.6)), "measured": "56.75 / 59.93 TF (B=128)", "ceiling": "59.93 TFLOPS (2N)"},
+                    {"id": "ane", "pct": 100.0, "measured": "64.17 TF cluster (1.75× overlap)", "ceiling": "11.2 TFLOPS (2N)"},
+                    {"id": "rdma", "pct": 99.9, "measured": "18.59 GB/s · 15.75 µs 4 KB", "ceiling": "18.6 GB/s (2× TB5)"},
+                    {"id": "uma", "pct": r1(m5p.get("suite5_nax_and_uma96", {}).get("uma_96gb_coresidency", {}).get("cluster_uma_pct_peak", 80.1)), "measured": "76.94 / 96 GiB real weights", "ceiling": "96 GiB Pod"},
+                ],
+            },
+            "macbook_neo": {
+                "label": "MacBook Neo 8 GB",
+                "chart_title": "MacBook Neo (Apple A18 Pro, 8 GiB) Subsystem Utilization",
+                "caption": "DRAM 48.9 GB/s · 5c Metal 4 GPU 1.51 TF · 16c ANE 4.89 TF · 8 GiB UMA (5.33 GiB WS)",
+                "desc": "Fanless $599 MacBook Neo (Mac17,5 — Apple A18 Pro, 5-core Metal 4 GPU applegpu_g17p, 16-core ANE, 8 GiB UMA / 5.33 GiB Metal working set): 93.8% QMV4 DRAM streaming (45.82 / 48.86 GB/s @ 3.28 W), 3.08× combined ANE+GPU TFLOPS (4.64 TF vs 1.51 TF GPU), and live 32K PolarQuant KV + Qwen3-4B inside 2.99 GiB UMA.",
+                "values": [
+                    {"id": "dram", "pct": 93.8, "measured": "45.82 / 48.86 GB/s @ 3.28 W", "ceiling": "48.86 GB/s (A18 Pro)"},
+                    {"id": "slc", "pct": 76.0, "measured": "24.4–32.0 GB/s A18 Pro SLC", "ceiling": "32.0 GB/s SLC"},
+                    {"id": "gpu_active", "pct": 99.9, "measured": "1,357 MHz sustained (~3–7.5 W)", "ceiling": "1,470 MHz (5c GPU)"},
+                    {"id": "nax", "pct": 91.8, "measured": "1.51 TF Metal 4 MPP matmul2d", "ceiling": "1.51 TFLOPS FP16"},
+                    {"id": "ane", "pct": 100.0, "measured": "4.89 TF solo · 4.64 TF ANE+GPU (3.08×)", "ceiling": "4.89 TFLOPS (16c ANE)"},
+                    {"id": "rdma", "pct": 0.0, "measured": "On-Die 8 GB UMA Endpoint (No TB5)", "ceiling": "Single-Node Endpoint"},
+                    {"id": "uma", "pct": 56.1, "measured": "2.99 / 5.33 GiB (4B + 32K PolarKV)", "ceiling": "5.33 GiB Metal WS"},
                 ],
             },
             "standard_l1": {
@@ -766,6 +858,24 @@ def build_data() -> dict[str, Any]:
             "watts": r1(m5p.get("suite5_nax_and_uma96", {}).get("silicon_native_70b_nax", {}).get("Batched_B128", {}).get("cluster_gpu_watts", 103.1)),
             "tag": "95.6% Cluster NAX",
         },
+        {
+            "id": "neo_05b_2b",
+            "label": "MacBook Neo 0.5B UltraFast",
+            "family": "MacBook Neo",
+            "tps": 397.25,
+            "mj": 10.8,
+            "watts": 4.3,
+            "tag": "$599 Fanless · 10.8 mJ/tok",
+        },
+        {
+            "id": "neo_4b_3b",
+            "label": "MacBook Neo Qwen3-4B-3bit",
+            "family": "MacBook Neo",
+            "tps": 49.32,
+            "mj": 82.7,
+            "watts": 4.1,
+            "tag": "8 GB UMA · 4.1 W",
+        },
     ]
 
     # ── 5. Chart 4: 3× 80 Gbps TB5 RDMA Scaling & Local DDP Training ─────────
@@ -912,6 +1022,8 @@ def build_data() -> dict[str, Any]:
             }
         )
 
+    m5p_ao = m5p.get("suite1_silicon_ceilings", {}).get("ane_gpu_overlap", {})
+    neo_ao_full = neo.get("suite1_silicon_ceilings", {}).get("ane_gpu_overlap", {})
     ane_gpu = {
         "overlap": {
             "gpu_solo_tflops": r2(overlap.get("gpu_solo_tflops", 62.91)),
@@ -927,6 +1039,50 @@ def build_data() -> dict[str, Any]:
             "ane_solo_ms": overlap.get("ane_solo_ms", 0.675),
             "gpu_concurrent_ms": overlap.get("gpu_concurrent_ms", 2.23),
             "ane_concurrent_ms": overlap.get("ane_concurrent_ms", 0.601),
+        },
+        "tiers": {
+            "m5_max": {
+                "title": "2× M5 Max (40c GPU + 16c ANE) Compute (TFLOPS)",
+                "caption": "98.0% GPU · 112.3% ANE retention · 2.03× wall overlap",
+                "desc": "On 2× Mac Studio M5 Max, each 40-core Metal 4 NAX GPU (62.91 TF) co-executes with the 16-Core ANE (6.36 TF) at 98.0% GPU + 112.3% ANE retention (137.56 TF combined cluster).",
+                "max_tflops": 150,
+                "gpu_retention_pct": overlap.get("gpu_retention_pct", 98.0),
+                "ane_retention_pct": overlap.get("ane_retention_pct", 112.3),
+                "bars": [
+                    {"label": "40c GPU Solo (1N)", "val": r2(overlap.get("gpu_solo_tflops", 62.91)), "color": "blue", "note": "2.185 ms/step"},
+                    {"label": "16c ANE Solo (1N)", "val": r2(overlap.get("ane_solo_tflops", 6.36)), "color": "indigo", "note": "0.675 ms/step"},
+                    {"label": "GPU+ANE Concurrent (1N)", "val": r2(overlap.get("combined_concurrent_tflops", 68.78)), "color": "teal", "note": "61.64 + 7.14 TFLOPS"},
+                    {"label": "2-Node Cluster Combined", "val": cluster_concurrent_tflops, "color": "green", "note": "2.03× wall-clock overlap"},
+                ],
+            },
+            "m5_pro": {
+                "title": "2× Mac mini M5 Pro (20c GPU + 16c ANE) Compute (TFLOPS)",
+                "caption": f"{m5p_ao.get('gpu_retention_pct', 88.0)}% GPU · {m5p_ao.get('ane_retention_pct', 101.9)}% ANE retention · {m5p_ao.get('wall_overlap_speedup', 1.75)}× overlap",
+                "desc": "On 2× Mac mini M5 Pro (96 GiB Pod), each 20-core Metal 4 NAX GPU (29.96 TF) runs concurrently with the 16-Core ANE (5.60 TF) to deliver 32.09 TF/mini (64.17 TF pod).",
+                "max_tflops": 75,
+                "gpu_retention_pct": m5p_ao.get("gpu_retention_pct", 88.0),
+                "ane_retention_pct": m5p_ao.get("ane_retention_pct", 101.9),
+                "bars": [
+                    {"label": "20c GPU Solo (1 Mini)", "val": r2(m5p_ao.get("gpu_solo_tflops", 29.96)), "color": "blue", "note": f"{m5p_ao.get('gpu_solo_ms', 4.587)} ms/step"},
+                    {"label": "16c ANE Solo (1 Mini)", "val": r2(m5p_ao.get("ane_solo_tflops", 5.60)), "color": "indigo", "note": f"{m5p_ao.get('ane_solo_ms', 0.384)} ms/step"},
+                    {"label": "GPU+ANE Concurrent (1N)", "val": r2(m5p_ao.get("node_combined_tflops", 32.09)), "color": "teal", "note": f"{m5p_ao.get('gpu_concurrent_tflops', 26.38)} + {m5p_ao.get('ane_concurrent_tflops', 5.70)} TF"},
+                    {"label": "2-Mini Pod Combined", "val": r2(m5p_ao.get("cluster_combined_tflops", 64.17)), "color": "orange", "note": f"{m5p_ao.get('wall_overlap_speedup', 1.75)}× wall-clock overlap"},
+                ],
+            },
+            "macbook_neo": {
+                "title": "MacBook Neo (A18 Pro: 5c GPU + 16c ANE) Compute (TFLOPS)",
+                "caption": f"{neo_ao_full.get('gpu_retention_pct', 91.8)}% GPU · {neo_ao_full.get('ane_retention_pct', 66.6)}% ANE · {neo_ao_full.get('heterogeneous_vs_gpu_only_multiplier', 3.08)}× vs GPU-only!",
+                "desc": "Silicon inversion on fanless $599 MacBook Neo: A18 Pro pairs a 5-core Metal 4 GPU (1.51 TF @ 7.5 W) with Apple's full 16-Core ANE (4.89 TF — 3.24× the GPU!), so concurrent ANE+GPU delivers 4.64 TF (3.08× GPU-only compute).",
+                "max_tflops": 6,
+                "gpu_retention_pct": neo_ao_full.get("gpu_retention_pct", 91.8),
+                "ane_retention_pct": neo_ao_full.get("ane_retention_pct", 66.6),
+                "bars": [
+                    {"label": "5c Metal 4 GPU Solo", "val": r2(neo_ao_full.get("gpu_solo_tflops", 1.51)), "color": "blue", "note": "7.50 W sustained"},
+                    {"label": "16-Core ANE Solo", "val": r2(neo_ao_full.get("ane_solo_tflops", 4.89)), "color": "indigo", "note": "3.24× GPU TFLOPS (0.04W GPU rail)"},
+                    {"label": "Concurrent GPU Retained", "val": r2(neo_ao_full.get("gpu_concurrent_tflops", 1.38)), "color": "teal", "note": "91.8% GPU retention"},
+                    {"label": "ANE + GPU Combined", "val": r2(neo_ao_full.get("combined_heterogeneous_tflops", 4.64)), "color": "green", "note": "3.08× GPU-only compute!"},
+                ],
+            },
         },
         "eagle_models": eagle_models,
         "silicon_native_chat": {
@@ -1008,6 +1164,10 @@ def build_data() -> dict[str, Any]:
         {"category": "Inference", "model": "3-Node 224 GiB Disagg 70B (v4.2)", "config": "Studio M5 Max 4K Prefill || 2× M5 Pro TP=2", "tps": 381.25, "energy_mj": None, "watts": 145.5, "quality": "16/16 Exact BF16 & PolarKV · 62.6× lower p99 ITL (0.51% delta)", "source": "disagg_3node_and_m5pro_eagle3_report.json"},
         {"category": "ANE+GPU", "model": "Apple M5 NAX INT8 Roofline (v4.2)", "config": "MSL 4.0 matmul2d INT8→INT32 (128×64×128)", "tps": None, "energy_mj": None, "watts": None, "quality": "104.97 TOPS M5 Max (1.82× FP16) · 56.92 TOPS M5 Pro (2.00×)", "source": "m5_nax_precision_report.json"},
         {"category": "Inference", "model": "3-Node TB5 PolarQuant KV Handoff (v4.2)", "config": "L=16,384 80L 70B KV (5,120 → 1,360 MiB)", "tps": None, "energy_mj": None, "watts": None, "quality": "593.9 → 176.3 ms E2E (3.85× wire · 3.37× E2E · 9.25 GB/s)", "source": "disagg_3node_and_m5pro_eagle3_report.json"},
+        {"category": "MacBook Neo", "model": "Qwen2.5-0.5B UltraFast 2-Bit (A18 Pro 8 GB)", "config": "Hadamard-GPTQ 2-Bit + C++20 TreeSpec", "tps": 397.25, "energy_mj": 10.8, "watts": 4.28, "quality": "7.99× vs BF16 · 10.77 mJ/tok · 665.2 tok/s B=16", "source": "macbook_neo_report.json"},
+        {"category": "MacBook Neo", "model": "Qwen2.5-0.5B Fast 3-Bit (A18 Pro 8 GB)", "config": "Hadamard-GPTQ 3-Bit + C++20 TreeSpec", "tps": 286.74, "energy_mj": 14.9, "watts": 4.28, "quality": "76.29 PPL (beats 4-bit 78.63!) · 223.1 MiB", "source": "macbook_neo_report.json"},
+        {"category": "MacBook Neo", "model": "Llama-3.2-1B Pure Metal 4 1-CB (A18 Pro 8 GB)", "config": "Zero-MLX 1-MTLCommandBuffer + Mirror-SD ANE", "tps": 63.9, "energy_mj": 50.2, "watts": 3.21, "quality": "0.909× MLX · 156.2 tok/s C++20 Spec · 100% Exact ANE", "source": "macbook_neo_report.json"},
+        {"category": "MacBook Neo", "model": "Qwen3-4B Enterprise & 32K PolarKV (A18 Pro 8 GB)", "config": "4-Bit (4/4 Ent) & 3-Bit + 3.765× PolarQuant 32K KV", "tps": 49.32, "energy_mj": 82.7, "watts": 4.08, "quality": "4/4 (100%) Ent (4b) · 4.13× CB-Radix · 32K KV in 2.99 GiB", "source": "macbook_neo_report.json"},
     ]
 
     # ── 9. Curated Wave 1–3, M5 Pro Pod & v4.2 Breakthrough Cards ────────────
@@ -1023,6 +1183,26 @@ def build_data() -> dict[str, Any]:
     w2_v2 = load_json("frontier_v2_report.json")
     w2_dvfs = load_json("prod_dvfs_report.json")
     next_gen_tracks = []
+    if neo:
+        neo_s1 = neo.get("suite1_silicon_ceilings", {})
+        neo_ao = neo_s1.get("ane_gpu_overlap", {})
+        neo_cb = neo.get("suite4_8gb_uma_frontier", {}).get("continuous_batching_radix_polar", {})
+        neo_pk = neo.get("suite4_8gb_uma_frontier", {}).get("polarquant_32k_8gb_uma_proof", {})
+        next_gen_tracks.append(
+            {
+                "file": "macbook_neo_report.json",
+                "title": "MacBook Neo ($599 · Apple A18 Pro · 8 GB UMA)",
+                "accent": "green",
+                "headline": "397 tok/s · 10.8 mJ",
+                "subtitle": "Fanless 5-Core Metal 4 GPU + 16-Core ANE (3.08× Het Compute) · Qwen3-4B 4/4 Ent · Live 32K PolarKV",
+                "highlights": [
+                    {"key": "16c ANE + 5c Metal 4", "value": f"{neo_ao.get('combined_heterogeneous_tflops', 4.64):.2f} TF ({neo_ao.get('heterogeneous_vs_gpu_only_multiplier', 3.08):.2f}× GPU) · {neo_s1.get('dram_qmv4_read_gbs', 45.82):.1f} GB/s @ 3.3W"},
+                    {"key": "0.5B / 0.6B / 1B / 4B", "value": "397.3 (0.5B) · 322.5 (0.6B) · 156.2 (1B) · 49.3 tok/s (4B)"},
+                    {"key": "Qwen3-4B Enterprise", "value": f"4/4 (100%) Verified (4b) · {neo_cb.get('cb_radix_polar_speedup', 4.13):.2f}× CB-Radix ({neo_cb.get('ttft_reduction_factor', 6.9):.1f}× TTFT)"},
+                    {"key": "32K PolarKV in 8 GB", "value": f"4,608 → 1,224 MiB (3.765×) · {neo_pk.get('live_co_resident_active_uma_gib', 2.99):.2f} GiB UMA · {neo_pk.get('full_36layer_32k_fused_sdpa_ms', 11.29):.1f} ms SDPA"},
+                ],
+            }
+        )
     if v42_disagg:
         d3_p1 = v42_disagg.get("heterogeneous_3node_disaggregated", {}).get("phase1_kv_handoff_parity", {})
         d3_p3 = v42_disagg.get("heterogeneous_3node_disaggregated", {}).get("phase3_concurrent_serving", {}).get("summary", {})
@@ -1810,9 +1990,9 @@ def build_data() -> dict[str, Any]:
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
             "release": "v5.0.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.0.0",
-            "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 4-Node 352 GiB TB5 Mesh",
-            "verification_badge": "228/228",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.1.0",
+            "hardware": "MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh",
+            "verification_badge": "260+",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

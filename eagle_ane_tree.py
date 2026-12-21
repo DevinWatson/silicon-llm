@@ -298,8 +298,8 @@ def export_eagle_tree_head_to_ane(head: EagleANETreeHead, out_dir: Path, seq_len
     stem = f"eagle_ane_tree_s{seq_len}"
     mlmodel_path = out_dir / f"{stem}.mlmodel"
     mlmodel_path.write_bytes(model_msg)
-    subprocess.run([COREMLCOMPILER, "compile", str(mlmodel_path), str(out_dir)], check=True, capture_output=True)
-    return out_dir / f"{stem}.mlmodelc"
+    from eagle_ane_drafter import compile_mlmodel_to_mlmodelc
+    return compile_mlmodel_to_mlmodelc(mlmodel_path, out_dir)
 
 
 def _extract_target_hidden(model: nn.Module, tokens: mx.array, cache: Any = None) -> tuple[mx.array, mx.array]:

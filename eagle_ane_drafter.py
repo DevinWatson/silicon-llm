@@ -44,6 +44,24 @@ DATA_DIR = ROOT / "data" if (ROOT / "data").exists() else ROOT.parent / "adaptiv
 COREMLCOMPILER = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/coremlcompiler"
 
 
+def compile_mlmodel_to_mlmodelc(mlmodel_path: Path, out_dir: Path) -> Path:
+    """Compile `.mlmodel` -> `.mlmodelc` via `coremlcompiler` or `libane_eagle.dylib` (`MLModel.compileModelAtURL`)."""
+    import ctypes
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if Path(COREMLCOMPILER).exists():
+        subprocess.run([COREMLCOMPILER, "compile", str(mlmodel_path), str(out_dir)], check=True, capture_output=True)
+    else:
+        lib_path = Path(__file__).resolve().parent / "native" / "libane_eagle.dylib"
+        lib = ctypes.CDLL(str(lib_path))
+        lib.ane_compile_mlmodel.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.ane_compile_mlmodel.restype = ctypes.c_int
+        rc = lib.ane_compile_mlmodel(str(mlmodel_path).encode("utf-8"), str(out_dir).encode("utf-8"))
+        if rc != 0:
+            raise RuntimeError(f"ane_compile_mlmodel failed with rc={rc} for {mlmodel_path}")
+    return out_dir / f"{mlmodel_path.stem}.mlmodelc"
+
+
 class ANEEagleRuntime:
     """ctypes wrapper around `native/libane_eagle.dylib` (MLComputeUnitsCPUAndNeuralEngine)."""
 
@@ -166,8 +184,7 @@ def export_eagle_head_to_ane_mlmodelc(head: EagleANEDraftHead, out_dir: Path, se
     out_dir.mkdir(parents=True, exist_ok=True)
     mlmodel_path = out_dir / "eagle_ane_head.mlmodel"
     mlmodel_path.write_bytes(model_msg)
-    subprocess.run([COREMLCOMPILER, "compile", str(mlmodel_path), str(out_dir)], check=True, capture_output=True)
-    return out_dir / "eagle_ane_head.mlmodelc"
+    return compile_mlmodel_to_mlmodelc(mlmodel_path, out_dir)
 
 
 def _extract_target_hidden(model: nn.Module, tokens: mx.array, cache: Any = None) -> tuple[mx.array, mx.array]:

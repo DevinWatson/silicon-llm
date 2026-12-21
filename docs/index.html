@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SiliconLLM — Apple M5 Max Cluster Performance Dashboard</title>
-  <meta name="description" content="Empirical Apple M5 Max dual-node 3× 80 Gbps Thunderbolt 5 RDMA, Metal 4 NAX, 16-Core ANE, and SiliconNativeLM performance telemetry for DevinWatson/silicon-llm." />
+  <title>SiliconLLM — Apple Silicon Local AI Telemetry (MacBook Neo A18 Pro → M5 Max TB5 Cluster)</title>
+  <meta name="description" content="Empirical Apple Silicon local AI telemetry across fanless $599 MacBook Neo (A18 Pro, 8 GiB), 2× Mac mini M5 Pro (96 GiB, 2× TB5), 3-Node 224 GiB Disaggregated TB5, and 2× Mac Studio M5 Max (256 GiB, 3× TB5 RDMA)." />
   <meta name="color-scheme" content="light dark" />
   <link rel="stylesheet" href="./styles.css?v=5.0.0" />
 </head>
@@ -45,13 +45,13 @@
     <section class="hero section">
       <div class="container">
         <div class="hero-header">
-          <p class="eyebrow">Apple Silicon Local AI Telemetry</p>
-          <h1 class="hero-title">Pure M5 Max.<br />Measured to the microsecond.</h1>
+          <p class="eyebrow">Apple Silicon Local AI Telemetry · Edge Endpoint to Multi-Node TB5</p>
+          <h1 class="hero-title">From $599 Neo to 256 GiB TB5.<br />Measured to the microsecond.</h1>
           <p class="hero-subtitle" id="hero-hardware">
-            2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 4-Node 352 GiB TB5 Mesh
+            MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh
           </p>
           <div class="hero-badges">
-            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">228/228</span> Automated Tests Passing</span>
+            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">260+</span> Automated Tests Passing</span>
             <span class="pill pill-neutral" id="badge-sources">100% Empirical JSON Telemetry</span>
             <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v5.0.0" target="_blank" rel="noopener noreferrer">Release v5.0.0 ↗</a>
           </div>
@@ -77,6 +77,7 @@
           <div class="segmented-control" id="hc-switcher" role="tablist" aria-label="Hill-climb model family">
             <button type="button" class="seg-btn active" data-hc="llama70b" role="tab" aria-selected="true">Llama-3.3-70B</button>
             <button type="button" class="seg-btn" data-hc="m5pro_mini" role="tab" aria-selected="false">2× M5 Pro Minis</button>
+            <button type="button" class="seg-btn" data-hc="macbook_neo" role="tab" aria-selected="false">MacBook Neo 8GB</button>
             <button type="button" class="seg-btn" data-hc="qwen235b" role="tab" aria-selected="false">Qwen3-235B MoE</button>
             <button type="button" class="seg-btn" data-hc="qwen30b" role="tab" aria-selected="false">Qwen3-30B MoE</button>
             <button type="button" class="seg-btn" data-hc="enterprise" role="tab" aria-selected="false">Enterprise 4-Task</button>
@@ -93,20 +94,21 @@
       </div>
     </section>
 
-    <!-- Chart 2: Pure M5 Max Silicon Utilization Scorecard -->
+    <!-- Chart 2: Apple Silicon Utilization Scorecard -->
     <section class="section" id="scorecard">
       <div class="container">
         <div class="section-head">
           <div>
             <p class="eyebrow">02 · Hardware Utilization Scorecard</p>
-            <h2 class="section-title">Measured against M5 Max physical ceilings.</h2>
+            <h2 class="section-title">Measured against each chip's physical ceilings.</h2>
             <p class="section-desc" id="sc-desc">
-              Compare how each execution regime engages M5 Max DRAM bandwidth, 28 MB SLC, GPU duty cycle, Metal 4 NAX tensor cores, 16-Core ANE, 3× TB5 RDMA, and 256 GiB UMA.
+              Compare how each execution regime engages DRAM bandwidth, on-die SLC, GPU duty cycle, Metal 4 matrix units, 16-Core ANE, Thunderbolt 5 RDMA, and Unified Memory from 8 GiB A18 Pro to 256 GiB M5 Max.
             </p>
           </div>
           <div class="segmented-control" id="sc-switcher" role="tablist" aria-label="Silicon utilization regime">
             <button type="button" class="seg-btn active" data-sc="v31_push" role="tab" aria-selected="true">M5 Max Peak</button>
             <button type="button" class="seg-btn" data-sc="m5pro_pod" role="tab" aria-selected="false">2× M5 Pro Minis</button>
+            <button type="button" class="seg-btn" data-sc="macbook_neo" role="tab" aria-selected="false">MacBook Neo 8GB</button>
             <button type="button" class="seg-btn" data-sc="standard_l1" role="tab" aria-selected="false">Standard L=1</button>
             <button type="button" class="seg-btn" data-sc="silicon_native" role="tab" aria-selected="false">SiliconNativeLM</button>
             <button type="button" class="seg-btn" data-sc="tb5_training" role="tab" aria-selected="false">3× TB5 Training</button>
@@ -115,8 +117,8 @@
 
         <div class="card chart-card">
           <div class="card-top">
-            <h3 class="card-title" id="sc-chart-title">M5 Max Subsystem Utilization (% of Physical Ceiling)</h3>
-            <span class="mono-caption">DRAM 536 GB/s · SLC 854 GB/s · NAX 121.8 TFLOPS · TB5 27.71 GB/s</span>
+            <h3 class="card-title" id="sc-chart-title">Apple Silicon Subsystem Utilization (% of Physical Ceiling)</h3>
+            <span class="mono-caption" id="sc-chart-caption">DRAM 536 GB/s/n · SLC 854 GB/s · NAX 121.8 TFLOPS · TB5 27.71 GB/s</span>
           </div>
           <div class="chart-stage" id="chart-scorecard"></div>
         </div>
@@ -131,7 +133,7 @@
             <p class="eyebrow">03 · Speed vs. Energy Pareto</p>
             <h2 class="section-title">Faster tokens. A fraction of the joules.</h2>
             <p class="section-desc">
-              Live <code>libIOReport</code> hardware power telemetry across the dual M5 Max cluster. Lower-right is Pareto optimal: higher throughput (tok/s) at lower energy per token (mJ/tok).
+              Live <code>libIOReport</code> hardware power telemetry from the fanless 3–4 W MacBook Neo (A18 Pro) up to dual M5 Pro and dual M5 Max TB5 pods. Lower-right is Pareto optimal: higher throughput (tok/s) at lower energy per token (mJ/tok).
             </p>
           </div>
           <div class="segmented-control" id="pareto-switcher" role="tablist" aria-label="Pareto chart view">
@@ -142,7 +144,7 @@
 
         <div class="card chart-card">
           <div class="card-top">
-            <h3 class="card-title" id="pareto-title">Cluster Throughput (tok/s) vs. Energy (mJ/token)</h3>
+            <h3 class="card-title" id="pareto-title">Throughput (tok/s) vs. Hardware Energy (mJ/token)</h3>
             <div class="legend-inline" id="pareto-legend"></div>
           </div>
           <div class="chart-stage" id="chart-pareto"></div>
@@ -155,7 +157,7 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <p class="eyebrow">04 · 3× 80 Gbps Thunderbolt 5 RDMA &amp; DDP</p>
+            <p class="eyebrow">04 · Multi-Rail Thunderbolt 5 RDMA &amp; DDP (M5 Pro &amp; M5 Max Pods)</p>
             <h2 class="section-title">240 Gbps bonded wire. 100.2% linear training.</h2>
             <p class="section-desc">
               Lock-free 4-regime <code>Silicon3RailRDMA</code> scales linearly from 1× to 3× TB5 cables (27.71 GB/s, 99.4% of wire speed), delivering 0.0% RDMA tax on 70B inference and 2.00× 2-node DDP training.
@@ -193,7 +195,7 @@
             <p class="eyebrow">05 · SiliconNativeLM Co-Design</p>
             <h2 class="section-title">Architected for NAX, SLC, and zero-stall RDMA.</h2>
             <p class="section-desc">
-              Real M5 Max training ablations prove Parallel Attn+FFN, SLC-Looped R=3, and 2-Bit STE QAT + MTP-4 beat standard FP32 Transformers on held-out Byte PPL while unlocking up to 59.7% cluster NAX compute.
+              Apple-Silicon-native training ablations prove Parallel Attn+FFN, SLC-Looped R=3, and 2-Bit STE QAT + MTP-4 beat standard FP32 Transformers on held-out Byte PPL — with 67/67 fused Metal 4 kernels verified on A18 Pro through M5 Max (up to 91.8%–95.6% cluster NAX compute).
             </p>
           </div>
           <div class="segmented-control" id="ablation-metric-switcher" role="tablist" aria-label="Ablation metric">
@@ -227,19 +229,24 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <p class="eyebrow">06 · Heterogeneous ANE + Metal 4 GPU</p>
-            <h2 class="section-title">16-Core Neural Engine and 40-Core GPU, in lockstep.</h2>
-            <p class="section-desc">
-              Verified 2.03× wall-clock overlap (68.78 TFLOPS/node = 137.56 TFLOPS cluster) alongside native Objective-C++ Core ML EAGLE drafters running on <code>MLNeuralEngineComputeDevice</code> with 100% lossless parity.
+            <p class="eyebrow">06 · Heterogeneous 16-Core ANE + Metal 4 GPU</p>
+            <h2 class="section-title">16-Core Neural Engine and Metal 4 GPU, in lockstep.</h2>
+            <p class="section-desc" id="ane-section-desc">
+              Every tier from MacBook Neo (A18 Pro 5c GPU + 16c ANE = 3.08× het compute) to 2× M5 Pro (64.2 TF) and 2× M5 Max (137.6 TF) co-executes compiled Core ML ANE heads alongside Metal 4 GPU verification with 100% lossless parity.
             </p>
+          </div>
+          <div class="segmented-control" id="ane-switcher" role="tablist" aria-label="ANE + GPU hardware tier">
+            <button type="button" class="seg-btn active" data-ane="m5_max" role="tab" aria-selected="true">2× M5 Max (40c)</button>
+            <button type="button" class="seg-btn" data-ane="m5_pro" role="tab" aria-selected="false">2× M5 Pro (20c)</button>
+            <button type="button" class="seg-btn" data-ane="macbook_neo" role="tab" aria-selected="false">MacBook Neo (5c)</button>
           </div>
         </div>
 
         <div class="bento-2">
           <div class="card chart-card">
             <div class="card-top">
-              <h3 class="card-title">Solo vs. Concurrent Compute (TFLOPS)</h3>
-              <span class="mono-caption">98.0% GPU · 112.3% ANE retention</span>
+              <h3 class="card-title" id="ane-chart-title">Solo vs. Concurrent Compute (TFLOPS)</h3>
+              <span class="mono-caption" id="ane-chart-caption">98.0% GPU · 112.3% ANE retention</span>
             </div>
             <div class="chart-stage" id="chart-ane-overlap"></div>
           </div>
@@ -260,8 +267,8 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <p class="eyebrow">v3.1 – v5.0 · Unified Organism &amp; Silicon Utilization Push</p>
-            <h2 class="section-title">v5.0 Metal 4, Asym-TP=4 RDMA, Cognitive &amp; Wave 1–3 breakthroughs.</h2>
+            <p class="eyebrow">v3.1 – v5.1 · Full-Lineup Unified Organism &amp; Silicon Utilization Push</p>
+            <h2 class="section-title">MacBook Neo, v5.1 Metal 4, 4N Asym-TP=4 RDMA &amp; Wave 1–3 breakthroughs.</h2>
             <p class="section-desc">
               Automatically ingested by <code>docs/build_pages_data.py</code> from all verified empirical Track reports in <code>results/</code>.
             </p>
@@ -320,6 +327,7 @@
             <div class="segmented-control" id="explorer-filter" role="tablist" aria-label="Filter category">
               <button type="button" class="seg-btn active" data-cat="All" role="tab" aria-selected="true">All</button>
               <button type="button" class="seg-btn" data-cat="Head-to-Head" role="tab" aria-selected="false">Head-to-Head</button>
+              <button type="button" class="seg-btn" data-cat="MacBook Neo" role="tab" aria-selected="false">MacBook Neo</button>
               <button type="button" class="seg-btn" data-cat="M5 Pro Pod" role="tab" aria-selected="false">2× M5 Pro</button>
               <button type="button" class="seg-btn" data-cat="Inference" role="tab" aria-selected="false">Inference</button>
               <button type="button" class="seg-btn" data-cat="SiliconNativeLM" role="tab" aria-selected="false">NativeLM</button>
@@ -362,7 +370,7 @@
           <span class="brand-title">SiliconLLM</span>
         </div>
         <p class="footer-text">
-          Local Apple Silicon LLM inference &amp; distributed training stack engineered for M5 Max, Metal 4 NAX, 16-Core ANE, and 3× 80 Gbps Thunderbolt 5 RDMA.
+          Local Apple Silicon LLM inference &amp; distributed training stack engineered across the lineup — from fanless A18 Pro MacBook Neo (8 GiB) to M5 Pro &amp; M5 Max Metal 4 NAX, 16-Core ANE, and multi-rail Thunderbolt 5 RDMA clusters.
         </p>
       </div>
       <div class="footer-links">

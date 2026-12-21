@@ -32,8 +32,14 @@ from mlx_lm import load
 from mlx_lm.models.activations import swiglu
 import numpy as np
 import psutil
-from pyinstrument import Profiler
-from viztracer import VizTracer
+try:
+    from pyinstrument import Profiler
+except ImportError:  # pragma: no cover
+    Profiler = None  # type: ignore[assignment]
+try:
+    from viztracer import VizTracer
+except ImportError:  # pragma: no cover
+    VizTracer = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:

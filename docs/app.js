@@ -16,6 +16,7 @@
     abMetric: "ppl",
     compView: "single_stream",
     compSubId: null,
+    aneView: "m5_max",
     explorerCat: "All",
     explorerQuery: "",
   };
@@ -44,6 +45,7 @@
       "Qwen3-30B": "--accent-green",
       SiliconNativeLM: "--accent-teal",
       "2× M5 Pro Pod": "--accent-orange",
+      "MacBook Neo": "--accent-green",
       orange: "--accent-orange",
     };
     return cssVar(map[key] || "--accent-blue");
@@ -364,13 +366,19 @@
     container.appendChild(svg);
   }
 
-  // ── Chart 2: Pure M5 Max Silicon Utilization Scorecard ────────────────────
+  // ── Chart 2: Apple Silicon Utilization Scorecard ──────────────────────────
   function renderScorecard() {
     const container = document.getElementById("chart-scorecard");
     const sc = state.data.scorecard;
     const mode = sc.modes[state.scView];
     document.getElementById("sc-desc").textContent = mode.desc;
-    document.getElementById("sc-chart-title").textContent = `M5 Max Subsystem Utilization — ${mode.label}`;
+    document.getElementById("sc-chart-title").textContent =
+      mode.chart_title || `Apple Silicon Subsystem Utilization — ${mode.label}`;
+    const capEl = document.getElementById("sc-chart-caption");
+    if (capEl) {
+      capEl.textContent =
+        mode.caption || "DRAM 536 GB/s/n · SLC 854 GB/s · NAX 121.8 TFLOPS · 3× TB5 27.71 GB/s";
+    }
 
     container.innerHTML = "";
     const subs = sc.subsystems;
@@ -385,7 +393,7 @@
     const H = padT + subs.length * rowH + padB;
     const plotW = W - padL - padR;
 
-    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "M5 Max Silicon Utilization Scorecard" });
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Apple Silicon Utilization Scorecard" });
 
     [0, 25, 50, 75, 100].forEach((p) => {
       const gx = padL + (plotW * p) / 100;
@@ -397,6 +405,7 @@
 
     subs.forEach((sub, idx) => {
       const item = valMap[sub.id] || { pct: 0, measured: "—" };
+      const ceilingText = item.ceiling || sub.ceiling;
       const y = padT + idx * rowH;
       const barY = y + 10;
       const barH = 22;
@@ -405,16 +414,16 @@
       const fill = pct === 0 ? cssVar("--ink-tertiary") : accentColor(palette[idx % palette.length]);
 
       svg.appendChild(svgEl("text", { x: padL - 14, y: barY + 11, "text-anchor": "end", "font-size": 13, "font-weight": 600, class: "svg-label" }, sub.name));
-      svg.appendChild(svgEl("text", { x: padL - 14, y: barY + 25, "text-anchor": "end", "font-size": 11, class: "svg-mono-muted" }, `Ceiling: ${sub.ceiling}`));
+      svg.appendChild(svgEl("text", { x: padL - 14, y: barY + 25, "text-anchor": "end", "font-size": 11, class: "svg-mono-muted" }, `Ceiling: ${ceilingText}`));
 
       svg.appendChild(svgEl("rect", { x: padL, y: barY, width: plotW, height: barH, rx: 11, fill: cssVar("--bg-bar-track") }));
 
       const rect = svgEl("rect", { x: padL, y: barY, width: Math.max(pct > 0 ? 8 : 0, bw), height: barH, rx: 11, fill, class: "svg-bar" });
       bindTooltip(rect, sub.name, [
-        ["Regime", mode.label],
+        ["Hardware / Regime", mode.label],
         ["Utilization", `${fmtNum(pct, 1)}%`],
         ["Measured", item.measured],
-        ["Physical Ceiling", sub.ceiling],
+        ["Physical Ceiling", ceilingText],
       ]);
       svg.appendChild(rect);
 
@@ -434,7 +443,14 @@
     const container = document.getElementById("chart-pareto");
     const legendEl = document.getElementById("pareto-legend");
     const pts = state.data.pareto;
-    const families = ["Llama-3.3-70B", "Qwen3-235B", "Qwen3-30B", "SiliconNativeLM"];
+    const families = [
+      "Llama-3.3-70B",
+      "Qwen3-235B",
+      "Qwen3-30B",
+      "SiliconNativeLM",
+      "2× M5 Pro Pod",
+      "MacBook Neo",
+    ];
 
     legendEl.innerHTML = families
       .map(
@@ -478,7 +494,7 @@
         bindTooltip(rect, p.label, [
           ["Energy", `${fmtNum(p.mj, 1)} mJ/tok`],
           ["Speed", `${fmtNum(p.tps, 2)} tok/s`],
-          ["Cluster GPU Power", `${fmtNum(p.watts, 1)} W`],
+          ["GPU Power", `${fmtNum(p.watts, 1)} W`],
           ["Note", p.tag],
         ]);
         svg.appendChild(rect);
@@ -489,7 +505,7 @@
     }
 
     // Interactive Scatter Pareto (Collision-Free Label Placement)
-    document.getElementById("pareto-title").textContent = "Cluster Throughput (tok/s) vs. Energy (mJ/token) — Lower-Right is Optimal";
+    document.getElementById("pareto-title").textContent = "Throughput (tok/s) vs. Hardware Energy (mJ/token) — Lower-Right is Optimal";
     const W = 1040;
     const H = 395;
     const padL = 76;
@@ -516,6 +532,8 @@
       sn70_b32: { dx: -16, dy: -16, anchor: "end", leader: true },
       m5pro_70b_hipaa: { dx: -14, dy: -18, anchor: "end", leader: true },
       m5pro_sn70_b128: { dx: -16, dy: -18, anchor: "end", leader: true },
+      neo_05b_2b: { dx: 0, dy: -18, anchor: "middle", leader: true },
+      neo_4b_3b: { dx: 16, dy: -8, anchor: "start", leader: true },
     };
 
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Speed vs Energy Pareto Scatter" });
@@ -547,9 +565,9 @@
       svg.appendChild(svgEl("text", { x, y: H - 26, "text-anchor": "middle", "font-size": 11, class: "svg-mono-muted" }, `${Math.round((maxTps * i) / 5)}`));
     }
 
-    svg.appendChild(svgEl("text", { x: padL + plotW / 2, y: H - 6, "text-anchor": "middle", "font-size": 12, class: "svg-sub" }, "Cluster Throughput (tokens / second →)"));
+    svg.appendChild(svgEl("text", { x: padL + plotW / 2, y: H - 6, "text-anchor": "middle", "font-size": 12, class: "svg-sub" }, "Throughput (tokens / second →)"));
     svg.appendChild(
-      svgEl("text", { x: 18, y: padT + plotH / 2, "text-anchor": "middle", "font-size": 12, class: "svg-sub", transform: `rotate(-90 18 ${padT + plotH / 2})` }, "Cluster GPU Energy (mJ / token ↓)")
+      svgEl("text", { x: 18, y: padT + plotH / 2, "text-anchor": "middle", "font-size": 12, class: "svg-sub", transform: `rotate(-90 18 ${padT + plotH / 2})` }, "GPU Energy (mJ / token ↓)")
     );
 
     pts.forEach((p) => {
@@ -579,10 +597,10 @@
       );
 
       bindTooltip(g, p.label, [
-        ["Family", p.family],
+        ["Family / Tier", p.family],
         ["Throughput", `${fmtNum(p.tps, 2)} tok/s`],
         ["Energy", `${fmtNum(p.mj, 1)} mJ/tok`],
-        ["Cluster GPU Power", `${fmtNum(p.watts, 1)} W`],
+        ["GPU Power", `${fmtNum(p.watts, 1)} W`],
         ["Highlight", p.tag],
       ]);
       svg.appendChild(g);
@@ -790,46 +808,61 @@
 
   // ── Chart 6: Heterogeneous 16-Core ANE + Metal 4 GPU Overlap & EAGLE ─────
   function renderAneGpu() {
-    const { overlap, eagle_models, silicon_native_chat } = state.data.ane_gpu;
+    const { overlap, tiers, eagle_models, silicon_native_chat } = state.data.ane_gpu;
+    const tier = (tiers && tiers[state.aneView]) || null;
     const W = 520;
     const H = 260;
+
+    if (tier) {
+      const descEl = document.getElementById("ane-section-desc");
+      const titleEl = document.getElementById("ane-chart-title");
+      const capEl = document.getElementById("ane-chart-caption");
+      if (descEl) descEl.textContent = tier.desc;
+      if (titleEl) titleEl.textContent = tier.title;
+      if (capEl) capEl.textContent = tier.caption;
+    }
 
     // 6A: Solo vs Concurrent TFLOPS
     const c1 = document.getElementById("chart-ane-overlap");
     c1.innerHTML = "";
-    const bars = [
-      { label: "GPU Solo (Node)", val: overlap.gpu_solo_tflops, color: accentColor("blue"), note: `${overlap.gpu_solo_ms} ms/step` },
-      { label: "ANE Solo (Node)", val: overlap.ane_solo_tflops, color: accentColor("indigo"), note: `${overlap.ane_solo_ms} ms/step` },
-      { label: "GPU+ANE Concurrent (Node)", val: overlap.node_combined_tflops, color: accentColor("teal"), note: `${overlap.gpu_concurrent_tflops} + ${overlap.ane_concurrent_tflops} TFLOPS` },
-      { label: "2-Node Cluster Combined", val: overlap.cluster_combined_tflops, color: accentColor("green"), note: `${overlap.wall_overlap_speedup}× wall-clock overlap` },
-    ];
+    const bars = tier
+      ? tier.bars.map((b) => ({ label: b.label, val: b.val, color: accentColor(b.color), note: b.note }))
+      : [
+          { label: "GPU Solo (Node)", val: overlap.gpu_solo_tflops, color: accentColor("blue"), note: `${overlap.gpu_solo_ms} ms/step` },
+          { label: "ANE Solo (Node)", val: overlap.ane_solo_tflops, color: accentColor("indigo"), note: `${overlap.ane_solo_ms} ms/step` },
+          { label: "GPU+ANE Concurrent (Node)", val: overlap.node_combined_tflops, color: accentColor("teal"), note: `${overlap.gpu_concurrent_tflops} + ${overlap.ane_concurrent_tflops} TFLOPS` },
+          { label: "2-Node Cluster Combined", val: overlap.cluster_combined_tflops, color: accentColor("green"), note: `${overlap.wall_overlap_speedup}× wall-clock overlap` },
+        ];
     const padL = 178;
     const padR = 84;
     const padT = 14;
     const padB = 26;
     const plotW = W - padL - padR;
-    const maxV = 150;
+    const maxV = tier ? tier.max_tflops : 150;
     const rowH = (H - padT - padB) / bars.length;
     const svg1 = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "ANE and Metal 4 GPU Concurrent TFLOPS" });
 
-    [0, 50, 100, 150].forEach((v) => {
+    const ticks = maxV <= 10 ? [0, 2, 4, 6] : maxV <= 80 ? [0, 25, 50, 75] : [0, 50, 100, 150];
+    ticks.forEach((v) => {
       const gx = padL + (v / maxV) * plotW;
       svg1.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
       svg1.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 10.5, class: "svg-mono-muted" }, `${v} TF`));
     });
 
+    const gpuRet = tier ? tier.gpu_retention_pct : overlap.gpu_retention_pct;
+    const aneRet = tier ? tier.ane_retention_pct : overlap.ane_retention_pct;
     bars.forEach((b, i) => {
       const y = padT + i * rowH + 10;
       const barH = 26;
-      const bw = (b.val / maxV) * plotW;
+      const bw = Math.min(plotW, (b.val / maxV) * plotW);
       svg1.appendChild(svgEl("text", { x: padL - 10, y: y + 16, "text-anchor": "end", "font-size": 12, "font-weight": 600, class: "svg-label" }, b.label));
       svg1.appendChild(svgEl("rect", { x: padL, y, width: plotW, height: barH, rx: 6, fill: cssVar("--bg-bar-track") }));
       const rect = svgEl("rect", { x: padL, y, width: bw, height: barH, rx: 6, fill: b.color, class: "svg-bar" });
       bindTooltip(rect, b.label, [
         ["Compute", `${fmtNum(b.val, 2)} TFLOPS`],
         ["Detail", b.note],
-        ["GPU Retention", `${overlap.gpu_retention_pct}%`],
-        ["ANE Retention", `${overlap.ane_retention_pct}%`],
+        ["GPU Retention", `${gpuRet}%`],
+        ["ANE Retention", `${aneRet}%`],
       ]);
       svg1.appendChild(rect);
       svg1.appendChild(svgEl("text", { x: padL + bw + 8, y: y + 17, "font-size": 12, "font-weight": 600, class: "svg-mono" }, `${fmtNum(b.val, 2)} TF`));
@@ -1162,14 +1195,8 @@
 
     tbody.innerHTML = rows
       .map((r) => {
-        const catClass =
-          r.category === "ANE+GPU"
-            ? "cat-ANE"
-            : r.category === "M5 Pro Pod"
-              ? "cat-M5Pro"
-              : r.category === "Head-to-Head"
-                ? "cat-HeadToHead"
-                : `cat-${r.category}`;
+        const catSlug = String(r.category).replace(/[^a-zA-Z0-9]/g, "");
+        const catClass = `cat-${catSlug}`;
         const shortSource = r.source.replace(/_report\.json$/, ".json");
         return `
         <tr>
@@ -1240,6 +1267,17 @@
           b.setAttribute("aria-selected", String(b === btn));
         });
         renderCompetitors();
+      });
+    });
+
+    document.querySelectorAll("[data-ane]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.aneView = btn.dataset.ane;
+        document.querySelectorAll("[data-ane]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderAneGpu();
       });
     });
 
