@@ -717,7 +717,7 @@ a {
   background: var(--bg-segment);
   padding: 2px 7px;
   border-radius: 6px;
-  max-width: 142px;
+  max-width: 128px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -752,6 +752,51 @@ a {
 .cat-SiliconNativeLM { background: var(--accent-teal-soft); color: var(--accent-teal); }
 .cat-Training { background: var(--accent-green-soft); color: var(--accent-green); }
 .cat-ANE { background: var(--accent-indigo-soft); color: var(--accent-indigo); }
+.cat-M5Pro { background: rgba(217, 119, 6, 0.13); color: var(--accent-orange); }
+.cat-HeadToHead { background: var(--accent-blue-soft); color: var(--accent-blue); }
+
+/* Competitor Sub-Pills & Highlights */
+.sub-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sub-pill {
+  appearance: none;
+  border: 1px solid var(--hairline);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.sub-pill:hover {
+  color: var(--ink-primary);
+  border-color: var(--hairline-strong);
+}
+
+.sub-pill.active {
+  background: var(--accent-blue);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.comp-highlights {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1024px) {
+  .comp-highlights {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 /* Floating Tooltip */
 .chart-tooltip {

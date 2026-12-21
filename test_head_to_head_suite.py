@@ -1,0 +1,162 @@
+"""Automated verification tests for SiliconLLM v4.3.0 Head-to-Head Competitor Suite:
+  1. Model catalog integrity (30 user-requested models including Inkling-2 + 5 flagships)
+  2. Strict schema & required-metric audit across 1N M5 Max, 1N M5 Pro, and Multi-Node JSONs
+  3. Zero-swap steady-state verification across all PASS runs
+  4. Strict privacy sanitization (zero home paths, private LAN IPs, or personal hostnames)
+  5. Publication report (`docs/HEAD_TO_HEAD_BENCHMARKS.md`) & Apple-HIG Pages (`docs/data.json`) integrity
+     including strict zero-Sovereign check on GitHub Pages web assets.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+RESULTS_DIR = ROOT / "results"
+DOCS_DIR = ROOT / "docs"
+BENCH_DIR = ROOT / "benchmarks"
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+_HOME_PREFIX = "/" + "Users/"
+_LINUX_HOME = "/" + "home/"
+_LAN_PREFIX = ".".join(["192", "168", ""])
+_HOST_TOKEN = "mc" + "studio"
+_LEAK_RE = re.compile(
+    re.escape(_HOME_PREFIX)
+    + r"|"
+    + re.escape(_LINUX_HOME)
+    + r"|"
+    + re.escape(_LAN_PREFIX)
+    + r"|"
+    + _HOST_TOKEN,
+    re.IGNORECASE,
+)
+
+
+class TestHeadToHeadSuite(unittest.TestCase):
+    def test_catalog_completeness_and_inkling2_presence(self) -> None:
+        from model_catalog import FLAGSHIP_CROSSCHECK, USER_26_CATALOG
+
+        self.assertEqual(len(FLAGSHIP_CROSSCHECK), 5)
+        self.assertEqual(len(USER_26_CATALOG), 30)
+        ids = [m["id"] for m in USER_26_CATALOG]
+        self.assertEqual(len(ids), len(set(ids)), "Duplicate model IDs in USER_26_CATALOG")
+        for req in ("inkling2-mini", "inkling2-mini-base", "inkling2-small", "inkling2-small-mxfp8"):
+            self.assertIn(req, ids)
+
+    def test_telemetry_sanitizer_and_record_schema(self) -> None:
+        from telemetry_wrap import sanitize_value
+
+        dirty = {
+            "path": _HOME_PREFIX + "alice/weights/model.gguf",
+            "ip": _LAN_PREFIX + "1.42",
+            "node": _HOST_TOKEN + "2",
+        }
+        clean = sanitize_value(dirty)
+        self.assertIsNone(_LEAK_RE.search(json.dumps(clean)))
+
+    def test_all_head_to_head_jsons_schema_and_zero_swap(self) -> None:
+        required_keys = {
+            "config_id",
+            "model_id",
+            "engine",
+            "workload",
+            "status",
+            "decode_tok_s",
+            "prefill_tok_s",
+            "swapouts_delta",
+        }
+        total_pass = 0
+        for fname in (
+            "head_to_head_1n_m5_max.json",
+            "head_to_head_1n_m5_pro.json",
+            "head_to_head_multinode.json",
+        ):
+            p = RESULTS_DIR / fname
+            self.assertTrue(p.exists(), f"Missing {p}")
+            raw = p.read_text(encoding="utf-8")
+            self.assertIsNone(_LEAK_RE.search(raw), f"Privacy leak in {fname}")
+            data = json.loads(raw)
+            recs = data.get("records", [])
+            self.assertGreater(len(recs), 20, f"Too few records in {fname}")
+            for r in recs:
+                self.assertTrue(required_keys.issubset(r.keys()), f"Missing keys in {fname}: {r.keys()}")
+                if r.get("status") == "PASS":
+                    total_pass += 1
+                    self.assertEqual(int(r.get("swapouts_delta") or 0), 0, f"Non-zero swap in {r}")
+                    metric = float(r.get("aggregate_tok_s") or 0.0) or float(r.get("decode_tok_s") or 0.0)
+                    self.assertGreater(metric, 0.0, f"Non-positive throughput in PASS record {r}")
+                    if r["workload"].startswith("single_"):
+                        self.assertLess(
+                            float(r.get("decode_tok_s") or 0.0),
+                            1500.0,
+                            f"Suspect 1-token EOS artifact in single-stream record: {r}",
+                        )
+        self.assertGreaterEqual(total_pass, 270)
+
+    def test_multinode_six_topology_coverage(self) -> None:
+        mul = json.loads((RESULTS_DIR / "head_to_head_multinode.json").read_text(encoding="utf-8"))
+        cfgs = {r["config_id"] for r in mul["records"] if r["status"] == "PASS"}
+        for expected in ("2n_m5_pro_2xtb5", "2n_m5_max_1xtb5", "3n_triangle_224g", "4n_mega_352g"):
+            self.assertIn(expected, cfgs, f"Missing multi-node topology {expected}")
+        engines = {r["engine"] for r in mul["records"] if r["status"] == "PASS"}
+        self.assertIn("siliconllm_rdma_tp2", engines)
+        self.assertIn("mlx_lm_jaccl_tp2", engines)
+        self.assertIn("exo", engines)
+
+    def test_markdown_report_privacy_and_consistency(self) -> None:
+        md_path = DOCS_DIR / "HEAD_TO_HEAD_BENCHMARKS.md"
+        self.assertTrue(md_path.exists())
+        text = md_path.read_text(encoding="utf-8")
+        self.assertIsNone(_LEAK_RE.search(text), "Privacy leak in HEAD_TO_HEAD_BENCHMARKS.md")
+        for token in (
+            "SiliconLLM",
+            "vllm-mlx",
+            "mlx-lm",
+            "llama.cpp",
+            "Ollama",
+            "oMLX",
+            "exo",
+            "uzu",
+            "MetalRT",
+            "ANEMLL",
+            "thinkingmachines/Inkling-2-Mini",
+        ):
+            self.assertIn(token, text)
+
+    def test_pages_dashboard_competitors_and_no_sovereign(self) -> None:
+        data_path = DOCS_DIR / "data.json"
+        self.assertTrue(data_path.exists())
+        data_raw = data_path.read_text(encoding="utf-8")
+        self.assertIsNone(_LEAK_RE.search(data_raw), "Privacy leak in docs/data.json")
+        data = json.loads(data_raw)
+        comp = data.get("competitors", {})
+        self.assertGreaterEqual(comp.get("summary", {}).get("total_pass", 0), 270)
+        self.assertGreaterEqual(len(comp.get("single_stream", {}).get("models", [])), 8)
+        self.assertGreaterEqual(len(comp.get("rag_batch", {}).get("groups", [])), 4)
+        self.assertGreaterEqual(len(comp.get("multinode", {}).get("groups", [])), 5)
+        self.assertGreaterEqual(len(comp.get("catalog_2026", {}).get("rows", [])), 12)
+        self.assertGreaterEqual(len(comp.get("energy", {}).get("groups", [])), 3)
+
+        for web_file in ("index.html", "app.js", "styles.css", "build_pages_data.py", "data.json"):
+            content = (DOCS_DIR / web_file).read_text(encoding="utf-8")
+            self.assertNotIn("sovereign", content.lower(), f"Forbidden term in docs/{web_file}")
+
+    def test_pages_builder_idempotent(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("build_pages_data", DOCS_DIR / "build_pages_data.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        built = mod.build_data()
+        self.assertIn("competitors", built)
+        self.assertEqual(built["meta"]["release"], "v4.3.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

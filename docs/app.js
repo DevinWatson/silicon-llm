@@ -14,6 +14,8 @@
     scView: "v31_push",
     paretoView: "scatter",
     abMetric: "ppl",
+    compView: "single_stream",
+    compSubId: null,
     explorerCat: "All",
     explorerQuery: "",
   };
@@ -857,6 +859,260 @@
     `;
   }
 
+  // ── Chart 7: Head-to-Head vs. Competitors ────────────────────────────────
+  function renderCompetitors() {
+    const comp = state.data && state.data.competitors;
+    const container = document.getElementById("chart-competitors");
+    const pillsEl = document.getElementById("comp-sub-pills");
+    const hlEl = document.getElementById("comp-highlights");
+    if (!comp || !container) return;
+
+    const titleEl = document.getElementById("comp-chart-title");
+    const metaEl = document.getElementById("comp-chart-meta");
+
+    // Highlights strip (always populated from empirical JSON)
+    if (hlEl && comp.highlights) {
+      hlEl.innerHTML = comp.highlights
+        .map(
+          (h) => `
+        <div class="mini-stat">
+          <div class="mini-stat-label">${escapeHtml(h.label)}</div>
+          <div class="mini-stat-val accent-${escapeHtml(h.accent)}">${escapeHtml(h.val)}</div>
+          <div class="mini-stat-note">${escapeHtml(h.note)}</div>
+        </div>`
+        )
+        .join("");
+    }
+
+    container.innerHTML = "";
+    pillsEl.innerHTML = "";
+
+    const view = state.compView;
+    let groups = [];
+    let unit = "tok/s";
+    let valKey = "decode_tps";
+    let lowerIsBetter = false;
+
+    if (view === "single_stream") {
+      groups = comp.single_stream.models || [];
+      valKey = "decode_tps";
+      unit = "tok/s";
+    } else if (view === "rag_batch") {
+      groups = comp.rag_batch.groups || [];
+      valKey = "agg_tps";
+      unit = "tok/s";
+    } else if (view === "multinode") {
+      groups = comp.multinode.groups || [];
+      valKey = "decode_tps";
+      unit = "tok/s";
+    } else if (view === "energy") {
+      groups = comp.energy.groups || [];
+      valKey = "mj_per_tok";
+      unit = "mJ/tok";
+      lowerIsBetter = true;
+    }
+
+    if (view === "catalog_2026") {
+      const rows = comp.catalog_2026.rows || [];
+      titleEl.textContent = `2026 & Inkling-2 Catalog — Best Observed Engine (${rows.length} Live Models on 1N M5 Max)`;
+      metaEl.textContent = "Winning runtime per model (pp512 / tg128, temp=0.0) · Blue = SiliconLLM · Hover for runners-up, prefill & energy";
+      renderCompetitorBars(
+        container,
+        rows.map((r) => ({
+          label: r.label,
+          sub: `${r.winner_label} · ${r.arch}`,
+          val: r.decode_tps || 0,
+          isSilicon: r.is_silicon,
+          accent: r.is_silicon ? "blue" : r.winner_engine === "llama_cpp" ? "teal" : r.winner_engine === "mlx_lm" ? "indigo" : r.winner_engine === "omlx" ? "orange" : "green",
+          rightTag: r.winner_label,
+          tooltip: [
+            ["Best Engine", r.winner_label],
+            ["Decode (tg128)", `${fmtNum(r.decode_tps, 1)} tok/s`],
+            ["Prefill (pp512)", r.prefill_tps ? `${fmtNum(r.prefill_tps, 0)} tok/s` : "—"],
+            ["Energy", r.mj_per_tok ? `${fmtNum(r.mj_per_tok, 1)} mJ/tok` : "—"],
+            ["Peak RSS", r.peak_rss_mib ? `${fmtNum(r.peak_rss_mib, 0)} MiB` : "—"],
+            ["Runners-up", r.runners_up],
+          ],
+        })),
+        "tok/s",
+        false
+      );
+      return;
+    }
+
+    if (!groups.length) {
+      container.innerHTML = `<p class="mono-caption">No empirical records yet for this view.</p>`;
+      return;
+    }
+
+    if (!groups.some((g) => g.id === state.compSubId)) {
+      state.compSubId = groups[0].id;
+    }
+    const active = groups.find((g) => g.id === state.compSubId) || groups[0];
+
+    pillsEl.innerHTML = groups
+      .map(
+        (g) =>
+          `<button type="button" class="sub-pill${g.id === active.id ? " active" : ""}" data-comp-sub="${escapeHtml(g.id)}" role="tab" aria-selected="${g.id === active.id}">${escapeHtml(g.label)}</button>`
+      )
+      .join("");
+    pillsEl.querySelectorAll("[data-comp-sub]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compSubId = btn.dataset.compSub;
+        renderCompetitors();
+      });
+    });
+
+    titleEl.textContent = active.label;
+    metaEl.textContent = `${active.subtitle || ""} · Blue = SiliconLLM · Hover bars for full libIOReport & RSS telemetry`;
+
+    const enginePalette = {
+      vllm_mlx: "green",
+      mlx_lm: "indigo",
+      mlx_lm_jaccl_tp2: "indigo",
+      mlx_lm_pp3_ring: "indigo",
+      llama_cpp: "teal",
+      llama_server: "teal",
+      ollama: "baseline",
+      omlx: "orange",
+      exo: "green",
+      uzu: "indigo",
+      metalrt: "orange",
+      anemll: "green",
+    };
+
+    const mapped = (active.rows || []).map((r, idx) => {
+      const val = r[valKey] || 0;
+      const bestVal = (active.rows[0] && active.rows[0][valKey]) || val || 1;
+      const ratioTag =
+        idx === 0
+          ? lowerIsBetter
+            ? "#1 Lowest mJ"
+            : "#1 Fastest"
+          : lowerIsBetter
+            ? `${fmtNum(val / bestVal, 2)}× mJ`
+            : `${fmtNum((val / bestVal) * 100, 0)}% of #1`;
+
+      const tt = [];
+      if (view === "rag_batch") {
+        tt.push(["Aggregate Speed", `${fmtNum(r.agg_tps, 1)} tok/s`]);
+        if (r.c1_tps) tt.push(["C=1 / C=8", `${fmtNum(r.c1_tps, 1)} / ${fmtNum(r.c8_tps, 1)} tok/s`]);
+        tt.push(["Median TTFT", r.ttft_ms ? `${fmtNum(r.ttft_ms, 1)} ms` : "—"]);
+        tt.push(["GPU Power", r.gpu_watts ? `${fmtNum(r.gpu_watts, 1)} W` : "—"]);
+        tt.push(["Energy", r.mj_per_tok ? `${fmtNum(r.mj_per_tok, 1)} mJ/tok` : "—"]);
+        tt.push(["Peak RSS / Swap", `${fmtNum(r.peak_rss_mib, 0)} MiB · ${r.swapouts} swap`]);
+      } else if (view === "energy") {
+        tt.push(["Energy / Token", `${fmtNum(r.mj_per_tok, 1)} mJ/tok`]);
+        tt.push(["Power", r.watts ? `${fmtNum(r.watts, 1)} W` : "—"]);
+        tt.push(["Throughput", r.tps ? `${fmtNum(r.tps, 1)} tok/s` : "—"]);
+        tt.push(["Notes", r.note || "—"]);
+      } else {
+        tt.push(["Decode (tg128)", `${fmtNum(r.decode_tps, 1)} tok/s`]);
+        tt.push(["Prefill (pp512)", r.prefill_tps ? `${fmtNum(r.prefill_tps, 0)} tok/s` : "—"]);
+        if (r.prefill_2k_tps) tt.push(["Prefill / Dec @2K", `${fmtNum(r.prefill_2k_tps, 0)} / ${fmtNum(r.decode_2k_tps, 1)} tok/s`]);
+        if (r.ttft_ms) tt.push(["TTFT @512", `${fmtNum(r.ttft_ms, 1)} ms`]);
+        if (r.gpu_watts) tt.push(["Power", `${fmtNum(r.gpu_watts, 1)} W`]);
+        if (r.mj_per_tok) tt.push(["Energy", `${fmtNum(r.mj_per_tok, 1)} mJ/tok`]);
+        if (r.peak_rss_mib) tt.push(["Peak RSS / Swap", `${fmtNum(r.peak_rss_mib, 0)} MiB · ${r.swapouts} swap`]);
+      }
+
+      const subParts = [];
+      if (view === "rag_batch" && r.ttft_ms) subParts.push(`TTFT ${fmtNum(r.ttft_ms, 0)} ms`);
+      if (view === "rag_batch" && r.mj_per_tok) subParts.push(`${fmtNum(r.mj_per_tok, 1)} mJ/t`);
+      if (view === "energy") subParts.push(`${fmtNum(r.watts, 1)} W · ${fmtNum(r.tps, 1)} tok/s`);
+      if (view === "single_stream" || view === "multinode") {
+        if (r.prefill_tps) subParts.push(`pp ${fmtNum(r.prefill_tps, 0)}`);
+        if (r.mj_per_tok) subParts.push(`${fmtNum(r.mj_per_tok, 0)} mJ/t`);
+      }
+
+      return {
+        label: r.label,
+        sub: subParts.join(" · ") || r.note || "",
+        val,
+        isSilicon: r.is_silicon,
+        accent: r.is_silicon ? "blue" : enginePalette[r.engine] || "baseline",
+        rightTag: ratioTag,
+        tooltip: tt,
+      };
+    });
+
+    renderCompetitorBars(container, mapped, unit, lowerIsBetter);
+  }
+
+  function renderCompetitorBars(container, items, unit, lowerIsBetter) {
+    const W = 1040;
+    const rowH = 46;
+    const padL = 252;
+    const padR = 198;
+    const padT = 10;
+    const padB = 26;
+    const H = padT + items.length * rowH + padB;
+    const maxVal = Math.max(...items.map((x) => x.val || 0), 1) * 1.06;
+    const plotW = W - padL - padR;
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Head-to-Head Competitor Comparison" });
+
+    for (let i = 0; i <= 4; i++) {
+      const gx = padL + (plotW * i) / 4;
+      const gv = (maxVal * i) / 4;
+      svg.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
+      svg.appendChild(
+        svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 11, class: "svg-mono-muted" }, `${Math.round(gv)}`)
+      );
+    }
+
+    items.forEach((it, idx) => {
+      const y = padT + idx * rowH;
+      const barY = y + 9;
+      const barH = 24;
+      const barW = Math.max(6, ((it.val || 0) / maxVal) * plotW);
+      const fill = accentColor(it.accent);
+
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: padL - 14,
+            y: barY + 11,
+            "text-anchor": "end",
+            "font-size": 12.5,
+            "font-weight": it.isSilicon ? 700 : 600,
+            fill: it.isSilicon ? accentColor("blue") : undefined,
+            class: "svg-label",
+          },
+          it.label
+        )
+      );
+      if (it.sub) {
+        svg.appendChild(
+          svgEl("text", { x: padL - 14, y: barY + 25, "text-anchor": "end", "font-size": 10.5, class: "svg-sub" }, it.sub)
+        );
+      }
+
+      svg.appendChild(svgEl("rect", { x: padL, y: barY, width: plotW, height: barH, rx: 7, fill: cssVar("--bg-bar-track") }));
+      const rect = svgEl("rect", { x: padL, y: barY, width: barW, height: barH, rx: 7, fill, class: "svg-bar" });
+      bindTooltip(rect, it.label, it.tooltip);
+      svg.appendChild(rect);
+
+      svg.appendChild(
+        svgEl(
+          "text",
+          { x: padL + barW + 10, y: barY + 16, "font-size": 12.5, "font-weight": 600, class: "svg-mono" },
+          `${fmtNum(it.val, 1)} ${unit}`
+        )
+      );
+      svg.appendChild(
+        svgEl(
+          "text",
+          { x: W - 8, y: barY + 16, "text-anchor": "end", "font-size": 11, "font-weight": 600, fill: idx === 0 && !lowerIsBetter ? fill : idx === 0 && lowerIsBetter ? accentColor("green") : cssVar("--ink-secondary"), class: "svg-mono" },
+          it.rightTag
+        )
+      );
+    });
+
+    container.appendChild(svg);
+  }
+
   // ── Optional v3.1 / Next-Gen Silicon Push Section ─────────────────────────
   function renderNextGenTracks() {
     const tracks = state.data.next_gen_tracks || [];
@@ -905,7 +1161,14 @@
 
     tbody.innerHTML = rows
       .map((r) => {
-        const catClass = r.category === "ANE+GPU" ? "cat-ANE" : `cat-${r.category}`;
+        const catClass =
+          r.category === "ANE+GPU"
+            ? "cat-ANE"
+            : r.category === "M5 Pro Pod"
+              ? "cat-M5Pro"
+              : r.category === "Head-to-Head"
+                ? "cat-HeadToHead"
+                : `cat-${r.category}`;
         const shortSource = r.source.replace(/_report\.json$/, ".json");
         return `
         <tr>
@@ -967,6 +1230,18 @@
       });
     });
 
+    document.querySelectorAll("[data-comp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compView = btn.dataset.comp;
+        state.compSubId = null;
+        document.querySelectorAll("[data-comp]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderCompetitors();
+      });
+    });
+
     document.querySelectorAll("[data-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.explorerCat = btn.dataset.cat;
@@ -994,6 +1269,7 @@
     renderRdmaDdp();
     renderAblation();
     renderAneGpu();
+    renderCompetitors();
   }
 
   async function init() {

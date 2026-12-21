@@ -1,6 +1,6 @@
 # `SiliconLLM` — Local Open-Weight LLM Runtime & Hybrid Enterprise Reference Stack for Apple Silicon
 
-> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Release `v4.2.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0)** · **`188/188` Automated Tests Passing**
+> **Live Interactive Benchmarks:** **[Apple-HIG Performance Dashboard (GitHub Pages)](https://devinwatson.github.io/silicon-llm/)** · **[Head-to-Head vs. 10 Competitors](docs/HEAD_TO_HEAD_BENCHMARKS.md)** · **[Release `v4.3.0`](https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0)** · **`195/195` Automated Tests Passing**
 >
 > **Architecture Split (2026 Release):**
 > - **Zero-Python Inference, Pure Metal 4 & RDMA Runtimes (`native/libsilicon_engine.dylib`, `native/libmetal4_v4.dylib`, `native/libsilicon_rdma.dylib`, `native/libfast_gptq.dylib`, `native/libane_eagle.dylib`):** Native **C++20 + custom Metal 4 + Hardware `NAX`** decode loop, framework-free pure C++20/ObjC++ **Metal 4 `MPP matmul2d` runtime (`libmetal4_v4.dylib`, zero MLX)** executing full multi-layer prefill AND **`128`-token autoregressive greedy generation (`400.2 tok/s` 1B, `92.9 tok/s` 7B `128/128` bit-exact)** inside ONE `MTLCommandBuffer`, lock-free adaptive **3-Rail Thunderbolt 5 (`240 Gbps`) RDMA** transport (`Silicon3RailGroupImpl`), C++20 `TP=2` sharding + Vocab-Parallel Argmax, fused `FWHT`/`GatedDeltaNet` shaders, and ARMv9 UMA speculative tree drafter with zero Python dispatch during token generation.
@@ -45,6 +45,10 @@
     - **Live `EAGLE-3` on `2x` Mac mini M5 Pro (`TP=2`, `2x TB5`) & Heterogeneous 3-Node (`224 GiB`) Disaggregated Prefill $\to$ Decode (`results/disagg_3node_and_m5pro_eagle3_report.json`):**
       - `nebius/EAGLE3-Llama-3.3-70B-Instruct` on `2x` M5 Pro lifted open prose **`+47.0%`** (`13.87` $\to$ **`20.39 tok/s`**, exact parity; `Tree M=24` hits `24.12 TF = 40.3%` NAX) and Enterprise tasks to **`49.17 tok/s` HIPAA / `42.44` mean (`4.47 tok/sw`, `1,456 mJ/tok`)**.
       - Across the live **3-Node `224 GiB` TB5 Triangle (`Mac Studio M5 Max` Prefill $\to$ `80 Gbps` TB5 RDMA $\to$ `2x` `Mac mini M5 Pro` `TP=2` Decode Pod)**: transferred `Llama-3.3-70B` `L=1024` KV caches achieved **`16/16` (`100%`) EXACT greedy tokens** with ZERO prefill on the Minis for **BOTH Raw BF16 (`320 MiB`, `38.6 ms`) AND `3.765x` `PolarQuant` (`85 MiB`, `10.3 ms` wire, `cos=0.99787`, zero decompression!)**; at `L=16,384` (`5,120` $\to$ `1,360 MiB`), `PolarQuant` cut KV migration **`3.85x` on wire (`593.9` $\to$ `154.1 ms`) / `3.37x` E2E (`176.3 ms`)**; and under live concurrent `Studio 4K` prefill waves (`371.9 tok/s`, `115.5 W`), the `2x` M5 Pro decode pod stayed locked at **`13.59 tok/s` (`0.51%` interference)** with **`62.6x` lower `p99 ITL` (`4,636` $\to$ `74.03 ms`)** and **`167.5x` lower `max ITL` (`12,402` $\to$ `74.04 ms`)** (`188/188` tests passing).
+  - **`v4.3.0` Head-to-Head Competitor Benchmarks (`11` Runtimes · `6` Live Apple M5 Topologies · `30` Model Catalog incl. `Inkling-2`) ([docs/HEAD_TO_HEAD_BENCHMARKS.md](docs/HEAD_TO_HEAD_BENCHMARKS.md), [benchmarks/head_to_head_suite.py](benchmarks/head_to_head_suite.py), [benchmarks/multinode_head_to_head.py](benchmarks/multinode_head_to_head.py)):**
+    - **Apples-to-Apples Telemetry (`0` Swap Across All PASS Runs):** Benchmarked `SiliconLLM` live against `mlx-lm 0.32.3`, `llama.cpp 1.2.0` / `llama-server`, `Ollama 0.40.25`, `vllm-mlx 0.7.0`, `oMLX 0.8.7`, `exo 0.3.70`, `uzu 0.7.15` (Mirai), `MetalRT v0.2.1`, and `ANEMLL` (Core ML ANE) under identical greedy prompts (`pp512`/`pp2048`/`tg128` & `C=1..32` shared-prefix RAG) and uniform `libIOReport` GPU/ANE/Package energy monitoring.
+    - **Where `SiliconLLM` Wins #1:** **`C=32` Shared-Prefix RAG Serving** (`708.7 tok/s` & `239 ms` TTFT on `Qwen2.5-7B`; `586.4 tok/s` & `241 ms` TTFT on `Llama-3.1-8B` — `2.3x` faster than `llama-server` / `oMLX` with `5x–10x` lower TTFT); **Single-Stream `30B MoE` & `70B`** (`158.0 tok/s` on `Qwen3-30B-A3B`, `11.0 tok/s` on `Llama-3.3-70B`); **Multi-Node RDMA MoE Clusters** (**`43.3 tok/s` at `1,140 mJ/tok`** on `2x M5 Max` **`Qwen3-235B-A22B-4bit`** — **`+30.0%`** over `exo 0.3.70` `33.3` & **`+48.8%`** over `mlx-lm/JACCL` `29.1` at nearly half the energy; **`+43.1%` decode / `2.0x` prefill** on `2x M5 Pro` `Qwen3-30B-A3B` `163.8` vs `114.6 tok/s`; **`+53.6%` to `+94.0%`** on `2x M5 Max` `Qwen3-30B-A3B`); and **`3N` Disaggregated (`62.6x` lower `p99 ITL`)**.
+    - **Where Competitors Win (Reported Transparently):** `uzu 0.7.15` leads sub-1B (`470.5 tok/s` decode, `40.6K tok/s` `pp2048`); `MetalRT v0.2.1` leads raw `Llama-3.1-8B` `B=1` decode (`100.0` vs `92.7 tok/s`, though `pp2048` prefill drops to `558.7 tok/s` at `12.6 GiB` RSS); `vllm-mlx 0.7.0` leads `Qwen3-30B-A3B` `C=32` throughput (`385.2` vs `319.8 tok/s`, at `2.17x` higher TTFT); `ANEMLL` leads 1B energy efficiency (`75.7 tok/s` @ `3.7 W`, **`49.4 mJ/tok`** on Core ML ANE); and `llama.cpp 1.2.0` / `mlx-lm 0.32.3` lead bleeding-edge 2026 architecture breadth (`Bienenelfe-Mini`, `ZAYA1.5-8B-Diffusion`, `Gemma-4-31B`, `Ternary-Bonsai-27B`, `Inkling-2-Mini`).
 - **Full Apple Platform & Enterprise Stack:**
   - **Instant `<0.2s` `.safetensors` Checkpoint Reload** (`191 ms` cold load on `7.6B` 3-bit) & portable `M1–M5` C++20/Metal build (`silicon-llm convert | chat | serve | mcp | sizing`).
   - **OpenAI-Compatible HTTP Server (`server.py`) & JSON-RPC 2.0 `stdio` MCP Server (`mcp_server.py`)** streaming live `X-Apple-Silicon-Tok-Per-Sec`, `GPU Watts`, and `mJ/token` headers to Xcode Agentic Coding, Claude Desktop, and enterprise apps.
@@ -189,6 +193,8 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 
 ## Documentation & Deep-Dive Reports
 
+- **[docs/HEAD_TO_HEAD_BENCHMARKS.md](docs/HEAD_TO_HEAD_BENCHMARKS.md)** — Publication-grade head-to-head comparison of `SiliconLLM` vs. `mlx-lm`, `llama.cpp`/`llama-server`, `Ollama`, `vllm-mlx`, `oMLX`, `exo`, `uzu`, `MetalRT`, and `ANEMLL` across 6 live Apple M5 topologies and 30 models (`results/head_to_head_*.json`).
+
 - **[RESULTS.md](RESULTS.md)** — Full `0.5B–1.5B` dense single-stream, `B = 1..32` batched, 4K long-context, and ablation tables (`results/report.json`).
 - **[SCALE_MOE_RESULTS.md](SCALE_MOE_RESULTS.md)** — `7.6B` dense (`Qwen2.5-7B`), `6.9B` 64-expert MoE (`OLMoE-1B-7B`), and `30.5B` 128-expert frontier MoE (`Qwen3-30B-A3B`) benchmarks (`results/scale_moe_report.json`).
 - **[CLUSTER_SIZING.md](CLUSTER_SIZING.md)** — Single-Node (`128 GiB`) vs. Dual-Node `1x/2x/3x` (`240 Gbps`) Thunderbolt 5 Lock-Free RDMA (`Silicon3RailRDMA`) + C++20 `TP=2` sovereign cluster benchmarks across real open-weight `Llama-3.3-70B-Instruct` & `Qwen3-235B-A22B-3bit` (`95.81 GiB`) and up to `133.4 GiB` `70B` `BF16` & `180B` Dense (`results/real_frontier_report.json`, `results/cluster_3xtb5_report.json`).
@@ -201,11 +207,11 @@ swift run silicon-cockpit   # Launches native macOS 27 SwiftUI Sovereign AI Brie
 
 ---
 
-## Running the Verification Suite (`184/184` Automated Tests)
+## Running the Verification Suite (`195/195` Automated Tests)
 
 ```sh
-# Core + Enterprise + Live 2-Node TB5 RDMA + Wave 1–3 & v4.1.0 M5 Pro Pod Suites (176 Python + 8 Swift = 184 tests)
-python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_uma_256gb_frontier.py test_basert_polar.py test_prod_dvfs_server.py test_v33_polish.py test_continuous_batch.py test_m5_pro_mini_pod.py -v
+# Core + Enterprise + Live 2-Node TB5 RDMA + Wave 1–3 + v4.1–v4.3 Head-to-Head Suites (187 Python + 8 Swift = 195 tests)
+python -m unittest test_pillars.py test_silicon_native_lm.py test_enterprise_stack.py test_uma_256gb_frontier.py test_basert_polar.py test_prod_dvfs_server.py test_v33_polish.py test_continuous_batch.py test_m5_pro_mini_pod.py test_v42_breakthroughs.py test_head_to_head_suite.py -v
 for s in test_ane_tree_spec.py test_metal4_fused_nax.py test_mirror_eagle3.py test_silicon_native_v2.py test_native_v2_checkpoint.py test_metal4_v4.py; do python "$s"; done
 SILICON_RUN_2NODE_RDMA_TESTS=1 python -m unittest test_3xtb5_tp.py test_rdma_async_ddp.py -v
 (cd integrations/swift/SiliconLLMKit && swift test --quiet)

@@ -2,11 +2,11 @@
   "meta": {
     "repo": "DevinWatson/silicon-llm",
     "repo_url": "https://github.com/DevinWatson/silicon-llm",
-    "release": "v4.2.0",
-    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0",
-    "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 3-Node 224 GiB TB5 Triangle",
-    "verification_badge": "188/188",
-    "generated_at": "2026-12-19T17:47:50Z",
+    "release": "v4.3.0",
+    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0",
+    "hardware": "2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 4-Node 352 GiB TB5 Mesh",
+    "verification_badge": "195/195",
+    "generated_at": "2026-12-21T01:41:33Z",
     "source_files": [
       "ane_gpu_overlap.json",
       "ane_tree_spec_report.json",
@@ -21,6 +21,9 @@
       "enterprise_report.json",
       "frontier_v2_report.json",
       "fused_polar_cb_report.json",
+      "head_to_head_1n_m5_max.json",
+      "head_to_head_1n_m5_pro.json",
+      "head_to_head_multinode.json",
       "llama70b_fast3bit_report.json",
       "m5_minmax_report.json",
       "m5_nax_precision_report.json",
@@ -1088,6 +1091,1875 @@
       }
     ]
   },
+  "competitors": {
+    "summary": {
+      "total_pass": 277,
+      "total_records": 363,
+      "models_benchmarked": 20,
+      "engines_count": 17,
+      "topologies_count": 6
+    },
+    "single_stream": {
+      "models": [
+        {
+          "id": "qwen3-30b-a3b",
+          "label": "Qwen3-30B-A3B",
+          "subtitle": "MoE 30B / A3B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 158.0,
+              "prefill_tps": 4310.4,
+              "decode_2k_tps": 138.2,
+              "prefill_2k_tps": 3980.0,
+              "ttft_ms": 188.8,
+              "ttft_2k_ms": 776.4,
+              "gpu_watts": 44.5,
+              "mj_per_tok": 351.5,
+              "peak_rss_mib": 16690.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 136.2,
+              "prefill_tps": 3365.5,
+              "decode_2k_tps": 135.6,
+              "prefill_2k_tps": 3006.9,
+              "ttft_ms": 152.1,
+              "ttft_2k_ms": 681.1,
+              "gpu_watts": 31.6,
+              "mj_per_tok": 232.3,
+              "peak_rss_mib": 17672.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 129.8,
+              "prefill_tps": 2865.8,
+              "decode_2k_tps": 117.1,
+              "prefill_2k_tps": 2495.7,
+              "ttft_ms": 291.5,
+              "ttft_2k_ms": 1255.0,
+              "gpu_watts": 50.2,
+              "mj_per_tok": 512.5,
+              "peak_rss_mib": 18342.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 114.4,
+              "prefill_tps": 4253.4,
+              "decode_2k_tps": 106.6,
+              "prefill_2k_tps": 4674.8,
+              "ttft_ms": 193.3,
+              "ttft_2k_ms": 665.9,
+              "gpu_watts": 49.3,
+              "mj_per_tok": 516.3,
+              "peak_rss_mib": 16690.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 108.9,
+              "prefill_tps": 972.1,
+              "decode_2k_tps": 96.8,
+              "prefill_2k_tps": 2434.1,
+              "ttft_ms": 845.5,
+              "ttft_2k_ms": 1272.8,
+              "gpu_watts": 40.8,
+              "mj_per_tok": 657.5,
+              "peak_rss_mib": 16908.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 105.1,
+              "prefill_tps": 3493.1,
+              "decode_2k_tps": 97.2,
+              "prefill_2k_tps": 4490.0,
+              "ttft_ms": 235.3,
+              "ttft_2k_ms": 690.0,
+              "gpu_watts": 38.1,
+              "mj_per_tok": 442.7,
+              "peak_rss_mib": 16990.4,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "llama33-70b",
+          "label": "Llama-3.3-70B",
+          "subtitle": "Dense 70B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 11.0,
+              "prefill_tps": 370.4,
+              "decode_2k_tps": 10.7,
+              "prefill_2k_tps": 384.4,
+              "ttft_ms": 2184.4,
+              "ttft_2k_ms": 7975.8,
+              "gpu_watts": 37.1,
+              "mj_per_tok": 3979.2,
+              "peak_rss_mib": 24313.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 10.7,
+              "prefill_tps": 269.6,
+              "decode_2k_tps": 10.6,
+              "prefill_2k_tps": 262.6,
+              "ttft_ms": 1899.0,
+              "ttft_2k_ms": 7799.0,
+              "gpu_watts": 49.0,
+              "mj_per_tok": 4599.7,
+              "peak_rss_mib": 40373.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 10.6,
+              "prefill_tps": 339.4,
+              "decode_2k_tps": 10.2,
+              "prefill_2k_tps": 370.1,
+              "ttft_ms": 2386.3,
+              "ttft_2k_ms": 8287.4,
+              "gpu_watts": 37.1,
+              "mj_per_tok": 4215.9,
+              "peak_rss_mib": 38193.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 10.5,
+              "prefill_tps": 244.9,
+              "decode_2k_tps": 10.2,
+              "prefill_2k_tps": 255.0,
+              "ttft_ms": 3447.2,
+              "ttft_2k_ms": 12182.7,
+              "gpu_watts": 74.0,
+              "mj_per_tok": 9042.9,
+              "peak_rss_mib": 42140.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 10.4,
+              "prefill_tps": 342.2,
+              "decode_2k_tps": 10.2,
+              "prefill_2k_tps": 364.7,
+              "ttft_ms": 2466.1,
+              "ttft_2k_ms": 8503.2,
+              "gpu_watts": 37.5,
+              "mj_per_tok": 4311.8,
+              "peak_rss_mib": 38458.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 10.3,
+              "prefill_tps": 334.2,
+              "decode_2k_tps": 10.0,
+              "prefill_2k_tps": 357.3,
+              "ttft_ms": 2525.6,
+              "ttft_2k_ms": 8680.0,
+              "gpu_watts": 37.5,
+              "mj_per_tok": 4351.3,
+              "peak_rss_mib": 38508.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "decode_tps": 7.9,
+              "prefill_tps": 258.8,
+              "decode_2k_tps": 4.6,
+              "prefill_2k_tps": 237.8,
+              "ttft_ms": 3126.4,
+              "ttft_2k_ms": 12895.5,
+              "gpu_watts": 41.2,
+              "mj_per_tok": 6246.7,
+              "peak_rss_mib": 8191.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "qwen25-7b",
+          "label": "Qwen2.5-7B",
+          "subtitle": "Dense 7B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 98.6,
+              "prefill_tps": 3594.4,
+              "decode_2k_tps": 97.8,
+              "prefill_2k_tps": 3661.1,
+              "ttft_ms": 228.2,
+              "ttft_2k_ms": 848.0,
+              "gpu_watts": 39.8,
+              "mj_per_tok": 488.6,
+              "peak_rss_mib": 4340.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 93.3,
+              "prefill_tps": 3711.7,
+              "decode_2k_tps": 94.6,
+              "prefill_2k_tps": 3546.0,
+              "ttft_ms": 219.3,
+              "ttft_2k_ms": 871.4,
+              "gpu_watts": 38.4,
+              "mj_per_tok": 482.2,
+              "peak_rss_mib": 4337.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 93.1,
+              "prefill_tps": 3202.1,
+              "decode_2k_tps": 87.5,
+              "prefill_2k_tps": 3668.7,
+              "ttft_ms": 263.3,
+              "ttft_2k_ms": 850.2,
+              "gpu_watts": 39.5,
+              "mj_per_tok": 515.0,
+              "peak_rss_mib": 4575.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 90.6,
+              "prefill_tps": 3070.0,
+              "decode_2k_tps": 85.9,
+              "prefill_2k_tps": 3729.3,
+              "ttft_ms": 274.6,
+              "ttft_2k_ms": 836.3,
+              "gpu_watts": 39.4,
+              "mj_per_tok": 532.2,
+              "peak_rss_mib": 4647.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 88.7,
+              "prefill_tps": 2579.1,
+              "decode_2k_tps": 92.4,
+              "prefill_2k_tps": 2563.8,
+              "ttft_ms": 198.5,
+              "ttft_2k_ms": 798.8,
+              "gpu_watts": 51.7,
+              "mj_per_tok": 582.9,
+              "peak_rss_mib": 4622.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 83.8,
+              "prefill_tps": 2427.1,
+              "decode_2k_tps": 81.9,
+              "prefill_2k_tps": 2276.3,
+              "ttft_ms": 351.7,
+              "ttft_2k_ms": 1381.5,
+              "gpu_watts": 58.0,
+              "mj_per_tok": 870.8,
+              "peak_rss_mib": 4947.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "decode_tps": 42.8,
+              "prefill_tps": 2662.8,
+              "decode_2k_tps": 17.6,
+              "prefill_2k_tps": 2330.2,
+              "ttft_ms": 305.7,
+              "ttft_2k_ms": 1326.1,
+              "gpu_watts": 31.0,
+              "mj_per_tok": 811.8,
+              "peak_rss_mib": 8381.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "llama31-8b",
+          "label": "Llama-3.1-8B",
+          "subtitle": "Dense 8B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "metalrt",
+              "label": "MetalRT v0.2.1",
+              "is_silicon": false,
+              "decode_tps": 100.0,
+              "prefill_tps": 888.4,
+              "decode_2k_tps": 89.9,
+              "prefill_2k_tps": 558.7,
+              "ttft_ms": 935.4,
+              "ttft_2k_ms": 5733.1,
+              "gpu_watts": 48.3,
+              "mj_per_tok": 852.7,
+              "peak_rss_mib": 12600.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 92.7,
+              "prefill_tps": 3658.6,
+              "decode_2k_tps": 87.9,
+              "prefill_2k_tps": 3352.5,
+              "ttft_ms": 221.1,
+              "ttft_2k_ms": 914.5,
+              "gpu_watts": 35.0,
+              "mj_per_tok": 446.9,
+              "peak_rss_mib": 4643.6,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 92.5,
+              "prefill_tps": 3198.7,
+              "decode_2k_tps": 87.1,
+              "prefill_2k_tps": 3118.3,
+              "ttft_ms": 263.9,
+              "ttft_2k_ms": 994.4,
+              "gpu_watts": 35.5,
+              "mj_per_tok": 465.2,
+              "peak_rss_mib": 4813.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 89.5,
+              "prefill_tps": 2989.0,
+              "decode_2k_tps": 80.9,
+              "prefill_2k_tps": 3591.0,
+              "ttft_ms": 272.3,
+              "ttft_2k_ms": 857.0,
+              "gpu_watts": 36.0,
+              "mj_per_tok": 487.4,
+              "peak_rss_mib": 4644.4,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 88.9,
+              "prefill_tps": 2864.1,
+              "decode_2k_tps": 81.0,
+              "prefill_2k_tps": 3204.0,
+              "ttft_ms": 294.7,
+              "ttft_2k_ms": 967.9,
+              "gpu_watts": 36.8,
+              "mj_per_tok": 504.8,
+              "peak_rss_mib": 4962.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 86.4,
+              "prefill_tps": 2496.1,
+              "decode_2k_tps": 86.8,
+              "prefill_2k_tps": 2414.2,
+              "ttft_ms": 205.1,
+              "ttft_2k_ms": 848.3,
+              "gpu_watts": 48.5,
+              "mj_per_tok": 561.2,
+              "peak_rss_mib": 4893.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 84.8,
+              "prefill_tps": 2170.1,
+              "decode_2k_tps": 80.0,
+              "prefill_2k_tps": 2227.5,
+              "ttft_ms": 392.9,
+              "ttft_2k_ms": 1404.5,
+              "gpu_watts": 57.8,
+              "mj_per_tok": 872.0,
+              "peak_rss_mib": 5478.4,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "decode_tps": 39.4,
+              "prefill_tps": 2581.4,
+              "decode_2k_tps": 15.8,
+              "prefill_2k_tps": 2168.0,
+              "ttft_ms": 313.4,
+              "ttft_2k_ms": 1414.2,
+              "gpu_watts": 30.6,
+              "mj_per_tok": 858.9,
+              "peak_rss_mib": 4615.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "phi4-14b",
+          "label": "Phi-4-14B",
+          "subtitle": "Dense 14B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 51.3,
+              "prefill_tps": 1738.4,
+              "decode_2k_tps": 49.5,
+              "prefill_2k_tps": 1808.1,
+              "ttft_ms": 471.1,
+              "ttft_2k_ms": 1702.2,
+              "gpu_watts": 33.6,
+              "mj_per_tok": 791.7,
+              "peak_rss_mib": 8064.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 48.2,
+              "prefill_tps": 1643.3,
+              "decode_2k_tps": 45.2,
+              "prefill_2k_tps": 1749.0,
+              "ttft_ms": 496.0,
+              "ttft_2k_ms": 1756.5,
+              "gpu_watts": 33.9,
+              "mj_per_tok": 836.9,
+              "peak_rss_mib": 8242.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 47.6,
+              "prefill_tps": 1593.8,
+              "decode_2k_tps": 44.9,
+              "prefill_2k_tps": 1787.7,
+              "ttft_ms": 511.4,
+              "ttft_2k_ms": 1718.5,
+              "gpu_watts": 42.8,
+              "mj_per_tok": 1075.6,
+              "peak_rss_mib": 8380.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 45.5,
+              "prefill_tps": 1134.6,
+              "decode_2k_tps": 42.2,
+              "prefill_2k_tps": 1244.2,
+              "ttft_ms": 730.8,
+              "ttft_2k_ms": 2495.6,
+              "gpu_watts": 61.5,
+              "mj_per_tok": 1719.0,
+              "peak_rss_mib": 9673.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 45.3,
+              "prefill_tps": 1356.0,
+              "decode_2k_tps": 46.7,
+              "prefill_2k_tps": 1306.9,
+              "ttft_ms": 377.6,
+              "ttft_2k_ms": 1567.1,
+              "gpu_watts": 52.9,
+              "mj_per_tok": 1167.7,
+              "peak_rss_mib": 8784.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "llama32-1b",
+          "label": "Llama-3.2-1B",
+          "subtitle": "Dense 1B · GPU vs Core ML ANE",
+          "rows": [
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 417.4,
+              "prefill_tps": 17415.5,
+              "decode_2k_tps": 359.1,
+              "prefill_2k_tps": 22033.9,
+              "ttft_ms": 48.2,
+              "ttft_2k_ms": 142.4,
+              "gpu_watts": 29.6,
+              "mj_per_tok": 91.5,
+              "peak_rss_mib": 991.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 398.9,
+              "prefill_tps": 17804.6,
+              "decode_2k_tps": 344.0,
+              "prefill_2k_tps": 20747.7,
+              "ttft_ms": 45.4,
+              "ttft_2k_ms": 147.8,
+              "gpu_watts": 29.6,
+              "mj_per_tok": 93.5,
+              "peak_rss_mib": 993.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 395.1,
+              "prefill_tps": 16415.8,
+              "decode_2k_tps": 341.0,
+              "prefill_2k_tps": 17883.8,
+              "ttft_ms": 51.4,
+              "ttft_2k_ms": 173.4,
+              "gpu_watts": 30.8,
+              "mj_per_tok": 96.9,
+              "peak_rss_mib": 1164.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 382.9,
+              "prefill_tps": 14753.9,
+              "decode_2k_tps": 360.9,
+              "prefill_2k_tps": 9910.5,
+              "ttft_ms": 57.2,
+              "ttft_2k_ms": 312.9,
+              "gpu_watts": 90.9,
+              "mj_per_tok": 300.1,
+              "peak_rss_mib": 1306.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 354.1,
+              "prefill_tps": 13756.8,
+              "decode_2k_tps": 286.1,
+              "prefill_2k_tps": 13654.8,
+              "ttft_ms": 65.7,
+              "ttft_2k_ms": 234.1,
+              "gpu_watts": 43.4,
+              "mj_per_tok": 152.0,
+              "peak_rss_mib": 1171.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 352.5,
+              "prefill_tps": 16283.8,
+              "decode_2k_tps": 371.8,
+              "prefill_2k_tps": 15045.7,
+              "ttft_ms": 31.4,
+              "ttft_2k_ms": 136.1,
+              "gpu_watts": 34.5,
+              "mj_per_tok": 97.9,
+              "peak_rss_mib": 959.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "decode_tps": 147.6,
+              "prefill_tps": 15885.2,
+              "decode_2k_tps": 59.4,
+              "prefill_2k_tps": 14164.3,
+              "ttft_ms": 50.9,
+              "ttft_2k_ms": 216.5,
+              "gpu_watts": 27.3,
+              "mj_per_tok": 200.2,
+              "peak_rss_mib": 1620.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "anemll",
+              "label": "ANEMLL (Core ML ANE)",
+              "is_silicon": false,
+              "decode_tps": 75.7,
+              "prefill_tps": 1249.2,
+              "decode_2k_tps": null,
+              "prefill_2k_tps": null,
+              "ttft_ms": 373.8,
+              "ttft_2k_ms": null,
+              "gpu_watts": 3.7,
+              "mj_per_tok": 49.4,
+              "peak_rss_mib": 131.5,
+              "swapouts": 0,
+              "note": "pp256 ANE"
+            }
+          ]
+        },
+        {
+          "id": "qwen3-0.6b",
+          "label": "Qwen3-0.6B",
+          "subtitle": "Dense 0.6B · Sub-1B Showcase",
+          "rows": [
+            {
+              "engine": "uzu",
+              "label": "uzu 0.7.15 (Mirai)",
+              "is_silicon": false,
+              "decode_tps": 470.5,
+              "prefill_tps": 32832.1,
+              "decode_2k_tps": 444.0,
+              "prefill_2k_tps": 40570.4,
+              "ttft_ms": 25.1,
+              "ttft_2k_ms": 76.4,
+              "gpu_watts": 30.1,
+              "mj_per_tok": 81.8,
+              "peak_rss_mib": 752.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 437.9,
+              "prefill_tps": 20972.8,
+              "decode_2k_tps": 264.9,
+              "prefill_2k_tps": 24986.7,
+              "ttft_ms": 38.8,
+              "ttft_2k_ms": 123.7,
+              "gpu_watts": 26.9,
+              "mj_per_tok": 77.2,
+              "peak_rss_mib": 625.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 426.0,
+              "prefill_tps": 24207.8,
+              "decode_2k_tps": 354.7,
+              "prefill_2k_tps": 27830.5,
+              "ttft_ms": 35.5,
+              "ttft_2k_ms": 115.1,
+              "gpu_watts": 25.2,
+              "mj_per_tok": 74.2,
+              "peak_rss_mib": 627.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 422.0,
+              "prefill_tps": 20431.2,
+              "decode_2k_tps": 415.8,
+              "prefill_2k_tps": 17356.9,
+              "ttft_ms": 25.1,
+              "ttft_2k_ms": 118.0,
+              "gpu_watts": 22.4,
+              "mj_per_tok": 53.1,
+              "peak_rss_mib": 599.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 409.6,
+              "prefill_tps": 17622.0,
+              "decode_2k_tps": 369.8,
+              "prefill_2k_tps": 23227.0,
+              "ttft_ms": 46.6,
+              "ttft_2k_ms": 133.4,
+              "gpu_watts": 28.3,
+              "mj_per_tok": 88.9,
+              "peak_rss_mib": 812.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "metalrt",
+              "label": "MetalRT v0.2.1",
+              "is_silicon": false,
+              "decode_tps": 398.3,
+              "prefill_tps": 2902.9,
+              "decode_2k_tps": 258.7,
+              "prefill_2k_tps": 1476.2,
+              "ttft_ms": 288.0,
+              "ttft_2k_ms": 2189.5,
+              "gpu_watts": 32.8,
+              "mj_per_tok": 166.8,
+              "peak_rss_mib": 1247.6,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 317.8,
+              "prefill_tps": 17646.5,
+              "decode_2k_tps": 319.1,
+              "prefill_2k_tps": 9396.6,
+              "ttft_ms": 46.6,
+              "ttft_2k_ms": 329.7,
+              "gpu_watts": 26.3,
+              "mj_per_tok": 100.8,
+              "peak_rss_mib": 971.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 311.9,
+              "prefill_tps": 14899.1,
+              "decode_2k_tps": 284.6,
+              "prefill_2k_tps": 13084.3,
+              "ttft_ms": 60.8,
+              "ttft_2k_ms": 251.5,
+              "gpu_watts": 31.2,
+              "mj_per_tok": 123.9,
+              "peak_rss_mib": 1071.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "relic-y2k-20b",
+          "label": "Relic-Y2K-20B",
+          "subtitle": "Dense 20B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 35.5,
+              "prefill_tps": 1157.9,
+              "decode_2k_tps": 34.4,
+              "prefill_2k_tps": 1245.5,
+              "ttft_ms": 750.9,
+              "ttft_2k_ms": 2617.1,
+              "gpu_watts": 52.9,
+              "mj_per_tok": 1816.5,
+              "peak_rss_mib": 11206.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 35.5,
+              "prefill_tps": 1184.2,
+              "decode_2k_tps": 32.6,
+              "prefill_2k_tps": 1195.3,
+              "ttft_ms": 732.1,
+              "ttft_2k_ms": 2723.1,
+              "gpu_watts": 54.8,
+              "mj_per_tok": 1861.8,
+              "peak_rss_mib": 11479.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "decode_tps": 35.4,
+              "prefill_tps": 1232.7,
+              "decode_2k_tps": 34.0,
+              "prefill_2k_tps": 1252.2,
+              "ttft_ms": 696.0,
+              "ttft_2k_ms": 2592.2,
+              "gpu_watts": 54.9,
+              "mj_per_tok": 1855.3,
+              "peak_rss_mib": 11185.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 35.3,
+              "prefill_tps": 1189.6,
+              "decode_2k_tps": 32.4,
+              "prefill_2k_tps": 1219.4,
+              "ttft_ms": 728.8,
+              "ttft_2k_ms": 2669.2,
+              "gpu_watts": 52.8,
+              "mj_per_tok": 1802.9,
+              "peak_rss_mib": 11498.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 27.5,
+              "prefill_tps": 808.4,
+              "decode_2k_tps": 26.7,
+              "prefill_2k_tps": 795.4,
+              "ttft_ms": 1115.0,
+              "ttft_2k_ms": 4151.9,
+              "gpu_watts": 52.7,
+              "mj_per_tok": 2375.0,
+              "peak_rss_mib": 15128.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "gemma4-31b",
+          "label": "Gemma-4-31B",
+          "subtitle": "Dense 31B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 22.9,
+              "prefill_tps": 740.2,
+              "decode_2k_tps": 22.2,
+              "prefill_2k_tps": 692.7,
+              "ttft_ms": 1139.8,
+              "ttft_2k_ms": 4540.6,
+              "gpu_watts": 57.9,
+              "mj_per_tok": 3061.8,
+              "peak_rss_mib": 16946.6,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 22.3,
+              "prefill_tps": 584.6,
+              "decode_2k_tps": 20.6,
+              "prefill_2k_tps": 638.5,
+              "ttft_ms": 1435.1,
+              "ttft_2k_ms": 4916.4,
+              "gpu_watts": 49.2,
+              "mj_per_tok": 2751.5,
+              "peak_rss_mib": 20262.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 22.1,
+              "prefill_tps": 671.1,
+              "decode_2k_tps": 21.4,
+              "prefill_2k_tps": 727.1,
+              "ttft_ms": 1254.6,
+              "ttft_2k_ms": 4321.4,
+              "gpu_watts": 48.7,
+              "mj_per_tok": 2673.5,
+              "peak_rss_mib": 18609.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        }
+      ]
+    },
+    "rag_batch": {
+      "groups": [
+        {
+          "id": "qwen25-7b_batch_c32_rag",
+          "label": "Qwen2.5-7B (1N Max · C=32)",
+          "subtitle": "C=32 Shared-Prefix RAG",
+          "rows": [
+            {
+              "engine": "siliconllm_server_cb",
+              "label": "SiliconLLM Server (CB+Radix)",
+              "is_silicon": true,
+              "agg_tps": 708.7,
+              "c1_tps": 71.8,
+              "c8_tps": 363.1,
+              "ttft_ms": 239.3,
+              "gpu_watts": 54.5,
+              "mj_per_tok": 77.7,
+              "peak_rss_mib": 4365.7,
+              "swapouts": 0
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "agg_tps": 677.3,
+              "c1_tps": 90.0,
+              "c8_tps": 400.7,
+              "ttft_ms": 415.6,
+              "gpu_watts": 51.3,
+              "mj_per_tok": 76.9,
+              "peak_rss_mib": 4657.1,
+              "swapouts": 0
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "agg_tps": 310.3,
+              "c1_tps": 81.7,
+              "c8_tps": 234.6,
+              "ttft_ms": 1780.5,
+              "gpu_watts": 41.3,
+              "mj_per_tok": 133.7,
+              "peak_rss_mib": 4636.6,
+              "swapouts": 0
+            },
+            {
+              "engine": "llama_server",
+              "label": "llama-server 1.2.0",
+              "is_silicon": false,
+              "agg_tps": 301.9,
+              "c1_tps": 85.1,
+              "c8_tps": 120.5,
+              "ttft_ms": 1226.6,
+              "gpu_watts": 67.7,
+              "mj_per_tok": 225.7,
+              "peak_rss_mib": 7022.5,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "llama31-8b_batch_c32_rag",
+          "label": "Llama-3.1-8B (1N Max · C=32)",
+          "subtitle": "C=32 Shared-Prefix RAG",
+          "rows": [
+            {
+              "engine": "siliconllm_server_cb",
+              "label": "SiliconLLM Server (CB+Radix)",
+              "is_silicon": true,
+              "agg_tps": 586.4,
+              "c1_tps": 69.8,
+              "c8_tps": 355.7,
+              "ttft_ms": 241.1,
+              "gpu_watts": 47.7,
+              "mj_per_tok": 82.6,
+              "peak_rss_mib": 4674.5,
+              "swapouts": 0
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "agg_tps": 539.8,
+              "c1_tps": 81.2,
+              "c8_tps": 339.1,
+              "ttft_ms": 531.2,
+              "gpu_watts": 46.1,
+              "mj_per_tok": 86.5,
+              "peak_rss_mib": 4971.0,
+              "swapouts": 0
+            },
+            {
+              "engine": "llama_server",
+              "label": "llama-server 1.2.0",
+              "is_silicon": false,
+              "agg_tps": 337.4,
+              "c1_tps": 81.7,
+              "c8_tps": 116.7,
+              "ttft_ms": 855.9,
+              "gpu_watts": 67.8,
+              "mj_per_tok": 202.2,
+              "peak_rss_mib": 10721.7,
+              "swapouts": 0
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "agg_tps": 216.7,
+              "c1_tps": 72.3,
+              "c8_tps": 225.3,
+              "ttft_ms": 2520.9,
+              "gpu_watts": 36.1,
+              "mj_per_tok": 167.1,
+              "peak_rss_mib": 4915.8,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "qwen3-30b-a3b_batch_c32_rag",
+          "label": "Qwen3-30B-A3B (1N Max · C=32)",
+          "subtitle": "C=32 Shared-Prefix RAG",
+          "rows": [
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "agg_tps": 385.2,
+              "c1_tps": 101.0,
+              "c8_tps": 257.9,
+              "ttft_ms": 567.9,
+              "gpu_watts": 60.2,
+              "mj_per_tok": 157.3,
+              "peak_rss_mib": 17005.0,
+              "swapouts": 0
+            },
+            {
+              "engine": "llama_server",
+              "label": "llama-server 1.2.0",
+              "is_silicon": false,
+              "agg_tps": 338.8,
+              "c1_tps": 118.7,
+              "c8_tps": 139.9,
+              "ttft_ms": 1836.0,
+              "gpu_watts": 62.8,
+              "mj_per_tok": 186.1,
+              "peak_rss_mib": 22095.1,
+              "swapouts": 0
+            },
+            {
+              "engine": "siliconllm_server_cb",
+              "label": "SiliconLLM Server (CB+Radix)",
+              "is_silicon": true,
+              "agg_tps": 319.8,
+              "c1_tps": 79.8,
+              "c8_tps": 207.4,
+              "ttft_ms": 261.2,
+              "gpu_watts": 59.5,
+              "mj_per_tok": 187.8,
+              "peak_rss_mib": 16669.8,
+              "swapouts": 0
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "agg_tps": 164.9,
+              "c1_tps": 86.9,
+              "c8_tps": 169.8,
+              "ttft_ms": 3600.5,
+              "gpu_watts": 48.2,
+              "mj_per_tok": 292.6,
+              "peak_rss_mib": 16954.8,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "qwen25-7b_batch_c16_rag",
+          "label": "Qwen2.5-7B (1N Pro · C=16)",
+          "subtitle": "C=16 Shared-Prefix RAG (48 GiB Mini)",
+          "rows": [
+            {
+              "engine": "siliconllm_server_cb",
+              "label": "SiliconLLM Server (CB+Radix)",
+              "is_silicon": true,
+              "agg_tps": 409.6,
+              "c1_tps": 58.2,
+              "c8_tps": 262.2,
+              "ttft_ms": 158.3,
+              "gpu_watts": 28.7,
+              "mj_per_tok": 71.3,
+              "peak_rss_mib": 4358.2,
+              "swapouts": 0
+            },
+            {
+              "engine": "llama_server",
+              "label": "llama-server 1.2.0",
+              "is_silicon": false,
+              "agg_tps": 191.6,
+              "c1_tps": 54.9,
+              "c8_tps": 66.3,
+              "ttft_ms": 994.7,
+              "gpu_watts": 31.7,
+              "mj_per_tok": 167.1,
+              "peak_rss_mib": 6498.5,
+              "swapouts": 0
+            }
+          ]
+        }
+      ]
+    },
+    "multinode": {
+      "groups": [
+        {
+          "id": "2n_max_235b",
+          "label": "2× M5 Max · 235B MoE",
+          "subtitle": "2n_m5_max_1xtb5 · Qwen3-235B-A22B-4bit (132 GiB, 1× TB5 RDMA)",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2",
+              "is_silicon": true,
+              "decode_tps": 43.3,
+              "prefill_tps": 523.8,
+              "decode_2k_tps": 41.1,
+              "prefill_2k_tps": 835.5,
+              "gpu_watts": 49.4,
+              "mj_per_tok": 1140.3,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (exo-0.3.70-tensor-mlxjaccl)",
+              "is_silicon": false,
+              "decode_tps": 33.3,
+              "prefill_tps": 830.6,
+              "decode_2k_tps": 31.8,
+              "prefill_2k_tps": 1073.8,
+              "gpu_watts": 137.2,
+              "mj_per_tok": 4114.2,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2",
+              "is_silicon": false,
+              "decode_tps": 29.1,
+              "prefill_tps": 939.8,
+              "decode_2k_tps": 28.5,
+              "prefill_2k_tps": 1068.4,
+              "gpu_watts": 62.2,
+              "mj_per_tok": 2135.9,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "2n_max_30b",
+          "label": "2× M5 Max · 30B MoE",
+          "subtitle": "2n_m5_max_1xtb5 · Qwen3-30B-A3B-4bit (1× TB5 RDMA)",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2",
+              "is_silicon": true,
+              "decode_tps": 147.3,
+              "prefill_tps": 5065.4,
+              "decode_2k_tps": 151.5,
+              "prefill_2k_tps": 5177.2,
+              "gpu_watts": 48.3,
+              "mj_per_tok": 327.8,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (exo-0.3.70-tensor-mlxjaccl)",
+              "is_silicon": false,
+              "decode_tps": 95.9,
+              "prefill_tps": 4039.4,
+              "decode_2k_tps": 94.7,
+              "prefill_2k_tps": 5770.7,
+              "gpu_watts": 47.7,
+              "mj_per_tok": 497.2,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2",
+              "is_silicon": false,
+              "decode_tps": 88.0,
+              "prefill_tps": 4066.6,
+              "decode_2k_tps": 78.1,
+              "prefill_2k_tps": 5522.3,
+              "gpu_watts": 38.1,
+              "mj_per_tok": 433.1,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "2n_pro_30b",
+          "label": "2× M5 Pro · 30B MoE",
+          "subtitle": "2n_m5_pro_2xtb5 · Qwen3-30B-A3B-4bit (2× 80 Gbps TB5 RDMA)",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2",
+              "is_silicon": true,
+              "decode_tps": 163.8,
+              "prefill_tps": 3885.3,
+              "decode_2k_tps": 148.6,
+              "prefill_2k_tps": 3982.9,
+              "gpu_watts": 37.5,
+              "mj_per_tok": 228.9,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2",
+              "is_silicon": false,
+              "decode_tps": 114.6,
+              "prefill_tps": 3068.3,
+              "decode_2k_tps": 106.5,
+              "prefill_2k_tps": 4377.6,
+              "gpu_watts": 31.3,
+              "mj_per_tok": 273.6,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (exo-0.3.70-tensor-mlxjaccl)",
+              "is_silicon": false,
+              "decode_tps": 114.5,
+              "prefill_tps": 1942.2,
+              "decode_2k_tps": 106.6,
+              "prefill_2k_tps": 3181.6,
+              "gpu_watts": 34.9,
+              "mj_per_tok": 305.0,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "2n_max_70b",
+          "label": "2× M5 Max · 70B",
+          "subtitle": "2n_m5_max_1xtb5 · Llama-3.3-70B-4bit (1× TB5 RDMA)",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2",
+              "is_silicon": true,
+              "decode_tps": 20.2,
+              "prefill_tps": 591.9,
+              "decode_2k_tps": 19.6,
+              "prefill_2k_tps": 613.9,
+              "gpu_watts": 70.5,
+              "mj_per_tok": 3495.6,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (exo-0.3.70-tensor-mlxjaccl)",
+              "is_silicon": false,
+              "decode_tps": 18.9,
+              "prefill_tps": 527.0,
+              "decode_2k_tps": 18.1,
+              "prefill_2k_tps": 584.5,
+              "gpu_watts": 67.1,
+              "mj_per_tok": 3547.1,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2",
+              "is_silicon": false,
+              "decode_tps": 18.8,
+              "prefill_tps": 542.9,
+              "decode_2k_tps": 18.6,
+              "prefill_2k_tps": 584.4,
+              "gpu_watts": 68.8,
+              "mj_per_tok": 3655.8,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "2n_pro_70b",
+          "label": "2× M5 Pro · 70B",
+          "subtitle": "2n_m5_pro_2xtb5 · Llama-3.3-70B-4bit (96 GiB, 2× TB5 RDMA)",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2",
+              "is_silicon": true,
+              "decode_tps": 13.6,
+              "prefill_tps": 377.8,
+              "decode_2k_tps": 13.2,
+              "prefill_2k_tps": 328.5,
+              "gpu_watts": 43.4,
+              "mj_per_tok": 3194.9,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2",
+              "is_silicon": false,
+              "decode_tps": 13.4,
+              "prefill_tps": 310.1,
+              "decode_2k_tps": 12.9,
+              "prefill_2k_tps": 284.3,
+              "gpu_watts": 38.9,
+              "mj_per_tok": 2898.3,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (exo-0.3.70-tensor-mlxjaccl)",
+              "is_silicon": false,
+              "decode_tps": 13.2,
+              "prefill_tps": 340.8,
+              "decode_2k_tps": 12.8,
+              "prefill_2k_tps": 325.0,
+              "gpu_watts": 113.6,
+              "mj_per_tok": 8615.2,
+              "swapouts": 0
+            }
+          ]
+        },
+        {
+          "id": "3n_4n_70b",
+          "label": "3N & 4N · 70B Cluster",
+          "subtitle": "3N (224 GiB Triangle) & 4N (352 GiB Mega-Cluster) · Llama-3.3-70B",
+          "rows": [
+            {
+              "engine": "siliconllm_disagg_3n",
+              "label": "SiliconLLM Disagg PolarKV (3N)",
+              "is_silicon": true,
+              "decode_tps": 13.6,
+              "prefill_tps": 370.4,
+              "decode_2k_tps": 13.2,
+              "prefill_2k_tps": 384.4,
+              "gpu_watts": 43.4,
+              "mj_per_tok": 3195.0,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (3N)",
+              "is_silicon": false,
+              "decode_tps": 8.5,
+              "prefill_tps": 259.2,
+              "decode_2k_tps": 8.3,
+              "prefill_2k_tps": 269.1,
+              "gpu_watts": 66.1,
+              "mj_per_tok": 7759.1,
+              "swapouts": 0
+            },
+            {
+              "engine": "exo",
+              "label": "exo 0.3.70 (4N)",
+              "is_silicon": false,
+              "decode_tps": 7.3,
+              "prefill_tps": 192.9,
+              "decode_2k_tps": 6.7,
+              "prefill_2k_tps": 212.8,
+              "gpu_watts": 88.1,
+              "mj_per_tok": 12041.0,
+              "swapouts": 0
+            },
+            {
+              "engine": "mlx_lm_pp3_ring",
+              "label": "mlx-lm PP=3 Ring (3N)",
+              "is_silicon": false,
+              "decode_tps": 4.6,
+              "prefill_tps": 122.2,
+              "decode_2k_tps": 5.0,
+              "prefill_2k_tps": 121.2,
+              "gpu_watts": 27.7,
+              "mj_per_tok": 6031.4,
+              "swapouts": 0
+            },
+            {
+              "engine": "siliconllm_pp4_weighted",
+              "label": "SiliconLLM PP=4 Weighted (4N)",
+              "is_silicon": true,
+              "decode_tps": 3.6,
+              "prefill_tps": 81.7,
+              "decode_2k_tps": 4.2,
+              "prefill_2k_tps": 111.2,
+              "gpu_watts": 25.1,
+              "mj_per_tok": 7038.1,
+              "swapouts": 0
+            }
+          ]
+        }
+      ]
+    },
+    "catalog_2026": {
+      "rows": [
+        {
+          "id": "bienenelfe-mini",
+          "label": "Bienenelfe-Mini (6B)",
+          "arch": "bienenelfe1",
+          "winner_engine": "llama_cpp",
+          "winner_label": "llama.cpp 1.2.0",
+          "is_silicon": false,
+          "decode_tps": 190.4,
+          "prefill_tps": 7018.3,
+          "mj_per_tok": 95.1,
+          "peak_rss_mib": 7729.5,
+          "runners_up": "Ollama 0.40.25 (170.4)"
+        },
+        {
+          "id": "minicpm5-15b-a25b",
+          "label": "MiniCPM5-15B-A2.5B",
+          "arch": "minicpm5_moe",
+          "winner_engine": "omlx",
+          "winner_label": "oMLX 0.8.7",
+          "is_silicon": false,
+          "decode_tps": 123.5,
+          "prefill_tps": 1558.0,
+          "mj_per_tok": 363.2,
+          "peak_rss_mib": 9379.6,
+          "runners_up": "Sole compatible runtime"
+        },
+        {
+          "id": "zaya15-8b-diffusion",
+          "label": "ZAYA1.5-8B-Diffusion",
+          "arch": "zaya diffusion",
+          "winner_engine": "llama_cpp",
+          "winner_label": "llama.cpp 1.2.0",
+          "is_silicon": false,
+          "decode_tps": 113.6,
+          "prefill_tps": 6540.1,
+          "mj_per_tok": 190.1,
+          "peak_rss_mib": 5563.5,
+          "runners_up": "Ollama 0.40.25 (102.5)"
+        },
+        {
+          "id": "llama31-8b",
+          "label": "Llama-3.1-8B-Instruct",
+          "arch": "llama",
+          "winner_engine": "metalrt",
+          "winner_label": "MetalRT v0.2.1",
+          "is_silicon": false,
+          "decode_tps": 100.0,
+          "prefill_tps": 888.4,
+          "mj_per_tok": 852.7,
+          "peak_rss_mib": 12600.9,
+          "runners_up": "SiliconLLM C++20 (92.7), oMLX 0.8.7 (92.5)"
+        },
+        {
+          "id": "llama3-8b",
+          "label": "Meta-Llama-3-8B",
+          "arch": "llama",
+          "winner_engine": "siliconllm_cpp",
+          "winner_label": "SiliconLLM C++20",
+          "is_silicon": true,
+          "decode_tps": 92.6,
+          "prefill_tps": 3188.7,
+          "mj_per_tok": 455.6,
+          "peak_rss_mib": 5254.5,
+          "runners_up": "oMLX 0.8.7 (91.1), vllm-mlx 0.7.0 (88.4)"
+        },
+        {
+          "id": "nanbeige43-3b",
+          "label": "Nanbeige4.3-3B",
+          "arch": "nanbeige",
+          "winner_engine": "llama_cpp",
+          "winner_label": "llama.cpp 1.2.0",
+          "is_silicon": false,
+          "decode_tps": 84.3,
+          "prefill_tps": 2612.4,
+          "mj_per_tok": 606.0,
+          "peak_rss_mib": 2879.3,
+          "runners_up": "Ollama 0.40.25 (82.2)"
+        },
+        {
+          "id": "smolswarm-9b",
+          "label": "SmolSwarm-9B",
+          "arch": "qwen3_5",
+          "winner_engine": "llama_cpp",
+          "winner_label": "llama.cpp 1.2.0",
+          "is_silicon": false,
+          "decode_tps": 73.5,
+          "prefill_tps": 2302.5,
+          "mj_per_tok": 719.9,
+          "peak_rss_mib": 5702.5,
+          "runners_up": "Ollama 0.40.25 (70.7)"
+        },
+        {
+          "id": "cellgemma-e4b",
+          "label": "CellGemma-E4B",
+          "arch": "gemma4_text",
+          "winner_engine": "llama_cpp",
+          "winner_label": "llama.cpp 1.2.0",
+          "is_silicon": false,
+          "decode_tps": 65.9,
+          "prefill_tps": 6075.3,
+          "mj_per_tok": 483.4,
+          "peak_rss_mib": 8494.3,
+          "runners_up": "Ollama 0.40.25 (64.2)"
+        },
+        {
+          "id": "phi4-14b",
+          "label": "Microsoft Phi-4 (14B)",
+          "arch": "phi3",
+          "winner_engine": "mlx_lm",
+          "winner_label": "mlx-lm 0.32.3",
+          "is_silicon": false,
+          "decode_tps": 51.3,
+          "prefill_tps": 1738.4,
+          "mj_per_tok": 791.7,
+          "peak_rss_mib": 8064.5,
+          "runners_up": "oMLX 0.8.7 (48.2), vllm-mlx 0.7.0 (47.6)"
+        },
+        {
+          "id": "loyal-6gb",
+          "label": "LoyalAI Loyal-6GB",
+          "arch": "custom",
+          "winner_engine": "omlx",
+          "winner_label": "oMLX 0.8.7",
+          "is_silicon": false,
+          "decode_tps": 40.9,
+          "prefill_tps": 738.9,
+          "mj_per_tok": 2146.7,
+          "peak_rss_mib": 9007.5,
+          "runners_up": "mlx-lm 0.32.3 (40.8)"
+        },
+        {
+          "id": "ternary-bonsai-27b",
+          "label": "Ternary-Bonsai-2.5-27B",
+          "arch": "prism 2-bit",
+          "winner_engine": "mlx_lm",
+          "winner_label": "mlx-lm 0.32.3",
+          "is_silicon": false,
+          "decode_tps": 37.1,
+          "prefill_tps": 533.2,
+          "mj_per_tok": 3251.2,
+          "peak_rss_mib": 7816.8,
+          "runners_up": "oMLX 0.8.7 (36.0), vllm-mlx 0.7.0 (29.8)"
+        },
+        {
+          "id": "relic-y2k-20b",
+          "label": "Relic-Y2K-20B-Chat",
+          "arch": "qwen3",
+          "winner_engine": "mlx_lm",
+          "winner_label": "mlx-lm 0.32.3",
+          "is_silicon": false,
+          "decode_tps": 35.5,
+          "prefill_tps": 1157.9,
+          "mj_per_tok": 1816.5,
+          "peak_rss_mib": 11206.5,
+          "runners_up": "oMLX 0.8.7 (35.5), SiliconLLM C++20 (35.4)"
+        },
+        {
+          "id": "sabi-noema-15",
+          "label": "Sabi-Noema-1.5 (27B)",
+          "arch": "qwen3_5 loopres",
+          "winner_engine": "vllm_mlx",
+          "winner_label": "vllm-mlx 0.7.0",
+          "is_silicon": false,
+          "decode_tps": 26.4,
+          "prefill_tps": 680.8,
+          "mj_per_tok": 2085.2,
+          "peak_rss_mib": 15257.6,
+          "runners_up": "Sole compatible runtime"
+        },
+        {
+          "id": "gemma4-31b",
+          "label": "Google Gemma-4-31B-it",
+          "arch": "gemma4",
+          "winner_engine": "mlx_lm",
+          "winner_label": "mlx-lm 0.32.3",
+          "is_silicon": false,
+          "decode_tps": 22.9,
+          "prefill_tps": 740.2,
+          "mj_per_tok": 3061.8,
+          "peak_rss_mib": 16946.6,
+          "runners_up": "oMLX 0.8.7 (22.3), vllm-mlx 0.7.0 (22.1)"
+        }
+      ]
+    },
+    "energy": {
+      "groups": [
+        {
+          "id": "ane_vs_gpu_1b",
+          "label": "Llama-3.2-1B · ANE vs GPU",
+          "subtitle": "Lower mJ/tok is better · ANEMLL Core ML ANE uses 3.7 W (1.9× lower energy than GPU)",
+          "rows": [
+            {
+              "engine": "anemll",
+              "label": "ANEMLL (Core ML ANE)",
+              "is_silicon": false,
+              "mj_per_tok": 49.4,
+              "watts": 3.7,
+              "tps": 75.7,
+              "note": "3.7 W Core ML ANE"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "mj_per_tok": 91.5,
+              "watts": 29.6,
+              "tps": 417.4,
+              "note": "Metal GPU"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20",
+              "is_silicon": true,
+              "mj_per_tok": 93.5,
+              "watts": 29.6,
+              "tps": 398.9,
+              "note": "Metal GPU"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "mj_per_tok": 97.9,
+              "watts": 34.5,
+              "tps": 352.5,
+              "note": "Metal GPU"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "mj_per_tok": 152.0,
+              "watts": 43.4,
+              "tps": 354.1,
+              "note": "Metal GPU"
+            },
+            {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "mj_per_tok": 200.2,
+              "watts": 27.3,
+              "tps": 147.6,
+              "note": "Metal GPU"
+            }
+          ]
+        },
+        {
+          "id": "rag_c32_7b",
+          "label": "Qwen2.5-7B C=32 RAG",
+          "subtitle": "Lower mJ/tok is better · 32 concurrent shared-prefix requests on 1N M5 Max",
+          "rows": [
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "mj_per_tok": 76.9,
+              "watts": 51.3,
+              "tps": 677.3,
+              "note": "TTFT 415.6 ms"
+            },
+            {
+              "engine": "siliconllm_server_cb",
+              "label": "SiliconLLM Server (CB+Radix)",
+              "is_silicon": true,
+              "mj_per_tok": 77.7,
+              "watts": 54.5,
+              "tps": 708.7,
+              "note": "TTFT 239.3 ms"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "mj_per_tok": 133.7,
+              "watts": 41.3,
+              "tps": 310.3,
+              "note": "TTFT 1780.5 ms"
+            },
+            {
+              "engine": "llama_server",
+              "label": "llama-server 1.2.0",
+              "is_silicon": false,
+              "mj_per_tok": 225.7,
+              "watts": 67.7,
+              "tps": 301.9,
+              "note": "TTFT 1226.6 ms"
+            }
+          ]
+        },
+        {
+          "id": "frontier_energy",
+          "label": "235B RDMA & 70B Energy",
+          "subtitle": "Lower mJ/tok is better · SiliconLLM RDMA cuts 235B MoE energy by 1.87× vs mlx-lm/JACCL",
+          "rows": [
+            {
+              "engine": "siliconllm_rdma_tp2",
+              "label": "SiliconLLM RDMA TP=2 (235B 2× Max)",
+              "is_silicon": true,
+              "mj_per_tok": 1140.3,
+              "watts": 49.4,
+              "tps": 43.3,
+              "note": "2× M5 Max RDMA TP=2"
+            },
+            {
+              "engine": "mlx_lm_jaccl_tp2",
+              "label": "mlx-lm / JACCL TP=2 (235B 2× Max)",
+              "is_silicon": false,
+              "mj_per_tok": 2135.9,
+              "watts": 62.2,
+              "tps": 29.1,
+              "note": "2× M5 Max RDMA TP=2"
+            },
+            {
+              "engine": "siliconllm_cpp",
+              "label": "SiliconLLM C++20 (70B 1N)",
+              "is_silicon": true,
+              "mj_per_tok": 3979.2,
+              "watts": 37.1,
+              "tps": 11.0,
+              "note": "1N M5 Max 70B"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3 (70B 1N)",
+              "is_silicon": false,
+              "mj_per_tok": 4215.9,
+              "watts": 37.1,
+              "tps": 10.6,
+              "note": "1N M5 Max 70B"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0 (70B 1N)",
+              "is_silicon": false,
+              "mj_per_tok": 4599.7,
+              "watts": 49.0,
+              "tps": 10.7,
+              "note": "1N M5 Max 70B"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25 (70B 1N)",
+              "is_silicon": false,
+              "mj_per_tok": 9042.9,
+              "watts": 74.0,
+              "tps": 10.5,
+              "note": "1N M5 Max 70B"
+            }
+          ]
+        }
+      ]
+    },
+    "highlights": [
+      {
+        "label": "#1 Multi-Node 235B RDMA",
+        "val": "43.3 tok/s",
+        "accent": "blue",
+        "note": "+30% vs exo (33.3) · +49% vs JACCL (29.1) @ 1,140 mJ/t"
+      },
+      {
+        "label": "#1 C=32 RAG Serving (7B / 8B)",
+        "val": "708.7 tok/s",
+        "accent": "green",
+        "note": "239 ms TTFT · 77.7 mJ/t · 2.3× llama-server (vllm-mlx wins 30B C=32)"
+      },
+      {
+        "label": "Honest Competitor Wins (Speed)",
+        "val": "470.5 / 100.0",
+        "accent": "indigo",
+        "note": "uzu #1 sub-1B (40.6K pp2048); MetalRT #1 8B B=1 (but 559 pp2048 cliff)"
+      },
+      {
+        "label": "Honest Competitor Win (ANE Energy)",
+        "val": "49.4 mJ/tok",
+        "accent": "teal",
+        "note": "ANEMLL Core ML ANE @ 3.7 W (132 MiB RSS, 1.9× lower energy than GPU)"
+      }
+    ]
+  },
   "explorer": [
     {
       "category": "Inference",
@@ -1668,9 +3540,114 @@
       "watts": null,
       "quality": "593.9 → 176.3 ms E2E (3.85× wire · 3.37× E2E · 9.25 GB/s)",
       "source": "disagg_3node_and_m5pro_eagle3_report.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Qwen3-235B-A22B-4bit",
+      "config": "2× M5 Max RDMA TP=2 · SiliconLLM vs exo vs JACCL",
+      "tps": 43.3,
+      "energy_mj": 1140.3,
+      "watts": 49.4,
+      "quality": "SiliconLLM 43.3 vs exo 33.3 (+30%) vs mlx-lm 29.1 (+49%) · 0 swap",
+      "source": "head_to_head_multinode.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Qwen3-30B-A3B-4bit",
+      "config": "2× M5 Pro (2× TB5) · SiliconLLM vs mlx-lm vs exo",
+      "tps": 163.8,
+      "energy_mj": 228.9,
+      "watts": 37.5,
+      "quality": "SiliconLLM 163.8 vs mlx-lm 114.6 (+43%) vs exo 114.5 · 2× prefill",
+      "source": "head_to_head_multinode.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Qwen2.5-7B-4bit",
+      "config": "1N M5 Max C=32 RAG · SiliconLLM vs vllm-mlx / oMLX / llama",
+      "tps": 708.7,
+      "energy_mj": 77.7,
+      "watts": 54.5,
+      "quality": "708.7 tok/s (239 ms TTFT) vs vllm-mlx 677.3 vs oMLX 310.3 vs llama 301.9",
+      "source": "head_to_head_1n_m5_max.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Llama-3.1-8B-4bit",
+      "config": "1N M5 Max C=32 RAG · SiliconLLM vs vllm-mlx / oMLX / llama",
+      "tps": 586.4,
+      "energy_mj": 82.6,
+      "watts": 47.7,
+      "quality": "586.4 tok/s (241 ms TTFT) vs vllm-mlx 539.8 vs oMLX 216.7 vs llama 250.3",
+      "source": "head_to_head_1n_m5_max.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Qwen3-30B-A3B-4bit",
+      "config": "1N M5 Max Single-Stream · SiliconLLM vs 5 Competitors",
+      "tps": 158.0,
+      "energy_mj": 351.5,
+      "watts": 44.5,
+      "quality": "158.0 vs llama.cpp 136.2 vs Ollama 129.8 vs mlx-lm 114.4 vs oMLX 108.9",
+      "source": "head_to_head_1n_m5_max.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Llama-3.3-70B-4bit",
+      "config": "1N M5 Max Single-Stream · SiliconLLM vs 5 Competitors",
+      "tps": 11.0,
+      "energy_mj": 3979.2,
+      "watts": 37.1,
+      "quality": "11.0 (3,979 mJ/t) beats llama.cpp 10.7, mlx-lm 10.6, Ollama 10.5, oMLX 10.4",
+      "source": "head_to_head_1n_m5_max.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Qwen3.5-0.8B-M (uzu)",
+      "config": "1N M5 Max Sub-1B · Mirai uzu 0.7.15 (Competitor #1)",
+      "tps": 470.5,
+      "energy_mj": 81.8,
+      "watts": 30.1,
+      "quality": "470.5 tok/s · 40,570 tok/s pp2048 · 25.1 ms TTFT (curated Mirai registry)",
+      "source": "head_to_head_1n_m5_max.json"
+    },
+    {
+      "category": "Head-to-Head",
+      "model": "Llama-3.2-1B (ANEMLL)",
+      "config": "1N M5 Max Core ML ANE · ANEMLL (Competitor #1 mJ/tok)",
+      "tps": 75.7,
+      "energy_mj": 49.4,
+      "watts": 3.7,
+      "quality": "75.7 tok/s @ 3.7 W · 49.4 mJ/tok (1.9× lower energy than GPU) · 132 MiB",
+      "source": "head_to_head_1n_m5_max.json"
     }
   ],
   "next_gen_tracks": [
+    {
+      "file": "head_to_head_multinode.json",
+      "title": "v4.3 · 11-Runtime Head-to-Head Competitor Suite",
+      "accent": "blue",
+      "headline": "277 PASS · 6 Topologies",
+      "subtitle": "SiliconLLM vs mlx-lm, llama.cpp, Ollama, vllm-mlx, oMLX, exo, uzu, MetalRT & ANEMLL (20 live models)",
+      "highlights": [
+        {
+          "key": "2× Max 235B RDMA",
+          "value": "43.3 tok/s (+30% vs exo, +49% vs JACCL · 1,140 mJ/t)"
+        },
+        {
+          "key": "C=32 RAG Serving",
+          "value": "708.7 tok/s 7B (239 ms TTFT) · 586.4 tok/s 8B"
+        },
+        {
+          "key": "2× Pro 30B MoE",
+          "value": "163.8 tok/s (+43% vs mlx-lm/exo · 2× prefill)"
+        },
+        {
+          "key": "Zero-Swap Verified",
+          "value": "0 swapouts across all 277 PASS runs · libIOReport W"
+        }
+      ]
+    },
     {
       "file": "disagg_3node_and_m5pro_eagle3_report.json",
       "title": "v4.2 · 3-Node (224 GiB) Disaggregated TB5 Serving",

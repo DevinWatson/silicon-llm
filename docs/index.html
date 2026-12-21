@@ -15,7 +15,7 @@
       <a href="#top" class="brand" aria-label="SiliconLLM Home">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-title">SiliconLLM</span>
-        <span class="brand-version" id="nav-release">v4.2.0</span>
+        <span class="brand-version" id="nav-release">v4.3.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Dashboard Sections">
@@ -25,6 +25,7 @@
         <a href="#rdma" class="nav-link" data-section="rdma">TB5 &amp; DDP</a>
         <a href="#ablation" class="nav-link" data-section="ablation">NativeLM</a>
         <a href="#ane" class="nav-link" data-section="ane">ANE + GPU</a>
+        <a href="#competitors" class="nav-link" data-section="competitors">Competitors</a>
         <a href="#explorer" class="nav-link" data-section="explorer">Explorer</a>
       </nav>
 
@@ -50,9 +51,9 @@
             2× Mac Studio M5 Max (256 GiB, 3× TB5) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 3-Node 224 GiB TB5 Triangle
           </p>
           <div class="hero-badges">
-            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">188/188</span> Automated Tests Passing</span>
+            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">195/195</span> Automated Tests Passing</span>
             <span class="pill pill-neutral" id="badge-sources">100% Empirical JSON Telemetry</span>
-            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0" target="_blank" rel="noopener noreferrer">Release v4.2.0 ↗</a>
+            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0" target="_blank" rel="noopener noreferrer">Release v4.3.0 ↗</a>
           </div>
         </div>
 
@@ -270,12 +271,46 @@
       </div>
     </section>
 
+    <!-- Chart 7: Head-to-Head vs. Competitors (11 Runtimes · 6 Live Topologies) -->
+    <section class="section" id="competitors">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">07 · Head-to-Head vs. Competitors</p>
+            <h2 class="section-title">SiliconLLM vs. every major Apple Silicon runtime.</h2>
+            <p class="section-desc" id="comp-desc">
+              Apples-to-apples greedy benchmarks across 11 runtimes (<code>SiliconLLM</code>, <code>mlx-lm</code>, <code>llama.cpp</code>, <code>Ollama</code>, <code>vllm-mlx</code>, <code>oMLX</code>, <code>exo</code>, <code>uzu</code>, <code>MetalRT</code>, <code>ANEMLL</code>) wrapped in identical <code>libIOReport</code> hardware energy and swapout telemetry. Both wins and losses are reported transparently.
+            </p>
+          </div>
+          <div class="segmented-control" id="comp-switcher" role="tablist" aria-label="Competitor benchmark view">
+            <button type="button" class="seg-btn active" data-comp="single_stream" role="tab" aria-selected="true">Single-Stream</button>
+            <button type="button" class="seg-btn" data-comp="rag_batch" role="tab" aria-selected="false">C=32 RAG</button>
+            <button type="button" class="seg-btn" data-comp="multinode" role="tab" aria-selected="false">Multi-Node</button>
+            <button type="button" class="seg-btn" data-comp="catalog_2026" role="tab" aria-selected="false">2026 &amp; Inkling-2</button>
+            <button type="button" class="seg-btn" data-comp="energy" role="tab" aria-selected="false">Energy (mJ/tok)</button>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-top">
+            <div>
+              <h3 class="card-title" id="comp-chart-title">1N M5 Max Single-Stream Head-to-Head</h3>
+              <p class="mono-caption" id="comp-chart-meta" style="margin:4px 0 0;">Identical prompts (pp512 / tg128, temp=0.0) · Hover bars for prefill, TTFT, Watts, mJ/tok &amp; RSS</p>
+            </div>
+            <div class="sub-pills" id="comp-sub-pills" role="tablist" aria-label="Benchmark subgroup"></div>
+          </div>
+          <div class="chart-stage" id="chart-competitors"></div>
+          <div class="inline-metrics comp-highlights" id="comp-highlights"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- Benchmark Data Explorer -->
     <section class="section" id="explorer">
       <div class="container">
         <div class="section-head">
           <div>
-            <p class="eyebrow">07 · Empirical Data Explorer</p>
+            <p class="eyebrow">08 · Empirical Data Explorer</p>
             <h2 class="section-title">Inspect every verified measurement.</h2>
             <p class="section-desc">
               Every figure on this page is generated directly from <code>results/*.json</code> with zero synthetic numbers. Filter by workload category or search by model.
@@ -284,6 +319,7 @@
           <div class="explorer-controls">
             <div class="segmented-control" id="explorer-filter" role="tablist" aria-label="Filter category">
               <button type="button" class="seg-btn active" data-cat="All" role="tab" aria-selected="true">All</button>
+              <button type="button" class="seg-btn" data-cat="Head-to-Head" role="tab" aria-selected="false">Head-to-Head</button>
               <button type="button" class="seg-btn" data-cat="M5 Pro Pod" role="tab" aria-selected="false">2× M5 Pro</button>
               <button type="button" class="seg-btn" data-cat="Inference" role="tab" aria-selected="false">Inference</button>
               <button type="button" class="seg-btn" data-cat="SiliconNativeLM" role="tab" aria-selected="false">NativeLM</button>
@@ -331,11 +367,12 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.2.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v4.2.0 Release Notes</a>
+        <a href="https://github.com/DevinWatson/silicon-llm/blob/main/docs/HEAD_TO_HEAD_BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Head-to-Head Report (MD)</a>
+        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v4.3.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v4.3.0 Release Notes</a>
         <a href="./data.json" target="_blank" rel="noopener noreferrer">Raw docs/data.json</a>
       </div>
       <div class="footer-meta">
-        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">188/188</span> Automated Verification</span>
+        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">195/195</span> Automated Verification</span>
         <span class="mono-caption" id="footer-generated">Generated from results/*.json</span>
       </div>
     </div>
