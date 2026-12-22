@@ -430,6 +430,12 @@ def basert_fused_moe_gate_up_silu_4bit(
     return out_sorted, sorted_experts, inv_order
 
 
+@mx.compile
+def _fused_geglu_split(gu: mx.array) -> mx.array:
+    g, u = mx.split(gu, 2, axis=-1)
+    return nn.gelu_approx(g) * u
+
+
 class BaseRTSwitchGLU(nn.Module):
     """Drop-in replacement for `mlx_lm.models.switch_layers.SwitchGLU`.
 
@@ -439,7 +445,7 @@ class BaseRTSwitchGLU(nn.Module):
         replacing originals) so MLX's native M5 Max `gather_qmm` (`qmm_t_nax` / `qmv` per-expert
         auto-dispatcher) executes ONE `2*N`-wide matmul instead of two separate `gate`/`up` passes
         (doubling `N`-parallelism on sparse experts and reading `X` once), followed directly by our
-        single-dispatch Metal 4 `fused_swiglu` kernel from `metal4_fused_kernels.py`.
+        single-dispatch Metal 4 `fused_swiglu` kernel (or compiled `_fused_geglu_split` for GeGLU).
       - `mode="nax_matmul2d"`:
         Uses our single-dispatch Metal 4 `mpp::tensor_ops::matmul2d` cooperative-tensor fused
         `gate_up + SiLU` kernel (`basert_fused_moe_gate_up_silu_4bit`, up to `4.71x` on dense
@@ -463,13 +469,24 @@ class BaseRTSwitchGLU(nn.Module):
         self.mode = str(mode)
         self._bits = int(getattr(self.gate_proj, "bits", 0) or 0)
         self._group_size = int(getattr(self.gate_proj, "group_size", 0) or 0)
+        act_cls = type(self.activation).__name__.lower() if self.activation is not None else ""
+        act_fn = getattr(self.activation, "__name__", "").lower() if self.activation is not None else ""
+        act_tag = f"{act_cls}_{act_fn}"
+        self._is_geglu = ("geglu" in act_tag) or ("gelu" in act_tag)
+        self._is_swiglu = (not self._is_geglu) and (
+            self.activation is None or "swiglu" in act_tag or "silu" in act_tag
+        )
+        allowed_gs = (32, 64, 128) if self.mode == "hybrid" else (64,)
         self._can_fuse = (
             self._bits == 4
-            and self._group_size == 64
+            and self._group_size in allowed_gs
+            and (self._is_swiglu or (self._is_geglu and self.mode == "hybrid"))
             and getattr(self.gate_proj, "mode", "affine") == "affine"
             and getattr(self.up_proj, "bits", None) == 4
-            and getattr(self.up_proj, "group_size", None) == 64
+            and getattr(self.up_proj, "group_size", None) == self._group_size
+            and getattr(self.up_proj, "mode", "affine") == "affine"
             and getattr(self.gate_proj, "biases", None) is not None
+            and getattr(self.up_proj, "biases", None) is not None
             and "bias" not in self.gate_proj
             and "bias" not in self.up_proj
         )
@@ -479,9 +496,12 @@ class BaseRTSwitchGLU(nn.Module):
         self._fused_swiglu = None
         self._num_experts = int(self.gate_proj["weight"].shape[0]) if self._can_fuse else 0
         if self._can_fuse and self.mode == "hybrid":
-            from metal4_fused_kernels import fused_swiglu
+            if self._is_geglu:
+                self._fused_swiglu = _fused_geglu_split
+            else:
+                from metal4_fused_kernels import fused_swiglu
 
-            self._fused_swiglu = fused_swiglu
+                self._fused_swiglu = fused_swiglu
             self.gu_weight = mx.concatenate([self.gate_proj["weight"], self.up_proj["weight"]], axis=1)
             self.gu_scales = mx.concatenate([self.gate_proj["scales"], self.up_proj["scales"]], axis=1)
             self.gu_biases = mx.concatenate([self.gate_proj["biases"], self.up_proj["biases"]], axis=1)
@@ -496,6 +516,7 @@ class BaseRTSwitchGLU(nn.Module):
             return self._orig(x, indices)
 
         if self.mode == "hybrid" and self.gu_weight is not None:
+            in_dtype = x.dtype
             x_e = mx.expand_dims(x, (-2, -3))
             # Sorted gather_qmm engages M5 NAX even at 2 tok/expert (545 vs 467 tok/s on 30B C=32!)
             do_sort = int(indices.size) >= 64
@@ -518,8 +539,12 @@ class BaseRTSwitchGLU(nn.Module):
                 bits=self._bits,
                 sorted_indices=do_sort,
             )
+            if gu.dtype != in_dtype:
+                gu = gu.astype(in_dtype)
             act = self._fused_swiglu(gu)
             out = self.down_proj(act, idx_s, sorted_indices=do_sort)
+            if out.dtype != in_dtype:
+                out = out.astype(in_dtype)
             if do_sort:
                 out = out[inv].reshape(*indices.shape, -1)
             else:
@@ -556,22 +581,44 @@ def patch_moe_with_basert(
 ) -> int:
     """Replace all compatible 4-bit `SwitchGLU` modules in a model with `BaseRTSwitchGLU`."""
     n = 0
-    layers = getattr(getattr(model, "model", model), "layers", [])
+    inner = getattr(model, "model", getattr(model, "backbone", model))
+    layers = getattr(inner, "layers", None)
+    if not isinstance(layers, (list, tuple)):
+        layers = getattr(getattr(inner, "language_model", None), "layers", None)
+    if not isinstance(layers, (list, tuple)):
+        layers = getattr(model, "layers", [])
     for layer in layers:
-        mlp = getattr(layer, "mlp", None)
-        if mlp is None:
-            continue
-        sw = getattr(mlp, "switch_mlp", None)
-        if sw is not None and not isinstance(sw, BaseRTSwitchGLU):
-            wrapped = BaseRTSwitchGLU(
-                sw,
-                min_routed_m=min_routed_m,
-                mode=mode,
-                free_orig_gate_up=free_orig_gate_up,
-            )
-            if wrapped._can_fuse:
-                mlp.switch_mlp = wrapped
-                n += 1
+        # 1. Standard MoE (`layer.mlp.switch_mlp` or `layer.mixer.switch_mlp`)
+        for host_attr in ("mlp", "mixer"):
+            mlp = getattr(layer, host_attr, None)
+            if mlp is None:
+                continue
+            for sw_attr in ("switch_mlp", "switch_glu"):
+                sw = getattr(mlp, sw_attr, None)
+                if sw is not None and not isinstance(sw, BaseRTSwitchGLU) and hasattr(sw, "gate_proj") and hasattr(sw, "up_proj"):
+                    wrapped = BaseRTSwitchGLU(
+                        sw,
+                        min_routed_m=min_routed_m,
+                        mode=mode,
+                        free_orig_gate_up=free_orig_gate_up,
+                    )
+                    if wrapped._can_fuse:
+                        setattr(mlp, sw_attr, wrapped)
+                        n += 1
+        # 2. Gemma-4 parallel dense+MoE (`layer.experts.switch_glu`)
+        exps = getattr(layer, "experts", None)
+        if exps is not None:
+            sw_g = getattr(exps, "switch_glu", None)
+            if sw_g is not None and not isinstance(sw_g, BaseRTSwitchGLU) and hasattr(sw_g, "gate_proj") and hasattr(sw_g, "up_proj"):
+                wrapped_g = BaseRTSwitchGLU(
+                    sw_g,
+                    min_routed_m=min_routed_m,
+                    mode=mode,
+                    free_orig_gate_up=free_orig_gate_up,
+                )
+                if wrapped_g._can_fuse:
+                    exps.switch_glu = wrapped_g
+                    n += 1
     return n
 
 

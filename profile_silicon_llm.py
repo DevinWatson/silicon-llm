@@ -18,6 +18,7 @@ import gc
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,10 @@ import mlx.nn as nn
 from mlx_lm import load
 from mlx_lm.models.activations import swiglu
 import numpy as np
-import psutil
+try:
+    import psutil  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    psutil = None  # type: ignore[assignment]
 try:
     from pyinstrument import Profiler
 except ImportError:  # pragma: no cover
@@ -99,8 +103,9 @@ class SiliconTelemetryMonitor:
         self._ctx = self._lib.silicon_telemetry_create()
         if not self._ctx:
             raise RuntimeError("Failed to initialize libIOReport subscription")
-        self._proc = psutil.Process(os.getpid())
+        self._proc = psutil.Process(os.getpid()) if psutil is not None else None
         self._cpu_t0 = None
+        self._ru_t0 = None
 
     def close(self) -> None:
         if self._ctx:
@@ -115,7 +120,10 @@ class SiliconTelemetryMonitor:
 
     def begin(self) -> None:
         mx.reset_peak_memory()
-        self._cpu_t0 = self._proc.cpu_times()
+        if self._proc is not None:
+            self._cpu_t0 = self._proc.cpu_times()
+        else:
+            self._ru_t0 = resource.getrusage(resource.RUSAGE_SELF)
         self._lib.silicon_telemetry_begin(self._ctx)
 
     def end(self) -> dict:
@@ -123,15 +131,23 @@ class SiliconTelemetryMonitor:
         n = self._lib.silicon_telemetry_end_json(self._ctx, buf, 65536)
         if n <= 0:
             raise RuntimeError(f"silicon_telemetry_end_json failed with code {n}")
-        cpu_t1 = self._proc.cpu_times()
         data = json.loads(buf.value.decode("utf-8"))
         dt = max(1e-6, float(data["elapsed_sec"]))
-        cpu_user_s = float(cpu_t1.user - self._cpu_t0.user)
-        cpu_sys_s = float(cpu_t1.system - self._cpu_t0.system)
+        if self._proc is not None and self._cpu_t0 is not None:
+            cpu_t1 = self._proc.cpu_times()
+            cpu_user_s = float(cpu_t1.user - self._cpu_t0.user)
+            cpu_sys_s = float(cpu_t1.system - self._cpu_t0.system)
+            rss_mib = self._proc.memory_info().rss / (1024.0 * 1024.0)
+        else:
+            ru1 = resource.getrusage(resource.RUSAGE_SELF)
+            ru0 = self._ru_t0 or ru1
+            cpu_user_s = float(ru1.ru_utime - ru0.ru_utime)
+            cpu_sys_s = float(ru1.ru_stime - ru0.ru_stime)
+            rss_mib = float(ru1.ru_maxrss) / (1024.0 * 1024.0)
         data["process_cpu_user_sec"] = cpu_user_s
         data["process_cpu_sys_sec"] = cpu_sys_s
         data["process_cpu_cores_utilized"] = (cpu_user_s + cpu_sys_s) / dt
-        data["process_rss_mib"] = self._proc.memory_info().rss / (1024.0 * 1024.0)
+        data["process_rss_mib"] = rss_mib
         data["mlx_active_mib"] = mx.get_active_memory() / (1024.0 * 1024.0)
         data["mlx_peak_mib"] = mx.get_peak_memory() / (1024.0 * 1024.0)
         data["mlx_cache_mib"] = mx.get_cache_memory() / (1024.0 * 1024.0)

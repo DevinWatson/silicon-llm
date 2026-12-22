@@ -2,11 +2,11 @@
   "meta": {
     "repo": "DevinWatson/silicon-llm",
     "repo_url": "https://github.com/DevinWatson/silicon-llm",
-    "release": "v5.0.0",
-    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.1.0",
+    "release": "v5.3.0",
+    "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.3.0",
     "hardware": "MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh",
-    "verification_badge": "260+",
-    "generated_at": "2026-12-21T20:23:42Z",
+    "verification_badge": "280+",
+    "generated_at": "2026-12-22T02:03:11Z",
     "source_files": [
       "ane_gpu_overlap.json",
       "ane_tree_spec_report.json",
@@ -1352,10 +1352,10 @@
   },
   "competitors": {
     "summary": {
-      "total_pass": 359,
-      "total_records": 480,
+      "total_pass": 397,
+      "total_records": 507,
       "models_benchmarked": 30,
-      "engines_count": 21,
+      "engines_count": 24,
       "topologies_count": 6
     },
     "single_stream": {
@@ -1383,7 +1383,7 @@
             },
             {
               "engine": "siliconllm_v5_selfspec",
-              "label": "SiliconLLM v5 Bit-Plane",
+              "label": "SiliconLLM v5.3 Bit-Plane",
               "is_silicon": true,
               "decode_tps": 152.0,
               "prefill_tps": 4665.2,
@@ -1604,6 +1604,22 @@
           "subtitle": "Dense 7B · 1N M5 Max",
           "rows": [
             {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "decode_tps": 126.9,
+              "prefill_tps": 3116.9,
+              "decode_2k_tps": 113.0,
+              "prefill_2k_tps": 3235.5,
+              "ttft_ms": 261.2,
+              "ttft_2k_ms": 955.0,
+              "gpu_watts": 41.9,
+              "mj_per_tok": 555.5,
+              "peak_rss_mib": 4277.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
               "engine": "siliconllm_cpp",
               "label": "SiliconLLM C++20",
               "is_silicon": true,
@@ -1621,7 +1637,7 @@
             },
             {
               "engine": "siliconllm_v5_selfspec",
-              "label": "SiliconLLM v5 Bit-Plane",
+              "label": "SiliconLLM v5.3 Bit-Plane",
               "is_silicon": true,
               "decode_tps": 108.7,
               "prefill_tps": 3624.4,
@@ -1632,22 +1648,6 @@
               "gpu_watts": 64.7,
               "mj_per_tok": 733.5,
               "peak_rss_mib": 4351.5,
-              "swapouts": 0,
-              "note": "pp512 / tg128"
-            },
-            {
-              "engine": "siliconllm_metal4",
-              "label": "SiliconLLM Metal 4 (Zero-MLX)",
-              "is_silicon": true,
-              "decode_tps": 106.1,
-              "prefill_tps": 2730.7,
-              "decode_2k_tps": 92.9,
-              "prefill_2k_tps": 2648.8,
-              "ttft_ms": 298.1,
-              "ttft_2k_ms": 1166.6,
-              "gpu_watts": 35.1,
-              "mj_per_tok": 527.3,
-              "peak_rss_mib": 4290.5,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -1740,7 +1740,7 @@
           "rows": [
             {
               "engine": "siliconllm_v5_selfspec",
-              "label": "SiliconLLM v5 Bit-Plane",
+              "label": "SiliconLLM v5.3 Bit-Plane",
               "is_silicon": true,
               "decode_tps": 122.8,
               "prefill_tps": 3329.9,
@@ -1774,15 +1774,15 @@
               "engine": "siliconllm_metal4",
               "label": "SiliconLLM Metal 4 (Zero-MLX)",
               "is_silicon": true,
-              "decode_tps": 101.9,
-              "prefill_tps": 2549.2,
-              "decode_2k_tps": 88.4,
-              "prefill_2k_tps": 2522.0,
-              "ttft_ms": 317.4,
-              "ttft_2k_ms": 1215.7,
-              "gpu_watts": 35.5,
-              "mj_per_tok": 555.0,
-              "peak_rss_mib": 4614.7,
+              "decode_tps": 107.1,
+              "prefill_tps": 3214.8,
+              "decode_2k_tps": 101.3,
+              "prefill_2k_tps": 3333.4,
+              "ttft_ms": 251.7,
+              "ttft_2k_ms": 919.8,
+              "gpu_watts": 34.2,
+              "mj_per_tok": 504.7,
+              "peak_rss_mib": 4614.2,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -1893,15 +1893,15 @@
               "engine": "siliconllm_metal4",
               "label": "SiliconLLM Metal 4 (Zero-MLX)",
               "is_silicon": true,
-              "decode_tps": 53.9,
-              "prefill_tps": 1335.2,
-              "decode_2k_tps": 51.4,
-              "prefill_2k_tps": 1316.3,
-              "ttft_ms": 605.1,
-              "ttft_2k_ms": 2328.4,
-              "gpu_watts": 31.9,
-              "mj_per_tok": 924.5,
-              "peak_rss_mib": 8044.9,
+              "decode_tps": 57.4,
+              "prefill_tps": 1658.8,
+              "decode_2k_tps": 55.3,
+              "prefill_2k_tps": 1743.7,
+              "ttft_ms": 487.1,
+              "ttft_2k_ms": 1757.8,
+              "gpu_watts": 30.0,
+              "mj_per_tok": 833.5,
+              "peak_rss_mib": 8051.0,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -1996,15 +1996,15 @@
               "engine": "siliconllm_metal4",
               "label": "SiliconLLM Metal 4 (Zero-MLX)",
               "is_silicon": true,
-              "decode_tps": 507.0,
-              "prefill_tps": 14451.5,
-              "decode_2k_tps": 388.0,
-              "prefill_2k_tps": 15766.1,
-              "ttft_ms": 56.0,
-              "ttft_2k_ms": 194.5,
-              "gpu_watts": 29.1,
-              "mj_per_tok": 98.5,
-              "peak_rss_mib": 956.0,
+              "decode_tps": 547.6,
+              "prefill_tps": 20333.2,
+              "decode_2k_tps": 487.7,
+              "prefill_2k_tps": 21528.9,
+              "ttft_ms": 39.8,
+              "ttft_2k_ms": 142.4,
+              "gpu_watts": 29.0,
+              "mj_per_tok": 87.3,
+              "peak_rss_mib": 957.8,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -2058,7 +2058,7 @@
             },
             {
               "engine": "siliconllm_v5_selfspec",
-              "label": "SiliconLLM v5 Bit-Plane",
+              "label": "SiliconLLM v5.3 Bit-Plane",
               "is_silicon": true,
               "decode_tps": 386.7,
               "prefill_tps": 18125.6,
@@ -2122,7 +2122,7 @@
             },
             {
               "engine": "siliconllm_v5_eco_ane",
-              "label": "SiliconLLM v5 Eco ANE",
+              "label": "SiliconLLM v5.3 Eco ANE",
               "is_silicon": true,
               "decode_tps": 88.6,
               "prefill_tps": 108.5,
@@ -2163,15 +2163,15 @@
               "engine": "siliconllm_metal4",
               "label": "SiliconLLM Metal 4 (Zero-MLX)",
               "is_silicon": true,
-              "decode_tps": 639.0,
-              "prefill_tps": 19201.2,
-              "decode_2k_tps": 460.8,
-              "prefill_2k_tps": 17229.3,
-              "ttft_ms": 42.4,
-              "ttft_2k_ms": 179.3,
-              "gpu_watts": 25.5,
-              "mj_per_tok": 65.3,
-              "peak_rss_mib": 623.4,
+              "decode_tps": 674.5,
+              "prefill_tps": 27889.8,
+              "decode_2k_tps": 645.0,
+              "prefill_2k_tps": 33339.7,
+              "ttft_ms": 29.2,
+              "ttft_2k_ms": 92.7,
+              "gpu_watts": 23.2,
+              "mj_per_tok": 54.0,
+              "peak_rss_mib": 625.1,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -2312,7 +2312,7 @@
           "rows": [
             {
               "engine": "siliconllm_v5_universal",
-              "label": "SiliconLLM v5 Universal IR",
+              "label": "SiliconLLM v5.3 Universal IR",
               "is_silicon": true,
               "decode_tps": 40.1,
               "prefill_tps": 1326.1,
@@ -2415,7 +2415,7 @@
           "rows": [
             {
               "engine": "siliconllm_v5_universal",
-              "label": "SiliconLLM v5 Universal IR",
+              "label": "SiliconLLM v5.3 Universal IR",
               "is_silicon": true,
               "decode_tps": 26.2,
               "prefill_tps": 834.9,
@@ -2517,6 +2517,22 @@
           "subtitle": "Meta MoE 30B · 1N M5 Max",
           "rows": [
             {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 58.8,
+              "prefill_tps": 672.0,
+              "decode_2k_tps": 69.1,
+              "prefill_2k_tps": 705.1,
+              "ttft_ms": 1370.5,
+              "ttft_2k_ms": 4336.7,
+              "gpu_watts": 67.7,
+              "mj_per_tok": 1888.5,
+              "peak_rss_mib": 6549.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
               "engine": "ollama",
               "label": "Ollama 0.40.25",
               "is_silicon": false,
@@ -2549,22 +2565,6 @@
               "note": "pp512 / tg128"
             },
             {
-              "engine": "siliconllm_v5_universal",
-              "label": "SiliconLLM v5 Universal IR",
-              "is_silicon": true,
-              "decode_tps": 21.5,
-              "prefill_tps": 672.2,
-              "decode_2k_tps": 21.8,
-              "prefill_2k_tps": 673.5,
-              "ttft_ms": 1370.1,
-              "ttft_2k_ms": 4540.7,
-              "gpu_watts": 32.5,
-              "mj_per_tok": 1855.7,
-              "peak_rss_mib": 15446.5,
-              "swapouts": 0,
-              "note": "pp512 / tg128"
-            },
-            {
               "engine": "mlx_lm",
               "label": "mlx-lm 0.32.3",
               "is_silicon": false,
@@ -2577,6 +2577,313 @@
               "gpu_watts": 29.9,
               "mj_per_tok": 1960.0,
               "peak_rss_mib": 15451.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "minicpm5-15b-a25b",
+          "label": "MiniCPM5-15B-A2.5B",
+          "subtitle": "OpenBMB MoE 15B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 240.7,
+              "prefill_tps": 6335.9,
+              "decode_2k_tps": 221.2,
+              "prefill_2k_tps": 6966.9,
+              "ttft_ms": 127.4,
+              "ttft_2k_ms": 432.9,
+              "gpu_watts": 38.1,
+              "mj_per_tok": 211.4,
+              "peak_rss_mib": 3915.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 174.1,
+              "prefill_tps": 4018.4,
+              "decode_2k_tps": 175.9,
+              "prefill_2k_tps": 3685.7,
+              "ttft_ms": 127.4,
+              "ttft_2k_ms": 555.7,
+              "gpu_watts": 15.6,
+              "mj_per_tok": 89.3,
+              "peak_rss_mib": 8752.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 123.5,
+              "prefill_tps": 1558.0,
+              "decode_2k_tps": 129.7,
+              "prefill_2k_tps": 3873.4,
+              "ttft_ms": 517.3,
+              "ttft_2k_ms": 778.4,
+              "gpu_watts": 29.2,
+              "mj_per_tok": 363.2,
+              "peak_rss_mib": 9379.6,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "bienenelfe-mini",
+          "label": "Bienenelfe-Mini",
+          "subtitle": "Aleph-Alpha MoE 6B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 322.7,
+              "prefill_tps": 12725.3,
+              "decode_2k_tps": 491.3,
+              "prefill_2k_tps": 15950.3,
+              "ttft_ms": 66.0,
+              "ttft_2k_ms": 190.8,
+              "gpu_watts": 18.6,
+              "mj_per_tok": 72.9,
+              "peak_rss_mib": 2608.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 190.4,
+              "prefill_tps": 7018.3,
+              "decode_2k_tps": 184.3,
+              "prefill_2k_tps": 6856.0,
+              "ttft_ms": 73.0,
+              "ttft_2k_ms": 298.7,
+              "gpu_watts": 18.1,
+              "mj_per_tok": 95.1,
+              "peak_rss_mib": 7729.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 170.4,
+              "prefill_tps": 4147.3,
+              "decode_2k_tps": 154.3,
+              "prefill_2k_tps": 5560.8,
+              "ttft_ms": 209.7,
+              "ttft_2k_ms": 558.0,
+              "gpu_watts": 25.9,
+              "mj_per_tok": 198.8,
+              "peak_rss_mib": 7999.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "gemma4-26b-a4b",
+          "label": "Gemma-4-26B-A4B",
+          "subtitle": "Google MoE 26B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 142.4,
+              "prefill_tps": 4470.4,
+              "decode_2k_tps": 132.3,
+              "prefill_2k_tps": 5014.3,
+              "ttft_ms": 188.3,
+              "ttft_2k_ms": 626.6,
+              "gpu_watts": 42.3,
+              "mj_per_tok": 374.9,
+              "peak_rss_mib": 5425.3,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 128.1,
+              "prefill_tps": 4376.9,
+              "decode_2k_tps": 122.0,
+              "prefill_2k_tps": 5033.0,
+              "ttft_ms": 194.2,
+              "ttft_2k_ms": 628.2,
+              "gpu_watts": 34.8,
+              "mj_per_tok": 340.0,
+              "peak_rss_mib": 14266.6,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 126.6,
+              "prefill_tps": 3071.4,
+              "decode_2k_tps": 112.5,
+              "prefill_2k_tps": 3814.9,
+              "ttft_ms": 273.2,
+              "ttft_2k_ms": 822.8,
+              "gpu_watts": 35.0,
+              "mj_per_tok": 358.2,
+              "peak_rss_mib": 16328.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 119.0,
+              "prefill_tps": 3895.8,
+              "decode_2k_tps": 118.6,
+              "prefill_2k_tps": 4774.0,
+              "ttft_ms": 216.1,
+              "ttft_2k_ms": 658.1,
+              "gpu_watts": 37.0,
+              "mj_per_tok": 381.1,
+              "peak_rss_mib": 15933.9,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "zaya15-8b-diffusion",
+          "label": "ZAYA1.5-8B-Diffusion",
+          "subtitle": "Native Zero-Proxy GGUF · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 128.6,
+              "prefill_tps": 1744.3,
+              "decode_2k_tps": 125.6,
+              "prefill_2k_tps": 2663.2,
+              "ttft_ms": 474.1,
+              "ttft_2k_ms": 1174.2,
+              "gpu_watts": 22.5,
+              "mj_per_tok": 266.0,
+              "peak_rss_mib": 1937.4,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 113.6,
+              "prefill_tps": 6540.1,
+              "decode_2k_tps": 112.8,
+              "prefill_2k_tps": 6466.5,
+              "ttft_ms": 78.3,
+              "ttft_2k_ms": 316.7,
+              "gpu_watts": 21.6,
+              "mj_per_tok": 190.1,
+              "peak_rss_mib": 5563.5,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "ollama",
+              "label": "Ollama 0.40.25",
+              "is_silicon": false,
+              "decode_tps": 102.5,
+              "prefill_tps": 5231.2,
+              "decode_2k_tps": 102.7,
+              "prefill_2k_tps": 5469.2,
+              "ttft_ms": 172.5,
+              "ttft_2k_ms": 593.0,
+              "gpu_watts": 53.0,
+              "mj_per_tok": 594.8,
+              "peak_rss_mib": 5890.7,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "qwen38-27b",
+          "label": "Qwen3.8-27B",
+          "subtitle": "Hybrid GatedDeltaNet 27B · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 46.2,
+              "prefill_tps": 1041.2,
+              "decode_2k_tps": 44.1,
+              "prefill_2k_tps": 1104.0,
+              "ttft_ms": 832.7,
+              "ttft_2k_ms": 2846.8,
+              "gpu_watts": 47.4,
+              "mj_per_tok": 1346.6,
+              "peak_rss_mib": 6005.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "mlx_lm",
+              "label": "mlx-lm 0.32.3",
+              "is_silicon": false,
+              "decode_tps": 33.0,
+              "prefill_tps": 1017.3,
+              "decode_2k_tps": 32.5,
+              "prefill_2k_tps": 1110.6,
+              "ttft_ms": 854.5,
+              "ttft_2k_ms": 2833.7,
+              "gpu_watts": 34.6,
+              "mj_per_tok": 1291.9,
+              "peak_rss_mib": 14826.1,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "omlx",
+              "label": "oMLX 0.8.7",
+              "is_silicon": false,
+              "decode_tps": 31.3,
+              "prefill_tps": 788.2,
+              "decode_2k_tps": 31.1,
+              "prefill_2k_tps": 979.4,
+              "ttft_ms": 1099.9,
+              "ttft_2k_ms": 3209.0,
+              "gpu_watts": 48.8,
+              "mj_per_tok": 1981.2,
+              "peak_rss_mib": 6821.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "vllm_mlx",
+              "label": "vllm-mlx 0.7.0",
+              "is_silicon": false,
+              "decode_tps": 28.2,
+              "prefill_tps": 995.6,
+              "decode_2k_tps": 28.1,
+              "prefill_2k_tps": 1092.5,
+              "ttft_ms": 870.8,
+              "ttft_2k_ms": 2876.8,
+              "gpu_watts": 32.1,
+              "mj_per_tok": 1356.2,
+              "peak_rss_mib": 16033.3,
               "swapouts": 0,
               "note": "pp512 / tg128"
             }
@@ -2604,22 +2911,6 @@
               "note": "pp512 / tg128"
             },
             {
-              "engine": "siliconllm_v5_universal",
-              "label": "SiliconLLM v5 Universal IR",
-              "is_silicon": true,
-              "decode_tps": 84.7,
-              "prefill_tps": 2566.0,
-              "decode_2k_tps": 75.2,
-              "prefill_2k_tps": 2656.7,
-              "ttft_ms": 326.2,
-              "ttft_2k_ms": 1171.7,
-              "gpu_watts": 28.8,
-              "mj_per_tok": 421.1,
-              "peak_rss_mib": 30341.8,
-              "swapouts": 0,
-              "note": "pp512 / tg128"
-            },
-            {
               "engine": "vllm_mlx",
               "label": "vllm-mlx 0.7.0",
               "is_silicon": false,
@@ -2632,6 +2923,22 @@
               "gpu_watts": 28.2,
               "mj_per_tok": 421.9,
               "peak_rss_mib": 31354.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 83.7,
+              "prefill_tps": 2500.3,
+              "decode_2k_tps": 84.2,
+              "prefill_2k_tps": 2799.5,
+              "ttft_ms": 334.8,
+              "ttft_2k_ms": 1112.0,
+              "gpu_watts": 34.5,
+              "mj_per_tok": 511.7,
+              "peak_rss_mib": 29609.2,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -2654,10 +2961,104 @@
           ]
         },
         {
+          "id": "inkling2-mini",
+          "label": "Inkling-2-Mini",
+          "subtitle": "Thinking Machines Loop MoE · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 45.7,
+              "prefill_tps": 1738.6,
+              "decode_2k_tps": 45.0,
+              "prefill_2k_tps": 1692.2,
+              "ttft_ms": 534.9,
+              "ttft_2k_ms": 2060.7,
+              "gpu_watts": 30.7,
+              "mj_per_tok": 806.7,
+              "peak_rss_mib": 16469.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 20.5,
+              "prefill_tps": 358.8,
+              "decode_2k_tps": 20.4,
+              "prefill_2k_tps": 158.7,
+              "ttft_ms": 1427.1,
+              "ttft_2k_ms": 12902.9,
+              "gpu_watts": 10.4,
+              "mj_per_tok": 509.1,
+              "peak_rss_mib": 16148.4,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
+          "id": "inkling2-mini-base",
+          "label": "Inkling-2-Mini-Base",
+          "subtitle": "NVFP4 + MXFP8 Loop MoE · 1N M5 Max",
+          "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 42.5,
+              "prefill_tps": 1773.8,
+              "decode_2k_tps": 41.9,
+              "prefill_2k_tps": 1754.7,
+              "ttft_ms": 515.9,
+              "ttft_2k_ms": 1978.7,
+              "gpu_watts": 28.9,
+              "mj_per_tok": 800.5,
+              "peak_rss_mib": 6454.0,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
+            {
+              "engine": "llama_cpp",
+              "label": "llama.cpp 1.2.0",
+              "is_silicon": false,
+              "decode_tps": 20.5,
+              "prefill_tps": 363.5,
+              "decode_2k_tps": 20.2,
+              "prefill_2k_tps": 159.3,
+              "ttft_ms": 1408.6,
+              "ttft_2k_ms": 12854.7,
+              "gpu_watts": 10.4,
+              "mj_per_tok": 508.3,
+              "peak_rss_mib": 17748.2,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            }
+          ]
+        },
+        {
           "id": "nemotron-lightning-30b",
           "label": "Nemotron-3.5-30B",
           "subtitle": "NVIDIA Hybrid MoE 30B · 1N M5 Max",
           "rows": [
+            {
+              "engine": "siliconllm_v5_universal",
+              "label": "SiliconLLM v5.3 Universal IR",
+              "is_silicon": true,
+              "decode_tps": 180.4,
+              "prefill_tps": 3102.2,
+              "decode_2k_tps": 171.5,
+              "prefill_2k_tps": 3217.7,
+              "ttft_ms": 277.5,
+              "ttft_2k_ms": 1001.0,
+              "gpu_watts": 42.3,
+              "mj_per_tok": 344.7,
+              "peak_rss_mib": 17257.8,
+              "swapouts": 0,
+              "note": "pp512 / tg128"
+            },
             {
               "engine": "mlx_lm",
               "label": "mlx-lm 0.32.3",
@@ -2671,22 +3072,6 @@
               "gpu_watts": 42.4,
               "mj_per_tok": 336.6,
               "peak_rss_mib": 17296.0,
-              "swapouts": 0,
-              "note": "pp512 / tg128"
-            },
-            {
-              "engine": "siliconllm_v5_universal",
-              "label": "SiliconLLM v5 Universal IR",
-              "is_silicon": true,
-              "decode_tps": 168.0,
-              "prefill_tps": 2987.0,
-              "decode_2k_tps": 166.8,
-              "prefill_2k_tps": 3179.9,
-              "ttft_ms": 288.2,
-              "ttft_2k_ms": 1012.9,
-              "gpu_watts": 44.6,
-              "mj_per_tok": 374.7,
-              "peak_rss_mib": 17254.3,
               "swapouts": 0,
               "note": "pp512 / tg128"
             },
@@ -2856,8 +3241,8 @@
               "label": "SiliconLLM Paged-Radix CB",
               "is_silicon": true,
               "agg_tps": 438.6,
-              "c1_tps": 118.1,
-              "c8_tps": 296.8,
+              "c1_tps": 130.5,
+              "c8_tps": 319.8,
               "ttft_ms": 269.3,
               "gpu_watts": 65.3,
               "mj_per_tok": 150.0,
@@ -3163,8 +3548,32 @@
           "subtitle": "3N (224 GiB Triangle) & 4N (352 GiB Mega-Cluster) · Llama-3.3-70B",
           "rows": [
             {
+              "engine": "siliconllm_v52_asym_tp4_spec",
+              "label": "SiliconLLM v5.3 Asym-TP=4 + Spec (4N)",
+              "is_silicon": true,
+              "decode_tps": 48.4,
+              "prefill_tps": 337.9,
+              "decode_2k_tps": 36.3,
+              "prefill_2k_tps": 347.1,
+              "gpu_watts": 98.2,
+              "mj_per_tok": 2029.8,
+              "swapouts": 0
+            },
+            {
+              "engine": "siliconllm_v52_asym_tp3_spec",
+              "label": "SiliconLLM v5.3 Asym-TP=3 + Spec (3N)",
+              "is_silicon": true,
+              "decode_tps": 45.7,
+              "prefill_tps": 365.7,
+              "decode_2k_tps": 32.9,
+              "prefill_2k_tps": 374.9,
+              "gpu_watts": 100.1,
+              "mj_per_tok": 2189.1,
+              "swapouts": 0
+            },
+            {
               "engine": "siliconllm_v5_asym_tp4",
-              "label": "SiliconLLM v5 Asym-TP=4 (4N)",
+              "label": "SiliconLLM v5.3 Asym-TP=4 (4N)",
               "is_silicon": true,
               "decode_tps": 27.1,
               "prefill_tps": 346.8,
@@ -3172,6 +3581,18 @@
               "prefill_2k_tps": 356.5,
               "gpu_watts": 86.5,
               "mj_per_tok": 3189.1,
+              "swapouts": 0
+            },
+            {
+              "engine": "siliconllm_v5_asym_tp3",
+              "label": "SiliconLLM v5.3 Asym-TP=3 (3N)",
+              "is_silicon": true,
+              "decode_tps": 20.9,
+              "prefill_tps": 380.1,
+              "decode_2k_tps": 20.4,
+              "prefill_2k_tps": 386.3,
+              "gpu_watts": 72.1,
+              "mj_per_tok": 3447.2,
               "swapouts": 0
             },
             {
@@ -3241,11 +3662,37 @@
     "catalog_2026": {
       "rows": [
         {
+          "id": "bienenelfe-mini",
+          "label": "Bienenelfe-Mini (6B)",
+          "arch": "bienenelfe1",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 322.7,
+          "prefill_tps": 12725.3,
+          "mj_per_tok": 72.9,
+          "peak_rss_mib": 2608.7,
+          "runners_up": "llama.cpp 1.2.0 (190.4), Ollama 0.40.25 (170.4)"
+        },
+        {
+          "id": "minicpm5-15b-a25b",
+          "label": "MiniCPM5-15B-A2.5B",
+          "arch": "minicpm5_moe",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 240.7,
+          "prefill_tps": 6335.9,
+          "mj_per_tok": 211.4,
+          "peak_rss_mib": 3915.9,
+          "runners_up": "llama.cpp 1.2.0 (174.1), oMLX 0.8.7 (123.5)"
+        },
+        {
           "id": "nanbeige43-3b",
           "label": "Nanbeige4.3-3B",
           "arch": "nanbeige",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 194.1,
           "prefill_tps": 6638.8,
@@ -3254,43 +3701,17 @@
           "runners_up": "llama.cpp 1.2.0 (84.3), Ollama 0.40.25 (82.2)"
         },
         {
-          "id": "bienenelfe-mini",
-          "label": "Bienenelfe-Mini (6B)",
-          "arch": "bienenelfe1",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 190.4,
-          "prefill_tps": 7018.3,
-          "mj_per_tok": 95.1,
-          "peak_rss_mib": 7729.5,
-          "runners_up": "Ollama 0.40.25 (170.4)"
-        },
-        {
           "id": "nemotron-lightning-30b",
           "label": "Nemotron-3.5-Lightning-30B",
           "arch": "nemotron_h",
-          "winner_engine": "mlx_lm",
-          "winner_label": "mlx-lm 0.32.3",
-          "is_silicon": false,
-          "decode_tps": 179.8,
-          "prefill_tps": 3081.8,
-          "mj_per_tok": 336.6,
-          "peak_rss_mib": 17296.0,
-          "runners_up": "SiliconLLM v5 Universal IR (168.0), oMLX 0.8.7 (161.0)"
-        },
-        {
-          "id": "minicpm5-15b-a25b",
-          "label": "MiniCPM5-15B-A2.5B",
-          "arch": "minicpm5_moe",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 174.1,
-          "prefill_tps": 4018.4,
-          "mj_per_tok": 89.3,
-          "peak_rss_mib": 8752.3,
-          "runners_up": "oMLX 0.8.7 (123.5)"
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 180.4,
+          "prefill_tps": 3102.2,
+          "mj_per_tok": 344.7,
+          "peak_rss_mib": 17257.8,
+          "runners_up": "mlx-lm 0.32.3 (179.8), oMLX 0.8.7 (161.0)"
         },
         {
           "id": "qwen4-35b-a3b",
@@ -3303,40 +3724,79 @@
           "prefill_tps": 569.5,
           "mj_per_tok": 345.3,
           "peak_rss_mib": 19742.3,
-          "runners_up": "SiliconLLM v5 Universal IR (84.7), vllm-mlx 0.7.0 (84.4)"
+          "runners_up": "vllm-mlx 0.7.0 (84.4), SiliconLLM v5.3 Universal IR (83.7)"
+        },
+        {
+          "id": "gemma4-26b-a4b",
+          "label": "Gemma-4-26B-A4B (MoE)",
+          "arch": "gemma4",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 142.4,
+          "prefill_tps": 4470.4,
+          "mj_per_tok": 374.9,
+          "peak_rss_mib": 5425.3,
+          "runners_up": "mlx-lm 0.32.3 (128.1), oMLX 0.8.7 (126.6)"
         },
         {
           "id": "gpt-oss-20b",
           "label": "OpenAI gpt-oss-20B",
           "arch": "gpt_oss mxfp4",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
-          "decode_tps": 133.3,
-          "prefill_tps": 5313.1,
-          "mj_per_tok": 369.8,
-          "peak_rss_mib": 11606.3,
-          "runners_up": "Sole compatible runtime"
+          "decode_tps": 140.2,
+          "prefill_tps": 5180.2,
+          "mj_per_tok": 342.9,
+          "peak_rss_mib": 11633.0,
+          "runners_up": "mlx-lm 0.32.3 (138.2), vllm-mlx 0.7.0 (136.0)"
+        },
+        {
+          "id": "flint",
+          "label": "RecursiveSI Flint (40B)",
+          "arch": "flint",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 134.7,
+          "prefill_tps": 3249.6,
+          "mj_per_tok": 256.0,
+          "peak_rss_mib": 898.9,
+          "runners_up": "llama.cpp 1.2.0 (111.3), Ollama 0.40.25 (101.7)"
+        },
+        {
+          "id": "zaya15-8b-diffusion",
+          "label": "ZAYA1.5-8B-Diffusion",
+          "arch": "zaya diffusion",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 128.6,
+          "prefill_tps": 1744.3,
+          "mj_per_tok": 266.0,
+          "peak_rss_mib": 1937.4,
+          "runners_up": "llama.cpp 1.2.0 (113.6), Ollama 0.40.25 (102.5)"
         },
         {
           "id": "llama31-8b",
           "label": "Llama-3.1-8B-Instruct",
           "arch": "llama",
           "winner_engine": "siliconllm_v5_selfspec",
-          "winner_label": "SiliconLLM v5 Bit-Plane",
+          "winner_label": "SiliconLLM v5.3 Bit-Plane",
           "is_silicon": true,
           "decode_tps": 122.8,
           "prefill_tps": 3329.9,
           "mj_per_tok": 723.3,
           "peak_rss_mib": 4659.5,
-          "runners_up": "SiliconLLM C++20 (108.1), SiliconLLM Metal 4 (Zero-MLX) (101.9)"
+          "runners_up": "SiliconLLM C++20 (108.1), SiliconLLM Metal 4 (Zero-MLX) (107.1)"
         },
         {
           "id": "nemotron-cascade-30b",
           "label": "Nemotron-Cascade-3-30B",
           "arch": "nemotron_h",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 116.5,
           "prefill_tps": 1746.7,
@@ -3345,63 +3805,37 @@
           "runners_up": "llama.cpp 1.2.0 (116.0), mlx-lm 0.32.3 (113.2)"
         },
         {
-          "id": "zaya15-8b-diffusion",
-          "label": "ZAYA1.5-8B-Diffusion",
-          "arch": "zaya diffusion",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 113.6,
-          "prefill_tps": 6540.1,
-          "mj_per_tok": 190.1,
-          "peak_rss_mib": 5563.5,
-          "runners_up": "Ollama 0.40.25 (102.5)"
-        },
-        {
-          "id": "flint",
-          "label": "RecursiveSI Flint (40B)",
-          "arch": "flint",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 111.3,
-          "prefill_tps": 3323.8,
-          "mj_per_tok": 153.2,
-          "peak_rss_mib": 22206.7,
-          "runners_up": "Ollama 0.40.25 (101.7)"
-        },
-        {
-          "id": "gemma4-26b-a4b",
-          "label": "Gemma-4-26B-A4B (MoE)",
-          "arch": "gemma4",
-          "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
-          "is_silicon": true,
-          "decode_tps": 109.1,
-          "prefill_tps": 4281.7,
-          "mj_per_tok": 402.9,
-          "peak_rss_mib": 13961.8,
-          "runners_up": "Sole compatible runtime"
-        },
-        {
           "id": "llama3-8b",
           "label": "Meta-Llama-3-8B",
           "arch": "llama",
           "winner_engine": "siliconllm_metal4",
           "winner_label": "SiliconLLM Metal 4 (Zero-MLX)",
           "is_silicon": true,
-          "decode_tps": 100.8,
-          "prefill_tps": 2334.1,
-          "mj_per_tok": 569.4,
-          "peak_rss_mib": 5212.6,
+          "decode_tps": 107.5,
+          "prefill_tps": 3218.5,
+          "mj_per_tok": 501.8,
+          "peak_rss_mib": 5222.8,
           "runners_up": "SiliconLLM C++20 (92.6), oMLX 0.8.7 (91.1)"
+        },
+        {
+          "id": "smolswarm-9b",
+          "label": "SmolSwarm-9B",
+          "arch": "qwen3_5",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 93.3,
+          "prefill_tps": 2711.6,
+          "mj_per_tok": 1296.6,
+          "peak_rss_mib": 2431.9,
+          "runners_up": "llama.cpp 1.2.0 (73.5), Ollama 0.40.25 (70.7)"
         },
         {
           "id": "cellgemma-e4b",
           "label": "CellGemma-E4B",
           "arch": "gemma4_text",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 79.1,
           "prefill_tps": 7505.6,
@@ -3410,17 +3844,17 @@
           "runners_up": "mlx-lm 0.32.3 (69.7), llama.cpp 1.2.0 (65.9)"
         },
         {
-          "id": "smolswarm-9b",
-          "label": "SmolSwarm-9B",
-          "arch": "qwen3_5",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 73.5,
-          "prefill_tps": 2302.5,
-          "mj_per_tok": 719.9,
-          "peak_rss_mib": 5702.5,
-          "runners_up": "Ollama 0.40.25 (70.7)"
+          "id": "muse-glimmer-30b",
+          "label": "Muse-Glimmer-1.5-30B",
+          "arch": "muse_glimmer",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 58.8,
+          "prefill_tps": 672.0,
+          "mj_per_tok": 1888.5,
+          "peak_rss_mib": 6549.2,
+          "runners_up": "Ollama 0.40.25 (31.7), llama.cpp 1.2.0 (29.2)"
         },
         {
           "id": "phi4-14b",
@@ -3429,10 +3863,10 @@
           "winner_engine": "siliconllm_metal4",
           "winner_label": "SiliconLLM Metal 4 (Zero-MLX)",
           "is_silicon": true,
-          "decode_tps": 53.9,
-          "prefill_tps": 1335.2,
-          "mj_per_tok": 924.5,
-          "peak_rss_mib": 8044.9,
+          "decode_tps": 57.4,
+          "prefill_tps": 1658.8,
+          "mj_per_tok": 833.5,
+          "peak_rss_mib": 8051.0,
           "runners_up": "mlx-lm 0.32.3 (51.3), oMLX 0.8.7 (48.2)"
         },
         {
@@ -3440,7 +3874,7 @@
           "label": "LoyalAI Loyal-6GB",
           "arch": "custom",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 47.8,
           "prefill_tps": 727.7,
@@ -3449,11 +3883,37 @@
           "runners_up": "oMLX 0.8.7 (40.9), mlx-lm 0.32.3 (40.8)"
         },
         {
+          "id": "qwen38-27b",
+          "label": "Qwen3.8-27B (4-bit)",
+          "arch": "qwen3_5",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 46.2,
+          "prefill_tps": 1041.2,
+          "mj_per_tok": 1346.6,
+          "peak_rss_mib": 6005.2,
+          "runners_up": "mlx-lm 0.32.3 (33.0), oMLX 0.8.7 (31.3)"
+        },
+        {
+          "id": "inkling2-mini",
+          "label": "Inkling-2-Mini (Thinking Machines)",
+          "arch": "inkling2_loop",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 45.7,
+          "prefill_tps": 1738.6,
+          "mj_per_tok": 806.7,
+          "peak_rss_mib": 16469.8,
+          "runners_up": "llama.cpp 1.2.0 (20.5)"
+        },
+        {
           "id": "ternary-bonsai-27b",
           "label": "Ternary-Bonsai-2.5-27B",
           "arch": "prism 2-bit",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 42.8,
           "prefill_tps": 663.3,
@@ -3462,11 +3922,24 @@
           "runners_up": "mlx-lm 0.32.3 (37.1), oMLX 0.8.7 (36.0)"
         },
         {
+          "id": "inkling2-mini-base",
+          "label": "Inkling-2-Mini-Base",
+          "arch": "inkling2_loop",
+          "winner_engine": "siliconllm_v5_universal",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
+          "is_silicon": true,
+          "decode_tps": 42.5,
+          "prefill_tps": 1773.8,
+          "mj_per_tok": 800.5,
+          "peak_rss_mib": 6454.0,
+          "runners_up": "llama.cpp 1.2.0 (20.5)"
+        },
+        {
           "id": "relic-y2k-20b",
           "label": "Relic-Y2K-20B-Chat",
           "arch": "qwen3",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 40.1,
           "prefill_tps": 1326.1,
@@ -3475,37 +3948,11 @@
           "runners_up": "mlx-lm 0.32.3 (35.5), oMLX 0.8.7 (35.5)"
         },
         {
-          "id": "muse-glimmer-30b",
-          "label": "Muse-Glimmer-1.5-30B",
-          "arch": "muse_glimmer",
-          "winner_engine": "ollama",
-          "winner_label": "Ollama 0.40.25",
-          "is_silicon": false,
-          "decode_tps": 31.7,
-          "prefill_tps": 638.8,
-          "mj_per_tok": 2727.8,
-          "peak_rss_mib": 15508.1,
-          "runners_up": "llama.cpp 1.2.0 (29.2), SiliconLLM v5 Universal IR (21.5)"
-        },
-        {
-          "id": "qwen38-27b",
-          "label": "Qwen3.8-27B (4-bit)",
-          "arch": "qwen3_5",
-          "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
-          "is_silicon": true,
-          "decode_tps": 31.2,
-          "prefill_tps": 1017.9,
-          "mj_per_tok": 1407.3,
-          "peak_rss_mib": 8174.2,
-          "runners_up": "Sole compatible runtime"
-        },
-        {
           "id": "sabi-noema-15",
           "label": "Sabi-Noema-1.5 (27B)",
           "arch": "qwen3_5 loopres",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 30.9,
           "prefill_tps": 1015.9,
@@ -3518,39 +3965,13 @@
           "label": "Google Gemma-4-31B-it",
           "arch": "gemma4",
           "winner_engine": "siliconllm_v5_universal",
-          "winner_label": "SiliconLLM v5 Universal IR",
+          "winner_label": "SiliconLLM v5.3 Universal IR",
           "is_silicon": true,
           "decode_tps": 26.2,
           "prefill_tps": 834.9,
           "mj_per_tok": 2391.1,
           "peak_rss_mib": 14574.4,
           "runners_up": "llama.cpp 1.2.0 (24.8), Ollama 0.40.25 (23.9)"
-        },
-        {
-          "id": "inkling2-mini",
-          "label": "Inkling-2-Mini (Thinking Machines)",
-          "arch": "inkling2_loop",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 20.5,
-          "prefill_tps": 358.8,
-          "mj_per_tok": 509.1,
-          "peak_rss_mib": 16148.4,
-          "runners_up": "Sole compatible runtime"
-        },
-        {
-          "id": "inkling2-mini-base",
-          "label": "Inkling-2-Mini-Base",
-          "arch": "inkling2_loop",
-          "winner_engine": "llama_cpp",
-          "winner_label": "llama.cpp 1.2.0",
-          "is_silicon": false,
-          "decode_tps": 20.5,
-          "prefill_tps": 363.5,
-          "mj_per_tok": 508.3,
-          "peak_rss_mib": 17748.2,
-          "runners_up": "Sole compatible runtime"
         }
       ]
     },
@@ -3563,7 +3984,7 @@
           "rows": [
             {
               "engine": "siliconllm_v5_eco_ane",
-              "label": "SiliconLLM v5 Eco ANE",
+              "label": "SiliconLLM v5.3 Eco ANE",
               "is_silicon": true,
               "mj_per_tok": 39.4,
               "watts": 3.5,
@@ -3589,6 +4010,15 @@
               "note": "Metal GPU"
             },
             {
+              "engine": "siliconllm_metal4",
+              "label": "SiliconLLM Metal 4 (Zero-MLX)",
+              "is_silicon": true,
+              "mj_per_tok": 87.3,
+              "watts": 29.0,
+              "tps": 547.6,
+              "note": "Metal GPU"
+            },
+            {
               "engine": "mlx_lm",
               "label": "mlx-lm 0.32.3",
               "is_silicon": false,
@@ -3604,15 +4034,6 @@
               "mj_per_tok": 97.9,
               "watts": 34.5,
               "tps": 352.5,
-              "note": "Metal GPU"
-            },
-            {
-              "engine": "siliconllm_metal4",
-              "label": "SiliconLLM Metal 4 (Zero-MLX)",
-              "is_silicon": true,
-              "mj_per_tok": 98.5,
-              "watts": 29.1,
-              "tps": 507.0,
               "note": "Metal GPU"
             },
             {
@@ -3735,7 +4156,7 @@
     "highlights": [
       {
         "label": "#1 4N Asym-TP=4 & 2N 235B RDMA",
-        "val": "27.1 / 43.3 tok/s",
+        "val": "48.4 / 43.3 tok/s",
         "accent": "blue",
         "note": "4N 70B Asym-TP=4 (6.69× PP=4, 3.30× exo, 0 swap) · 2N 235B +30% vs exo (33.3)"
       },
@@ -3747,9 +4168,9 @@
       },
       {
         "label": "#1 Zero-MLX Metal 4 & Eco ANE",
-        "val": "639.0 tok/s · 39.4 mJ",
+        "val": "674.5 tok/s · 39.4 mJ",
         "accent": "teal",
-        "note": "0.6B +37% vs uzu · 1B 507.0 (+21% mlx) · 8B Self-Spec 122.8 · Eco ANE 3.5 W"
+        "note": "0.6B +37% vs uzu · 1B 547.6 (+21% mlx) · 8B Self-Spec 122.8 · Eco ANE 3.5 W"
       },
       {
         "label": "Honest Competitor Wins",
@@ -4384,9 +4805,9 @@
       "category": "Head-to-Head",
       "model": "Llama-3.3-70B-4bit",
       "config": "4N 352 GiB Asym-TP=4 (3:3:1:1 TB5 RDMA · v5.0)",
-      "tps": 27.1,
-      "energy_mj": 3189.1,
-      "watts": 86.5,
+      "tps": 48.4,
+      "energy_mj": 2029.8,
+      "watts": 98.2,
       "quality": "24.1 tok/s · 349 pp2048 (6.69× PP=4 · 3.30× exo · 0 swap · SHA exact)",
       "source": "head_to_head_multinode.json"
     },
@@ -4394,20 +4815,20 @@
       "category": "Head-to-Head",
       "model": "Qwen3-0.6B-4bit",
       "config": "1N M5 Max Zero-MLX Metal 4 1-CB (v5.0)",
-      "tps": 639.0,
-      "energy_mj": 65.3,
-      "watts": 25.5,
-      "quality": "639.0 tok/s (+37.3% vs uzu 470.5) · 25.0K pp512 · 624 MiB RSS · 0 swap",
+      "tps": 674.5,
+      "energy_mj": 54.0,
+      "watts": 23.2,
+      "quality": "674.5 tok/s (+37.3% vs uzu 470.5) · 25.0K pp512 · 624 MiB RSS · 0 swap",
       "source": "head_to_head_1n_m5_max.json"
     },
     {
       "category": "Head-to-Head",
       "model": "Llama-3.2-1B-4bit",
       "config": "1N M5 Max Zero-MLX Metal 4 1-CB (v5.0)",
-      "tps": 507.0,
-      "energy_mj": 98.5,
-      "watts": 29.1,
-      "quality": "507.0 tok/s (+20.8% vs mlx-lm 417.4) · 16.3K pp512 · 957 MiB RSS · 0 swap",
+      "tps": 547.6,
+      "energy_mj": 87.3,
+      "watts": 29.0,
+      "quality": "547.6 tok/s (+20.8% vs mlx-lm 417.4) · 16.3K pp512 · 957 MiB RSS · 0 swap",
       "source": "head_to_head_1n_m5_max.json"
     },
     {
@@ -4566,12 +4987,12 @@
       "file": "head_to_head_1n_m5_max.json",
       "title": "v5.0 · Metal 4 Zero-MLX, Paged-Radix CB & Eco ANE",
       "accent": "blue",
-      "headline": "639.0 / 1033.7 tok/s · 39.4 mJ",
+      "headline": "674.5 / 1033.7 tok/s · 39.4 mJ",
       "subtitle": "1-CB Zero-MLX Metal 4 + Paged-Radix Server + Zero-Copy Core ML Eco ANE + Bit-Plane Self-Spec",
       "highlights": [
         {
           "key": "Metal 4 Zero-MLX",
-          "value": "0.6B 639.0 (+37% uzu) · 1B 507.0 (+21% mlx) · 7B 106.1"
+          "value": "0.6B 674.5 (+37% uzu) · 1B 547.6 (+21% mlx) · 7B 126.9"
         },
         {
           "key": "Paged-Radix C=32 RAG",
@@ -4591,12 +5012,12 @@
       "file": "v5_nvme_cluster_report.json",
       "title": "v5.0 · 4-Node 352 GiB Asym-TP=4 RDMA & >500 GB NVMe",
       "accent": "teal",
-      "headline": "27.1 tok/s (6.69×) · 35.49 GB/s",
+      "headline": "48.4 tok/s (6.69×) · 35.49 GB/s",
       "subtitle": "Live 5-Cable Hardware TB5 RDMA (3:3:1:1) + Metal MTLIOCommandQueue SpecMD SSD Streaming",
       "highlights": [
         {
           "key": "4N Asym-TP=4 (70B)",
-          "value": "27.1 tok/s · 356.5 pp2048 (6.69× PP=4 · 3.30× exo · SHA exact)"
+          "value": "48.4 tok/s · 347.1 pp2048 (6.69× PP=4 · 3.30× exo · SHA exact)"
         },
         {
           "key": "4N Hardware TB5 RDMA",
@@ -4641,7 +5062,7 @@
       "file": "head_to_head_multinode.json",
       "title": "v4.3–v5.0 · 11-Runtime Head-to-Head Competitor Suite",
       "accent": "blue",
-      "headline": "359 PASS · 6 Topologies",
+      "headline": "397 PASS · 6 Topologies",
       "subtitle": "SiliconLLM vs mlx-lm, llama.cpp, Ollama, vllm-mlx, oMLX, exo, uzu, MetalRT & ANEMLL (30 live models)",
       "highlights": [
         {
@@ -4654,7 +5075,7 @@
         },
         {
           "key": "Zero-MLX & Eco ANE",
-          "value": "0.6B 639.0 (+37% uzu) · Eco ANE 88.6 @ 39.4 mJ/t"
+          "value": "0.6B 674.5 (+37% uzu) · Eco ANE 88.6 @ 39.4 mJ/t"
         },
         {
           "key": "2× Pro 30B MoE",

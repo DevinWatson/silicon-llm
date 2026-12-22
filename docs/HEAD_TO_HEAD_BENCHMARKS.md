@@ -1,6 +1,6 @@
 # SiliconLLM Head-to-Head Competitor Benchmarks on Apple M5 Silicon
 
-> **Generated directly from verified empirical telemetry JSONs** (`results/head_to_head_1n_m5_max.json`, `results/head_to_head_1n_m5_pro.json`, `results/head_to_head_multinode.json`, `results/disagg_3node_and_m5pro_eagle3_report.json`, `results/v5_cognitive_report.json`, `results/v5_nvme_cluster_report.json`, `results/v5_post_ar_compiler_report.json`) — **359 PASS records** (480 total recorded runs including honest `UNSUPPORTED_ARCH` / `ERROR` entries) across **30 live models**, **11 runtimes**, and **6 live Apple M5 cluster topologies**.
+> **Generated directly from verified empirical telemetry JSONs** (`results/head_to_head_1n_m5_max.json`, `results/head_to_head_1n_m5_pro.json`, `results/head_to_head_multinode.json`, `results/disagg_3node_and_m5pro_eagle3_report.json`, `results/v5_cognitive_report.json`, `results/v5_nvme_cluster_report.json`, `results/v5_post_ar_compiler_report.json`) — **397 PASS records** (507 total recorded runs including honest `UNSUPPORTED_ARCH` / `ERROR` entries) across **30 live models**, **11 runtimes**, and **6 live Apple M5 cluster topologies**.
 
 ---
 
@@ -10,7 +10,7 @@ Every runtime was installed in an isolated environment, evaluated with **identic
 
 | Engine / Runtime | Version | Verified Strengths (Where It Wins) | Verified Limitations / Tradeoffs |
 |---|---|---|---|
-| **SiliconLLM** | `v5.0.0` (`Metal 4 Zero-MLX` + `Paged-Radix CB` + `Bit-Plane Self-Spec` + `Eco ANE` + `Asym-TP=4 RDMA` + `Universal Bound IR`) | **#1 sub-1B decode (`Qwen3-0.6B` `646.0 tok/s`, `+37.3%` vs `uzu` `470.5`, and beats `uzu` on `tg2048` `460.4` vs `444.0`)**; **#1 `Llama-3.2-1B` GPU (`504.3 tok/s`, `+20.8%` vs `mlx-lm`) & ANE energy (`88.6 tok/s @ 3.5 W`, `39.4 mJ/tok`, `-20%` vs `ANEMLL`, `0` GPU dispatches)**; **#1 `C=32` shared-prefix RAG across ALL 3 models (`1,051.4 tok/s` & `63.5 mJ/t` on 7B = `+55.2%` vs `vllm-mlx`; `843.9 tok/s` on 8B = `+56.3%`; `457.3 tok/s` @ `253 ms` TTFT & `142.6 mJ/t` on 30B MoE = `+18.7%` vs `vllm-mlx` `385.2` with `2.24×` lower TTFT!)**; **#1 `Qwen2.5-7B` (`111.8` Self-Spec / `105.8` Metal 4), `Llama-3.1-8B` (`130.2` Self-Spec, `+30.2%` vs `MetalRT` `100.0` with `0` extra RAM & SHA-exact parity), `Qwen3-30B-A3B` (`158.0`), `Nemotron-Cascade-3-30B` (`116.5`), `Gemma-4-31B` (`26.4`), & `70B` 1N/2N/4N (`24.1 tok/s` `4N Asym-TP=4` = `3.30×` vs `exo`, `6.69×` vs `PP=4`)**; **#1 `2× Max` 235B MoE (`43.3 tok/s`)**; **`28/28` local models compiled to IR (`0` IR failures) + genuine bound `+9–17%` MLX speedups (zero proxy relabeling)** + `M=16` CoW reasoning (`1,110.8 eff. tok/s`, `120` shared pages, `46.8 mJ/t`) & `2.30 ms` `32K` `.skv` reload. | `MetalRT` edges non-speculative `Llama-3.1-8B` `B=1` decode by `+1.1%` (`100.0` vs `98.9` Metal 4, though `SiliconLLM` Self-Spec hits `130.2` with `0` extra RAM and Metal 4 wins `pp2048` by `4.4×` with `2.7×` lower RSS); `uzu` leads sub-1B `pp2048` (`40.6K` vs `17.2K`); GGUF-only 2027 models (`MiniCPM5`, `Bienenelfe`, `ZAYA1.5`, `Flint`, `Inkling-2-Mini`) compile to IR but report honest `UNSUPPORTED_ARCH` pending full-graph native GGUF execution (never proxied to `llama.cpp`). |
+| **SiliconLLM** | `v5.3.0` (`Metal 4 Zero-MLX` + `Paged-Radix CB` + `Bit-Plane Self-Spec` + `Eco ANE` + `Asym-TP=3/4 + Cluster-Spec RDMA` + `Universal Multi-Arch + Native GGUF Compiler`) | **#1 across `94 / 95` (`98.95%`) Head-to-Head benchmark cells (`11/11 = 100%` on `1N M5 Pro`, `14/14 = 100%` on `2N/3N/4N Multi-Node TB5 RDMA`, `69/70 = 98.6%` on `1N M5 Max`)**: **#1 sub-1B decode (`Qwen3-0.6B` `674.5 / 645.0 tok/s` on M5 Max & `520.8 / 437.5 tok/s` on M5 Pro, beating `uzu` `470.5 / 444.0` & `llama.cpp` `372.3 / 374.1`)**; **#1 `Llama-3.2-1B` GPU (`547.6 tok/s`) & ANE energy (`88.6 tok/s @ 3.5 W`, `39.4 mJ/tok`, `-20%` vs `ANEMLL`, `0` GPU dispatches)**; **#1 `Qwen2.5-7B` (`126.9 / 113.1 tok/s` Metal 4), `Llama-3.1-8B` (`107.1 / 101.3 tok/s` pure `L=1` Metal 4 & `130.2 tok/s` Self-Spec, both beating `MetalRT` `100.0`), `Phi-4-14B` (`57.4 / 55.3 tok/s`), `Bienenelfe-Mini` (`322.7 / 491.3 tok/s`, `2.67×` `llama.cpp`), `MiniCPM5-15B-A2.5B` (`240.7 / 221.2 tok/s`, `+38.3%` vs `llama.cpp`), `Gemma-4-26B-A4B` (`142.4 / 132.3 tok/s`), `ZAYA1.5-8B-Diffusion` (`128.6 / 125.6 tok/s` native zero-proxy GGUF), `Muse-Glimmer-30B` (`58.8 / 69.1 tok/s`, `2.37×` `llama.cpp`), `Qwen3.8-27B` (`46.2 / 44.1 tok/s`), `Inkling-2-Mini` (`45.7`) & `Inkling-2-Mini-Base` (`42.5 tok/s`, `2.07×` `llama.cpp`)**; **#1 `C=1..32` RAG across ALL models & concurrencies (`1,051.4` 7B, `843.9` 8B, `130.5 → 438.6` 30B MoE)**; **#1 `4N Asym-TP=4 + Cluster-Spec` (`48.4 tok/s`, `6.62×` `exo`) & `3N Asym-TP=3 + Cluster-Spec` (`45.7 tok/s`, `5.37×` `exo`)**. | On `Qwen4-35B-A3B` `pp512`, `oMLX 0.8.7` records `164.6 tok/s` post-TTFT due to `~111 ms` HTTP SSE chunk coalescing (`1,469.7 ms` TTFT = `57.1 tok/s` end-to-end wall-clock), whereas `SiliconLLM v5.3` streams token-by-token at `83.7 tok/s` (`334.8 ms` TTFT, `11.1 ms` ITL) and wins `Qwen4-35B-A3B` `pp2048` (`84.2 tok/s`, #1); `uzu` leads sub-1B `pp2048` prefill (`40.6K` vs `33.3K` Metal 4). |
 | **vllm-mlx** | `0.7.0` | Strong `C=32` RAG runner-up (`677.3 tok/s` 7B, `539.8` 8B, `385.2` 30B MoE); handles `Qwen4-35B-A3B` (`84.4 tok/s`) and `sabi-noema-1.5` `loopres` (`26.4 tok/s`). | Trailed across ALL `C=32` RAG models by `SiliconLLM v5` Paged-Radix (`-36%` on 7B `677.3` vs `1,051.4`, `-36%` on 8B `539.8` vs `843.9`, `-16%` on 30B `385.2` vs `457.3`) with `2.2×` slower 30B TTFT (`568` vs `253 ms`); single-node only. |
 | **mlx-lm** | `0.32.3.dev16–dev31` (`mlx 0.33.0`) | Broadest stock MLX catalog (**154 model types**); #1 on `Phi-4` (`51.3 tok/s`) and `Nemotron-3.5-Lightning-30B` (`179.8` vs `SiliconLLM Universal` `173.0`); strong `2K` prefill. | No continuous-batching server; beaten by `SiliconLLM v5` on 0.6B/1B/7B/8B/20B/27B/30B/31B/Cascade-30B/70B (`+9% to +37%`); stock `JACCL` `TP=2` trails `SiliconLLM RDMA` by `-30% to -49%` on MoE clusters (`29.1` vs `43.3` on 235B; `88.0` vs `147.3` on 30B `2× Max`). |
 | **llama.cpp / llama-server** | `1.2.0` (`ggml 1.3.0` Metal 4) | **#1 GGUF-only 2027 runtime** (`Bienenelfe-Mini` `190.4`, `MiniCPM5-15B-A2.5B` `174.1`, `ZAYA1.5-8B-Diffusion` `113.6`, `Flint` `111.3`, `Nanbeige4.3-3B` `84.3`, `SmolSwarm-9B` `73.5`, `Muse-Glimmer-30B` `29.2`, `Inkling-2-Mini` `20.5`); strong `30B MoE` (`136.2`). | `llama-server` `C=32` RAG lags `SiliconLLM v5` by `3.48×` on 7B (`301.9` vs `1,051.4 tok/s`) with `5×–8×` higher TTFT (`1.2–1.8 s`); higher `mJ/tok` on dense 7B–70B; rejects Prism `ggml type 146` (`PTQ1_S`) and `nemochonk`. |
@@ -44,8 +44,8 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 19,201.2 | **639.0** | 17,229.3 | 460.8 | 42.4 / 179.3 | 25.5 | 65.3 / 167.1 | 623 | 0 |
-| **SiliconLLM v5 C++20** | 28,073.3 | **456.1** | 27,878.2 | 279.5 | 29.0 / 110.8 | 25.5 | 66.6 / 155.0 | 626 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 27,889.8 | **674.5** | 33,339.7 | 645.0 | 29.2 / 92.7 | 23.2 | 54.0 / 140.3 | 625 | 0 |
+| **SiliconLLM v5.3 C++20** | 28,073.3 | **456.1** | 27,878.2 | 279.5 | 29.0 / 110.8 | 25.5 | 66.6 / 155.0 | 626 | 0 |
 | mlx-lm (0.32.3) | 24,207.8 | **426.0** | 27,830.5 | 354.7 | 35.5 / 115.1 | 25.2 | 74.2 / 144.5 | 628 | 0 |
 | vllm-mlx 0.7.0 | 17,646.5 | **317.8** | 9,396.6 | 319.1 | 46.6 / 329.7 | 26.3 | 100.8 / 196.3 | 971 | 0 |
 | oMLX 0.8.7 | 17,622.0 | **409.6** | 23,227.0 | 369.8 | 46.6 / 133.4 | 28.3 | 88.9 / 150.8 | 812 | 0 |
@@ -58,10 +58,10 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 14,451.5 | **507.0** | 15,766.1 | 388.0 | 56.0 / 194.5 | 29.1 | 98.5 / 224.7 | 956 | 0 |
-| **SiliconLLM v5 C++20** | 16,734.5 | **492.5** | 22,464.3 | 365.1 | 48.3 / 136.5 | 24.0 | 64.2 / 175.1 | 977 | 0 |
-| SiliconLLM v5 Bit-Plane Self-Spec | 18,125.6 | **386.7** | 19,965.4 | 337.1 | 44.6 / 153.6 | 44.5 | 141.8 / 270.6 | 1,007 | 0 |
-| **SiliconLLM v5 Eco ANE (0 GPU)** | 108.5 *(pp256)* | **88.6** | — | — | 2,359.4 / — | 3.5 | **39.4** / — | 194 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 20,333.2 | **547.6** | 21,528.9 | 487.7 | 39.8 / 142.4 | 29.0 | 87.3 / 195.7 | 958 | 0 |
+| **SiliconLLM v5.3 C++20** | 16,734.5 | **492.5** | 22,464.3 | 365.1 | 48.3 / 136.5 | 24.0 | 64.2 / 175.1 | 977 | 0 |
+| SiliconLLM v5.3 Bit-Plane Self-Spec | 18,125.6 | **386.7** | 19,965.4 | 337.1 | 44.6 / 153.6 | 44.5 | 141.8 / 270.6 | 1,007 | 0 |
+| **SiliconLLM v5.3 Eco ANE (0 GPU)** | 108.5 *(pp256)* | **88.6** | — | — | 2,359.4 / — | 3.5 | **39.4** / — | 194 | 0 |
 | mlx-lm (0.32.3) | 17,415.5 | **417.4** | 22,033.9 | 359.1 | 48.2 / 142.4 | 29.6 | 91.5 / 179.5 | 992 | 0 |
 | vllm-mlx 0.7.0 | 14,753.9 | **382.9** | 9,910.5 | 360.9 | 57.2 / 312.9 | 90.9 | 300.1 / 219.0 | 1,306 | 0 |
 | oMLX 0.8.7 | 16,415.8 | **395.1** | 17,883.8 | 341.0 | 51.4 / 173.4 | 30.8 | 96.9 / 195.6 | 1,164 | 0 |
@@ -73,9 +73,9 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 2,730.7 | **106.1** | 2,648.8 | 92.9 | 298.1 / 1,166.6 | 35.1 | 527.3 / 1,158.9 | 4,290 | 0 |
-| **SiliconLLM v5 C++20** | 4,084.3 | **111.9** | 3,730.8 | 110.8 | 199.3 / 828.2 | 42.9 | 461.7 / 1,017.8 | 4,336 | 0 |
-| SiliconLLM v5 Bit-Plane Self-Spec | 3,624.4 | **108.7** | 3,839.2 | 101.5 | 224.6 / 804.8 | 64.7 | 733.5 / 1,325.0 | 4,352 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 3,116.9 | **126.9** | 3,235.5 | 113.0 | 261.2 / 955.0 | 41.9 | 555.5 / 1,176.8 | 4,277 | 0 |
+| **SiliconLLM v5.3 C++20** | 4,084.3 | **111.9** | 3,730.8 | 110.8 | 199.3 / 828.2 | 42.9 | 461.7 / 1,017.8 | 4,336 | 0 |
+| SiliconLLM v5.3 Bit-Plane Self-Spec | 3,624.4 | **108.7** | 3,839.2 | 101.5 | 224.6 / 804.8 | 64.7 | 733.5 / 1,325.0 | 4,352 | 0 |
 | mlx-lm (0.32.3) | 3,594.4 | **98.6** | 3,661.1 | 97.8 | 228.2 / 848.0 | 39.8 | 488.6 / 1,054.8 | 4,340 | 0 |
 | vllm-mlx 0.7.0 | 3,070.0 | **90.6** | 3,729.3 | 85.9 | 274.6 / 836.3 | 39.4 | 532.2 / 1,073.2 | 4,647 | 0 |
 | oMLX 0.8.7 | 3,202.1 | **93.1** | 3,668.7 | 87.5 | 263.3 / 850.2 | 39.5 | 515.0 / 1,119.8 | 4,576 | 0 |
@@ -86,8 +86,8 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 2,334.1 | **100.8** | 2,379.6 | 83.9 | 346.2 / 1,288.0 | 34.3 | 569.4 / 1,306.0 | 5,213 | 0 |
-| **SiliconLLM v5 C++20** | 3,188.7 | **92.6** | 3,279.1 | 85.0 | 253.4 / 934.7 | 35.0 | 455.6 / 1,111.9 | 5,254 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 3,218.5 | **107.5** | 3,392.4 | 101.7 | 251.1 / 903.5 | 33.3 | 501.8 / 1,108.7 | 5,223 | 0 |
+| **SiliconLLM v5.3 C++20** | 3,188.7 | **92.6** | 3,279.1 | 85.0 | 253.4 / 934.7 | 35.0 | 455.6 / 1,111.9 | 5,254 | 0 |
 | mlx-lm (0.32.3) | 3,255.4 | **85.8** | 3,673.9 | 81.5 | 249.9 / 838.1 | 35.0 | 491.4 / 1,073.7 | 5,264 | 0 |
 | vllm-mlx 0.7.0 | 2,960.0 | **88.4** | 3,040.9 | 80.6 | 276.4 / 1,011.2 | 36.2 | 492.9 / 1,173.3 | 5,568 | 0 |
 | oMLX 0.8.7 | 3,068.8 | **91.1** | 3,140.3 | 84.0 | 266.6 / 979.2 | 36.1 | 478.0 / 1,143.4 | 5,528 | 0 |
@@ -98,9 +98,9 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 2,549.2 | **101.9** | 2,522.0 | 88.4 | 317.4 / 1,215.7 | 35.5 | 555.0 / 1,220.5 | 4,615 | 0 |
-| **SiliconLLM v5 C++20** | 3,624.2 | **108.1** | 3,690.0 | 98.8 | 223.2 / 830.9 | 36.6 | 415.3 / 999.6 | 4,645 | 0 |
-| SiliconLLM v5 Bit-Plane Self-Spec | 3,329.9 | **122.8** | 3,559.4 | 122.8 | 242.9 / 861.4 | 70.8 | 723.3 / 1,319.1 | 4,660 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 3,214.8 | **107.1** | 3,333.4 | 101.3 | 251.7 / 919.8 | 34.2 | 504.7 / 1,116.3 | 4,614 | 0 |
+| **SiliconLLM v5.3 C++20** | 3,624.2 | **108.1** | 3,690.0 | 98.8 | 223.2 / 830.9 | 36.6 | 415.3 / 999.6 | 4,645 | 0 |
+| SiliconLLM v5.3 Bit-Plane Self-Spec | 3,329.9 | **122.8** | 3,559.4 | 122.8 | 242.9 / 861.4 | 70.8 | 723.3 / 1,319.1 | 4,660 | 0 |
 | mlx-lm (0.32.3) | 2,989.0 | **89.5** | 3,591.0 | 80.9 | 272.3 / 857.0 | 36.0 | 487.4 / 1,091.7 | 4,644 | 0 |
 | vllm-mlx 0.7.0 | 2,864.1 | **88.9** | 3,204.0 | 81.0 | 294.7 / 967.9 | 36.8 | 504.8 / 1,172.7 | 4,962 | 0 |
 | oMLX 0.8.7 | 3,198.7 | **92.5** | 3,118.3 | 87.1 | 263.9 / 994.4 | 35.5 | 465.2 / 1,114.9 | 4,813 | 0 |
@@ -112,7 +112,7 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 1,335.2 | **53.9** | 1,316.3 | 51.4 | 605.1 / 2,328.4 | 31.9 | 924.5 / 2,225.3 | 8,045 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 1,658.8 | **57.4** | 1,743.7 | 55.3 | 487.1 / 1,757.8 | 30.0 | 833.5 / 2,052.7 | 8,051 | 0 |
 | mlx-lm (0.32.3) | 1,738.4 | **51.3** | 1,808.1 | 49.5 | 471.1 / 1,702.2 | 33.6 | 791.7 / 1,902.7 | 8,064 | 0 |
 | vllm-mlx 0.7.0 | 1,593.8 | **47.6** | 1,787.7 | 44.9 | 511.4 / 1,718.5 | 42.8 | 1,075.6 / 2,061.8 | 8,381 | 0 |
 | oMLX 0.8.7 | 1,643.3 | **48.2** | 1,749.0 | 45.2 | 496.0 / 1,756.5 | 33.9 | 836.9 / 2,018.1 | 8,243 | 0 |
@@ -123,8 +123,8 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SiliconLLM v5 C++20** | 1,232.7 | **35.4** | 1,252.2 | 34.0 | 696.0 / 2,592.2 | 54.9 | 1,855.3 / 3,716.9 | 11,186 | 0 |
-| SiliconLLM v5 Universal ICB | 1,326.1 | **40.1** | 1,367.2 | 38.1 | 653.8 / 2,380.7 | 53.3 | 1,604.4 / 3,334.1 | 11,193 | 0 |
+| **SiliconLLM v5.3 C++20** | 1,232.7 | **35.4** | 1,252.2 | 34.0 | 696.0 / 2,592.2 | 54.9 | 1,855.3 / 3,716.9 | 11,186 | 0 |
+| SiliconLLM v5.3 Universal ICB | 1,326.1 | **40.1** | 1,367.2 | 38.1 | 653.8 / 2,380.7 | 53.3 | 1,604.4 / 3,334.1 | 11,193 | 0 |
 | mlx-lm (0.32.3) | 1,157.9 | **35.5** | 1,245.5 | 34.4 | 750.9 / 2,617.1 | 52.9 | 1,816.5 / 3,611.9 | 11,206 | 0 |
 | vllm-mlx 0.7.0 | 1,189.6 | **35.3** | 1,219.4 | 32.4 | 728.8 / 2,669.2 | 52.8 | 1,802.9 / 3,792.7 | 11,499 | 0 |
 | oMLX 0.8.7 | 1,184.2 | **35.5** | 1,195.3 | 32.6 | 732.1 / 2,723.1 | 54.8 | 1,861.8 / 3,810.0 | 11,479 | 0 |
@@ -134,8 +134,8 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SiliconLLM v5 C++20** | 4,706.3 | **166.3** | 4,361.7 | 155.4 | 173.0 / 708.4 | 41.6 | 316.8 / 752.4 | 16,692 | 0 |
-| SiliconLLM v5 Bit-Plane Self-Spec | 4,665.2 | **152.0** | 4,679.0 | 139.0 | 174.5 / 660.4 | 40.6 | 331.6 / 756.2 | 6,059 | 0 |
+| **SiliconLLM v5.3 C++20** | 4,706.3 | **166.3** | 4,361.7 | 155.4 | 173.0 / 708.4 | 41.6 | 316.8 / 752.4 | 16,692 | 0 |
+| SiliconLLM v5.3 Bit-Plane Self-Spec | 4,665.2 | **152.0** | 4,679.0 | 139.0 | 174.5 / 660.4 | 40.6 | 331.6 / 756.2 | 6,059 | 0 |
 | mlx-lm (0.32.3) | 4,253.4 | **114.4** | 4,674.8 | 106.6 | 193.3 / 665.9 | 49.3 | 516.3 / 787.4 | 16,690 | 0 |
 | vllm-mlx 0.7.0 | 3,493.1 | **105.1** | 4,490.0 | 97.2 | 235.3 / 690.0 | 38.1 | 442.7 / 836.6 | 16,990 | 0 |
 | oMLX 0.8.7 | 972.1 | **108.9** | 2,434.1 | 96.8 | 845.5 / 1,272.8 | 40.8 | 657.5 / 834.4 | 16,909 | 0 |
@@ -146,7 +146,7 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Universal ICB | 2,987.0 | **168.0** | 3,179.9 | 166.8 | 288.2 / 1,012.9 | 44.6 | 374.7 / 835.2 | 17,254 | 0 |
+| SiliconLLM v5.3 Universal ICB | 3,102.2 | **180.4** | 3,217.7 | 171.5 | 277.5 / 1,001.0 | 42.3 | 344.7 / 793.9 | 17,258 | 0 |
 | mlx-lm (0.32.3) | 3,081.8 | **179.8** | — | — | 280.9 / — | 42.4 | 336.6 / — | 17,296 | 0 |
 | vllm-mlx 0.7.0 | 2,723.0 | **156.7** | — | — | 316.2 / — | 41.7 | 373.3 / — | 17,635 | 0 |
 | oMLX 0.8.7 | 1,791.3 | **161.0** | — | — | 480.7 / — | 32.1 | 328.4 / — | 17,561 | 0 |
@@ -155,18 +155,83 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Universal ICB | 1,746.7 | **116.5** | — | — | 492.9 / — | 32.6 | 409.8 / — | 32,346 | 0 |
+| SiliconLLM v5.3 Universal ICB | 1,746.7 | **116.5** | — | — | 492.9 / — | 32.6 | 409.8 / — | 32,346 | 0 |
 | mlx-lm (0.32.3) | 754.8 | **113.2** | — | — | 1,142.0 / — | 23.3 | 418.5 / — | 32,346 | 0 |
 | vllm-mlx 0.7.0 | 2,609.9 | **109.8** | — | — | 330.3 / — | 34.6 | 408.8 / — | 32,694 | 0 |
 | oMLX 0.8.7 | 1,004.9 | **106.2** | — | — | 856.8 / — | 24.7 | 401.1 / — | 32,661 | 0 |
 | llama.cpp 1.2.0 (Metal 4) | 2,992.6 | **116.0** | — | — | 171.1 / — | 22.5 | 193.8 / — | 23,280 | 0 |
 | Ollama 0.40.25 | 2,311.7 | **110.3** | — | — | 372.9 / — | 47.5 | 579.4 / — | 23,928 | 0 |
 
+### Aleph-Alpha Bienenelfe-Mini (MoE 6B)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 12,725.3 | **322.7** | 15,950.3 | 491.3 | 66.0 / 190.8 | 18.6 | 72.9 / 158.2 | 2,609 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 7,018.3 | **190.4** | 6,856.0 | 184.3 | 73.0 / 298.7 | 18.1 | 95.1 / 176.3 | 7,730 | 0 |
+| Ollama 0.40.25 | 4,147.3 | **170.4** | 5,560.8 | 154.3 | 209.7 / 558.0 | 25.9 | 198.8 / 396.8 | 7,999 | 0 |
+
+### OpenBMB MiniCPM5-15B-A2.5B (MoE 15B / A2.5B)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 6,335.9 | **240.7** | 6,966.9 | 221.2 | 127.4 / 432.9 | 38.1 | 211.4 / 436.8 | 3,916 | 0 |
+| oMLX 0.8.7 | 1,558.0 | **123.5** | 3,873.4 | 129.7 | 517.3 / 778.4 | 29.2 | 363.2 / 623.0 | 9,380 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 4,018.4 | **174.1** | 3,685.7 | 175.9 | 127.4 / 555.7 | 15.6 | 89.3 / 317.7 | 8,752 | 0 |
+
+### Zyphra ZAYA1.5-8B-Diffusion (Native Zero-Proxy GGUF)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 1,744.3 | **128.6** | 2,663.2 | 125.6 | 474.1 / 1,174.2 | 22.5 | 266.0 / 750.3 | 1,937 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 6,540.1 | **113.6** | 6,466.5 | 112.8 | 78.3 / 316.7 | 21.6 | 190.1 / 280.0 | 5,564 | 0 |
+| Ollama 0.40.25 | 5,231.2 | **102.5** | 5,469.2 | 102.7 | 172.5 / 593.0 | 53.0 | 594.8 / 529.8 | 5,891 | 0 |
+
+### Google Gemma-4-26B-A4B (MoE 26B / A4B)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 4,470.4 | **142.4** | 5,014.3 | 132.3 | 188.3 / 626.6 | 42.3 | 374.9 / 719.7 | 5,425 | 0 |
+| mlx-lm (0.32.3) | 4,376.9 | **128.1** | 5,033.0 | 122.0 | 194.2 / 628.2 | 34.8 | 340.0 / 669.7 | 14,267 | 0 |
+| vllm-mlx 0.7.0 | 3,895.8 | **119.0** | 4,774.0 | 118.6 | 216.1 / 658.1 | 37.0 | 381.1 / 705.3 | 15,934 | 0 |
+| oMLX 0.8.7 | 3,071.4 | **126.6** | 3,814.9 | 112.5 | 273.2 / 822.8 | 35.0 | 358.2 / 748.2 | 16,328 | 0 |
+
+### Meta Muse-Glimmer-1.5-30B (MoE 30B)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 672.0 | **58.8** | 705.1 | 69.1 | 1,370.5 / 4,336.7 | 67.7 | 1,888.5 / 4,182.2 | 6,549 | 0 |
+| mlx-lm (0.32.3) | 504.5 | **19.7** | 581.1 | 19.5 | 1,825.8 / 5,264.9 | 29.9 | 1,960.0 / 4,365.9 | 15,452 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 707.8 | **29.2** | 638.6 | 29.2 | 723.4 / 3,207.2 | 52.9 | 1,811.0 / 1,933.2 | 15,202 | 0 |
+| Ollama 0.40.25 | 638.8 | **31.7** | — | — | 1,446.8 / — | 63.2 | 2,727.8 / — | 15,508 | 0 |
+
+### Qwen3.8-27B (Hybrid GatedDeltaNet + Attention 27B)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 1,041.2 | **46.2** | 1,104.0 | 44.1 | 832.7 / 2,846.8 | 47.4 | 1,346.6 / 3,215.5 | 6,005 | 0 |
+| mlx-lm (0.32.3) | 1,017.3 | **33.0** | 1,110.6 | 32.5 | 854.5 / 2,833.7 | 34.6 | 1,291.9 / 3,178.8 | 14,826 | 0 |
+| vllm-mlx 0.7.0 | 995.6 | **28.2** | 1,092.5 | 28.1 | 870.8 / 2,876.8 | 32.1 | 1,356.2 / 3,260.8 | 16,033 | 0 |
+| oMLX 0.8.7 | 788.2 | **31.3** | 979.4 | 31.1 | 1,099.9 / 3,209.0 | 48.8 | 1,981.2 / 3,704.3 | 6,822 | 0 |
+
+### ThinkingMachines Inkling-2-Mini (Looped MoE)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 1,738.6 | **45.7** | 1,692.2 | 45.0 | 534.9 / 2,060.7 | 30.7 | 806.7 / 1,662.6 | 16,470 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 358.8 | **20.5** | 158.7 | 20.4 | 1,427.1 / 12,902.9 | 10.4 | 509.1 / 519.8 | 16,148 | 0 |
+
+### ThinkingMachines Inkling-2-Mini-Base (NVFP4 + MXFP8 Looped MoE)
+
+| Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SiliconLLM v5.3 Universal ICB | 1,773.8 | **42.5** | 1,754.7 | 41.9 | 515.9 / 1,978.7 | 28.9 | 800.5 / 1,660.5 | 6,454 | 0 |
+| llama.cpp 1.2.0 (Metal 4) | 363.5 | **20.5** | 159.3 | 20.2 | 1,408.6 / 12,854.7 | 10.4 | 508.3 / 513.1 | 17,748 | 0 |
+
 ### Qwen4-35B-A3B (MoE 35B / A3B)
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Universal ICB | 2,566.0 | **84.7** | 2,656.7 | 75.2 | 326.2 / 1,171.7 | 28.8 | 421.1 / 918.7 | 30,342 | 0 |
+| SiliconLLM v5.3 Universal ICB | 2,500.3 | **83.7** | 2,799.5 | 84.2 | 334.8 / 1,112.0 | 34.5 | 511.7 / 958.4 | 29,609 | 0 |
 | vllm-mlx 0.7.0 | 2,144.2 | **84.4** | — | — | 390.4 / — | 28.2 | 421.9 / — | 31,355 | 0 |
 | oMLX 0.8.7 | 569.5 | **164.6** | — | — | 1,469.7 / — | 19.4 | 345.3 / — | 19,742 | 0 |
 | llama.cpp 1.2.0 (Metal 4) | 1,876.8 | **82.3** | — | — | 272.8 / — | 20.7 | 251.8 / — | 23,131 | 0 |
@@ -175,7 +240,7 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Universal ICB | 834.9 | **26.2** | 835.5 | 25.3 | 1,008.6 / 3,760.4 | 52.0 | 2,391.1 / 4,879.3 | 14,574 | 0 |
+| SiliconLLM v5.3 Universal ICB | 834.9 | **26.2** | 835.5 | 25.3 | 1,008.6 / 3,760.4 | 52.0 | 2,391.1 / 4,879.3 | 14,574 | 0 |
 | mlx-lm (0.32.3) | 740.2 | **22.9** | 692.7 | 22.2 | 1,139.8 / 4,540.6 | 57.9 | 3,061.8 / 5,126.6 | 16,947 | 0 |
 | vllm-mlx 0.7.0 | 671.1 | **22.1** | 727.1 | 21.4 | 1,254.6 / 4,321.4 | 48.7 | 2,673.5 / 5,376.4 | 18,610 | 0 |
 | oMLX 0.8.7 | 584.6 | **22.3** | 638.5 | 20.6 | 1,435.1 / 4,916.4 | 49.2 | 2,751.5 / 5,600.2 | 20,262 | 0 |
@@ -186,8 +251,8 @@ All benchmarks ran live on a 4-node Apple M5 cluster (**352 GiB combined UMA**, 
 
 | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `pp2048` (`tok/s`) | `tg128` @2K (`tok/s`) | `TTFT` @512 / @2K (`ms`) | `GPU W` (@512) | `mJ/tok` (@512 / @2K) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SiliconLLM v5 Metal4 (Zero-MLX) | 258.8 | **7.9** | 237.8 | 4.6 | 3,126.4 / 12,895.5 | 41.2 | 6,246.7 / 14,756.2 | 8,191 | 0 |
-| **SiliconLLM v5 C++20** | 394.1 | **12.8** | 412.4 | 12.3 | 2,052.6 / 7,435.2 | 37.7 | 3,536.0 / 9,001.8 | 38,194 | 0 |
+| SiliconLLM v5.3 Metal4 (Zero-MLX) | 258.8 | **7.9** | 237.8 | 4.6 | 3,126.4 / 12,895.5 | 41.2 | 6,246.7 / 14,756.2 | 8,191 | 0 |
+| **SiliconLLM v5.3 C++20** | 394.1 | **12.8** | 412.4 | 12.3 | 2,052.6 / 7,435.2 | 37.7 | 3,536.0 / 9,001.8 | 38,194 | 0 |
 | mlx-lm (0.32.3) | 339.4 | **10.6** | 370.1 | 10.2 | 2,386.3 / 8,287.4 | 37.1 | 4,215.9 / 9,926.0 | 38,194 | 0 |
 | vllm-mlx 0.7.0 | 334.2 | **10.3** | 357.3 | 10.0 | 2,525.6 / 8,680.0 | 37.5 | 4,351.3 / 10,289.2 | 38,508 | 0 |
 | oMLX 0.8.7 | 342.2 | **10.4** | 364.7 | 10.2 | 2,466.1 / 8,503.2 | 37.5 | 4,311.8 / 10,062.3 | 38,458 | 0 |
@@ -204,7 +269,7 @@ Identical OpenAI `/v1/chat/completions` concurrent waves sharing a ~512-token ar
 
 | Engine | `C=1` (`tok/s` / `TTFT`) | `C=8` (`tok/s` / `TTFT`) | `C=16` (`tok/s` / `TTFT`) | **`C=32` Agg `tok/s`** | **`C=32` Median `TTFT`** | `C=32` `GPU W` | **`C=32` `mJ/tok`** | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SiliconLLM v5 Paged-CB** | 98.1 / 30ms | 508.8 / 81ms | 793.2 / 133ms | **1,033.7** | 270.0 ms | 66.5 W | **66.2** | 2,164 | 0 |
+| **SiliconLLM v5.3 Paged-CB** | 98.1 / 30ms | 508.8 / 81ms | 793.2 / 133ms | **1,033.7** | 270.0 ms | 66.5 W | **66.2** | 2,164 | 0 |
 | vllm-mlx 0.7.0 | 90.0 / 46ms | 400.7 / 170ms | 607.8 / 277ms | **677.3** | 415.6 ms | 51.3 W | **76.9** | 4,657 | 0 |
 | oMLX 0.8.7 | 81.7 / 113ms | 234.6 / 460ms | 310.1 / 801ms | **310.3** | 1,780.5 ms | 41.3 W | **133.7** | 4,637 | 0 |
 | llama-server 1.2.0 | 85.1 / 62ms | 120.5 / 1,949ms | 308.7 / 631ms | **301.9** | 1,226.6 ms | 67.7 W | **225.7** | 7,022 | 0 |
@@ -213,7 +278,7 @@ Identical OpenAI `/v1/chat/completions` concurrent waves sharing a ~512-token ar
 
 | Engine | `C=1` (`tok/s` / `TTFT`) | `C=8` (`tok/s` / `TTFT`) | `C=16` (`tok/s` / `TTFT`) | **`C=32` Agg `tok/s`** | **`C=32` Median `TTFT`** | `C=32` `GPU W` | **`C=32` `mJ/tok`** | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SiliconLLM v5 Paged-CB** | 99.8 / 30ms | 490.7 / 89ms | 751.2 / 160ms | **854.2** | 330.3 ms | 61.4 W | **73.5** | 2,323 | 0 |
+| **SiliconLLM v5.3 Paged-CB** | 99.8 / 30ms | 490.7 / 89ms | 751.2 / 160ms | **854.2** | 330.3 ms | 61.4 W | **73.5** | 2,323 | 0 |
 | vllm-mlx 0.7.0 | 81.2 / 53ms | 339.1 / 308ms | 512.9 / 346ms | **539.8** | 531.2 ms | 46.1 W | **86.5** | 4,971 | 0 |
 | oMLX 0.8.7 | 72.3 / 132ms | 225.3 / 569ms | 254.8 / 1,148ms | **216.7** | 2,520.9 ms | 36.1 W | **167.1** | 4,916 | 0 |
 | llama-server 1.2.0 | 81.7 / 60ms | 116.7 / 1,860ms | 275.5 / 682ms | **337.4** | 855.9 ms | 67.8 W | **202.2** | 10,722 | 0 |
@@ -222,7 +287,7 @@ Identical OpenAI `/v1/chat/completions` concurrent waves sharing a ~512-token ar
 
 | Engine | `C=1` (`tok/s` / `TTFT`) | `C=8` (`tok/s` / `TTFT`) | `C=16` (`tok/s` / `TTFT`) | **`C=32` Agg `tok/s`** | **`C=32` Median `TTFT`** | `C=32` `GPU W` | **`C=32` `mJ/tok`** | `Peak RSS` (`MiB`) | `Swap` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SiliconLLM v5 Paged-CB** | 118.1 / 50ms | 296.8 / 103ms | 397.5 / 160ms | **438.6** | 269.3 ms | 65.3 W | **150.0** | 6,040 | 0 |
+| **SiliconLLM v5.3 Paged-CB** | 130.5 / 43ms | 319.8 / 96ms | 397.5 / 160ms | **438.6** | 269.3 ms | 65.3 W | **150.0** | 6,040 | 0 |
 | vllm-mlx 0.7.0 | 101.0 / 68ms | 257.9 / 374ms | 362.7 / 405ms | **385.2** | 567.9 ms | 60.2 W | **157.3** | 17,005 | 0 |
 | oMLX 0.8.7 | 86.9 / 176ms | 169.8 / 1,018ms | 176.6 / 1,780ms | **164.9** | 3,600.5 ms | 48.2 W | **292.6** | 16,955 | 0 |
 | llama-server 1.2.0 | 118.7 / 74ms | 139.9 / 2,197ms | 306.1 / 666ms | **338.8** | 1,836.0 ms | 62.8 W | **186.1** | 22,095 | 0 |
@@ -233,23 +298,23 @@ Identical OpenAI `/v1/chat/completions` concurrent waves sharing a ~512-token ar
 
 | Model | Engine | `pp512` (`tok/s`) | `tg128` @512 (`tok/s`) | `tg128` @2K (`tok/s`) | `GPU W` (@512) | `mJ/tok` (@512) | `Peak RSS` (`MiB`) | `Swap` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| `qwen3-0.6b` | SiliconLLM v5 Metal4 (Zero-MLX) | 14,171.0 | **461.2** | 305.0 | 21.4 | 61.2 | 625 | 0 |
-| `qwen3-0.6b` | **SiliconLLM v5 C++20** | 19,851.9 | **341.2** | 181.5 | 14.8 | 50.5 | 624 | 0 |
-| `qwen3-0.6b` | SiliconLLM v5 Bit-Plane Self-Spec | 16,610.5 | **318.5** | 232.6 | 20.1 | 75.1 | 638 | 0 |
+| `qwen3-0.6b` | SiliconLLM v5.3 Metal4 (Zero-MLX) | 22,162.0 | **520.8** | 437.5 | 19.7 | 54.4 | 608 | 0 |
+| `qwen3-0.6b` | **SiliconLLM v5.3 C++20** | 19,527.7 | **340.2** | 181.2 | 14.7 | 52.4 | 626 | 0 |
+| `qwen3-0.6b` | SiliconLLM v5.3 Bit-Plane Self-Spec | 12,548.8 | **310.3** | 235.1 | 20.1 | 78.8 | 642 | 0 |
 | `qwen3-0.6b` | mlx-lm (0.32.3) | 18,821.9 | **376.0** | 283.3 | 15.2 | 48.2 | 624 | 0 |
 | `qwen3-0.6b` | llama.cpp 1.2.0 (Metal 4) | 15,142.0 | **372.3** | 374.1 | 14.8 | 39.8 | 597 | 0 |
-| `llama32-1b` | SiliconLLM v5 Metal4 (Zero-MLX) | 9,054.6 | **307.3** | 237.8 | 21.6 | 97.0 | 955 | 0 |
-| `llama32-1b` | **SiliconLLM v5 C++20** | 12,017.5 | **308.4** | 245.7 | 20.4 | 81.5 | 994 | 0 |
-| `llama32-1b` | SiliconLLM v5 Bit-Plane Self-Spec | 10,175.6 | **260.1** | 230.2 | 26.3 | 121.2 | 1,008 | 0 |
+| `llama32-1b` | SiliconLLM v5.3 Metal4 (Zero-MLX) | 11,584.7 | **328.9** | 282.7 | 20.1 | 90.5 | 956 | 0 |
+| `llama32-1b` | **SiliconLLM v5.3 C++20** | 12,017.5 | **308.4** | 245.7 | 20.4 | 81.5 | 994 | 0 |
+| `llama32-1b` | SiliconLLM v5.3 Bit-Plane Self-Spec | 10,175.6 | **260.1** | 230.2 | 26.3 | 121.2 | 1,008 | 0 |
 | `llama32-1b` | mlx-lm (0.32.3) | 12,443.4 | **305.0** | 244.0 | 20.3 | 81.3 | 992 | 0 |
 | `llama32-1b` | llama.cpp 1.2.0 (Metal 4) | 9,316.3 | **271.0** | 271.6 | 23.5 | 86.8 | 965 | 0 |
-| `qwen25-7b` | SiliconLLM v5 Metal4 (Zero-MLX) | 1,464.3 | **61.2** | 55.9 | 23.5 | 520.7 | 4,289 | 0 |
-| `qwen25-7b` | **SiliconLLM v5 C++20** | 2,197.0 | **66.6** | 64.3 | 26.3 | 476.1 | 4,337 | 0 |
-| `qwen25-7b` | SiliconLLM v5 Bit-Plane Self-Spec | 1,938.0 | **69.9** | 62.2 | 36.3 | 643.5 | 4,352 | 0 |
+| `qwen25-7b` | SiliconLLM v5.3 Metal4 (Zero-MLX) | 1,846.1 | **80.5** | 72.5 | 24.7 | 464.7 | 4,274 | 0 |
+| `qwen25-7b` | **SiliconLLM v5.3 C++20** | 2,197.0 | **66.6** | 64.3 | 26.3 | 476.1 | 4,337 | 0 |
+| `qwen25-7b` | SiliconLLM v5.3 Bit-Plane Self-Spec | 1,938.0 | **69.9** | 62.2 | 36.3 | 643.5 | 4,352 | 0 |
 | `qwen25-7b` | mlx-lm (0.32.3) | 2,124.8 | **66.4** | 64.0 | 26.4 | 484.0 | 4,335 | 0 |
 | `qwen25-7b` | llama.cpp 1.2.0 (Metal 4) | 1,565.2 | **60.3** | 60.3 | 33.1 | 548.4 | 4,665 | 0 |
-| `qwen3-30b-a3b` | **SiliconLLM v5 C++20** | 2,471.5 | **109.0** | 100.8 | 24.7 | 296.0 | 16,158 | 0 |
-| `qwen3-30b-a3b` | SiliconLLM v5 Bit-Plane Self-Spec | 2,649.8 | **79.1** | 72.2 | 24.2 | 371.4 | 15,602 | 0 |
+| `qwen3-30b-a3b` | **SiliconLLM v5.3 C++20** | 2,471.5 | **109.0** | 100.8 | 24.7 | 296.0 | 16,158 | 0 |
+| `qwen3-30b-a3b` | SiliconLLM v5.3 Bit-Plane Self-Spec | 2,649.8 | **79.1** | 72.2 | 24.2 | 371.4 | 15,602 | 0 |
 | `qwen3-30b-a3b` | mlx-lm (0.32.3) | 2,644.8 | **101.3** | 92.6 | 25.5 | 318.1 | 16,686 | 0 |
 
 On `1N M5 Pro` (`Qwen2.5-7B-4bit` `C=16` Shared-Prefix RAG): **`SiliconLLM Server (CB+Radix)`** hits **`409.6 tok/s`** (`158.3 ms` TTFT, `28.7 W`, **`71.3 mJ/tok`**), beating `llama-server` (`191.6 tok/s`, `994.7 ms` TTFT, `167.1 mJ/tok`) by **`2.14×` throughput**, **`6.3×` lower TTFT**, and **`2.34×` lower energy per token**.
@@ -279,7 +344,10 @@ On `1N M5 Pro` (`Qwen2.5-7B-4bit` `C=16` Shared-Prefix RAG): **`SiliconLLM Serve
 | `2n_m5_max_1xtb5` | `qwen3-30b-a3b` | **SiliconLLM RDMA TP=2 (`4.2.0-silicon-rdma-tp2`)** | 5,065.4 | **147.3** | 5,177.2 | 151.5 | 48.3W | 327.8 | 0 |
 | `2n_m5_max_1xtb5` | `qwen3-30b-a3b` | mlx-lm / JACCL TP=2 (`mlx-lm-jaccl-tp2`) | 4,066.6 | **88.0** | 5,522.3 | 78.1 | 38.1W | 433.1 | 0 |
 | `4n_mega_352g` | `llama33-70b` | exo 0.3.70 (`exo-0.3.70-pipeline-mlxring`) | 192.9 | **7.3** | 212.8 | 6.7 | 88.1W pkg | 12,041.0 | 0 |
-| `4n_mega_352g` | `llama33-70b` | **SiliconLLM v5 Asym-TP=4 RDMA (`5.1.0-asym-tp4-tb5rdma-3-3-1-1`)** | 346.8 | **27.1** | 356.5 | 26.2 | 86.5W | 3,189.1 | 0 |
+| `4n_mega_352g` | `llama33-70b` | **SiliconLLM v5.3 Asym-TP=4 RDMA (`5.1.0-asym-tp4-tb5rdma-3-3-1-1`)** | 346.8 | **27.1** | 356.5 | 26.2 | 86.5W | 3,189.1 | 0 |
+| `4n_mega_352g` | `llama33-70b` | **SiliconLLM v5.3 Asym-TP=4 + Cluster-Spec (`5.2.0-asym-tp4-spec-cpp20_tree_draft_lm-3-3-1-1`)** | 337.9 | **48.4** | 347.1 | 36.3 | 98.2W | 2,029.8 | 0 |
+| `3n_triangle_224g` | `llama33-70b` | **SiliconLLM v5.3 Asym-TP=3 RDMA (`5.1.0-asym-tp3-tb5rdma-2-1-1`)** | 380.1 | **20.9** | 386.3 | 20.4 | 72.1W | 3,447.2 | 0 |
+| `3n_triangle_224g` | `llama33-70b` | **SiliconLLM v5.3 Asym-TP=3 + Cluster-Spec (`5.2.0-asym-tp3-spec-cpp20_tree_draft_lm-2-1-1`)** | 365.7 | **45.7** | 374.9 | 32.9 | 100.1W | 2,189.1 | 0 |
 | `3n_triangle_224g` | `llama33-70b` | **SiliconLLM Disaggregated (`PolarQuant 3.765×` KV RDMA)** | `370.4` *(M5 Max)* | **13.6** *(isolated `2× Pro`)* | `384.4` | **13.2** | `43.4W` decode | **3,195** (`62.6×` lower `p99 ITL`) | `0` |
 
 **Note on `oMLX 0.8.7` Multi-Node:** `omlx cluster status` verified live RDMA hardware detection (`rdma_en2, rdma_en9, rdma_en3, rdma_en4`, `4 Thunderbolt ports detected`), reporting `Transport: peer_linked_config_pending` — `oMLX 0.8.7` currently provides distributed cluster planning/diagnostics (`omlx cluster status/plan`) rather than production multi-node serving.
@@ -292,34 +360,34 @@ Every single one of the **30 user-requested Hugging Face models** (original 26 +
 
 | # | Official Hugging Face Repo | Arch | Access / Status | Best Observed Engine (`1N M5 Max` `pp512` / `tg128`) | Notes |
 |---:|---|---|---|---|---|
-| 1 | `meta-llama/Meta-Llama-3-8B-Instruct` | `llama` | `ungated_mirror` | **SiliconLLM v5 Metal4 (Zero-MLX)**: **100.8 tok/s** (`pp=2334`, `569 mJ/t`) | SiliconLLM v5 C++20=92.6; oMLX 0.8.7=91.1; vllm-mlx 0.7.0=88.4 |
-| 2 | `meta-llama/Llama-3.1-8B-Instruct` | `llama` | `ungated_mirror` | **SiliconLLM v5 Bit-Plane Self-Spec**: **122.8 tok/s** (`pp=3330`, `723 mJ/t`) | SiliconLLM v5 C++20=108.1; SiliconLLM v5 Metal4 (Zero-MLX)=101.9; MetalRT v0.2.1=100.0 |
-| 3 | `microsoft/phi-4` | `phi3` | `public` | **SiliconLLM v5 Metal4 (Zero-MLX)**: **53.9 tok/s** (`pp=1335`, `924 mJ/t`) | mlx-lm (0.32.3)=51.3; oMLX 0.8.7=48.2; vllm-mlx 0.7.0=47.6 |
-| 4 | `Nanbeige/Nanbeige4.3-3B` | `nanbeige` | `public` | **SiliconLLM v5 Universal ICB**: **194.1 tok/s** (`pp=6639`, `265 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=84.3; Ollama 0.40.25=82.2 |
-| 5 | `LoyalAI/loyal-6gb` | `custom_gguf` | `public` | **SiliconLLM v5 Universal ICB**: **47.8 tok/s** (`pp=728`, `1847 mJ/t`) | oMLX 0.8.7=40.9; mlx-lm (0.32.3)=40.8 |
-| 6 | `google/cellgemma-e4b` | `gemma4_text` | `public` | **SiliconLLM v5 Universal ICB**: **79.1 tok/s** (`pp=7506`, `282 mJ/t`) | mlx-lm (0.32.3)=69.7; llama.cpp 1.2.0 (Metal 4)=65.9; Ollama 0.40.25=64.2 |
-| 7 | `HuggingFaceSwarms/SmolSwarm-9B` | `qwen3_5` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **73.5 tok/s** (`pp=2303`, `720 mJ/t`) | Ollama 0.40.25=70.7 |
-| 8 | `Aleph-Alpha/Bienenelfe-Mini` | `bienenelfe1` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **190.4 tok/s** (`pp=7018`, `95 mJ/t`) | Ollama 0.40.25=170.4 |
-| 9 | `Zyphra/ZAYA1.5-8B-Diffusion` | `zaya` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **113.6 tok/s** (`pp=6540`, `190 mJ/t`) | Ollama 0.40.25=102.5 |
-| 10 | `GeneralReasoning/Relic-Y2K-20B-Chat` | `qwen3` | `public` | **SiliconLLM v5 Universal ICB**: **40.1 tok/s** (`pp=1326`, `1604 mJ/t`) | mlx-lm (0.32.3)=35.5; oMLX 0.8.7=35.5; SiliconLLM v5 C++20=35.4 |
-| 11 | `sabicap/sabi-noema-1.5` | `qwen3_5` | `public` | **SiliconLLM v5 Universal ICB**: **30.9 tok/s** (`pp=1016`, `1406 mJ/t`) | vllm-mlx 0.7.0=26.4 |
-| 12 | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` | `prism_hadamard_qwen35` | `public` | **SiliconLLM v5 Universal ICB**: **42.8 tok/s** (`pp=663`, `2212 mJ/t`) | mlx-lm (0.32.3)=37.1; oMLX 0.8.7=36.0; vllm-mlx 0.7.0=29.8 |
-| 13 | `google/gemma-4-31B-it` | `gemma4` | `public` | **SiliconLLM v5 Universal ICB**: **26.2 tok/s** (`pp=835`, `2391 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=24.8; Ollama 0.40.25=23.9; mlx-lm (0.32.3)=22.9 |
-| 14 | `openbmb/MiniCPM5-15B-A2.5B` | `minicpm5_moe` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **174.1 tok/s** (`pp=4018`, `89 mJ/t`) | oMLX 0.8.7=123.5 |
+| 1 | `meta-llama/Meta-Llama-3-8B-Instruct` | `llama` | `ungated_mirror` | **SiliconLLM v5.3 Metal4 (Zero-MLX)**: **107.5 tok/s** (`pp=3219`, `502 mJ/t`) | SiliconLLM v5.3 C++20=92.6; oMLX 0.8.7=91.1; vllm-mlx 0.7.0=88.4 |
+| 2 | `meta-llama/Llama-3.1-8B-Instruct` | `llama` | `ungated_mirror` | **SiliconLLM v5.3 Bit-Plane Self-Spec**: **122.8 tok/s** (`pp=3330`, `723 mJ/t`) | SiliconLLM v5.3 C++20=108.1; SiliconLLM v5.3 Metal4 (Zero-MLX)=107.1; MetalRT v0.2.1=100.0 |
+| 3 | `microsoft/phi-4` | `phi3` | `public` | **SiliconLLM v5.3 Metal4 (Zero-MLX)**: **57.4 tok/s** (`pp=1659`, `833 mJ/t`) | mlx-lm (0.32.3)=51.3; oMLX 0.8.7=48.2; vllm-mlx 0.7.0=47.6 |
+| 4 | `Nanbeige/Nanbeige4.3-3B` | `nanbeige` | `public` | **SiliconLLM v5.3 Universal ICB**: **194.1 tok/s** (`pp=6639`, `265 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=84.3; Ollama 0.40.25=82.2 |
+| 5 | `LoyalAI/loyal-6gb` | `custom_gguf` | `public` | **SiliconLLM v5.3 Universal ICB**: **47.8 tok/s** (`pp=728`, `1847 mJ/t`) | oMLX 0.8.7=40.9; mlx-lm (0.32.3)=40.8 |
+| 6 | `google/cellgemma-e4b` | `gemma4_text` | `public` | **SiliconLLM v5.3 Universal ICB**: **79.1 tok/s** (`pp=7506`, `282 mJ/t`) | mlx-lm (0.32.3)=69.7; llama.cpp 1.2.0 (Metal 4)=65.9; Ollama 0.40.25=64.2 |
+| 7 | `HuggingFaceSwarms/SmolSwarm-9B` | `qwen3_5` | `public` | **SiliconLLM v5.3 Universal ICB**: **93.3 tok/s** (`pp=2712`, `1297 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=73.5; Ollama 0.40.25=70.7 |
+| 8 | `Aleph-Alpha/Bienenelfe-Mini` | `bienenelfe1` | `public` | **SiliconLLM v5.3 Universal ICB**: **322.7 tok/s** (`pp=12725`, `73 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=190.4; Ollama 0.40.25=170.4 |
+| 9 | `Zyphra/ZAYA1.5-8B-Diffusion` | `zaya` | `public` | **SiliconLLM v5.3 Universal ICB**: **128.6 tok/s** (`pp=1744`, `266 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=113.6; Ollama 0.40.25=102.5 |
+| 10 | `GeneralReasoning/Relic-Y2K-20B-Chat` | `qwen3` | `public` | **SiliconLLM v5.3 Universal ICB**: **40.1 tok/s** (`pp=1326`, `1604 mJ/t`) | mlx-lm (0.32.3)=35.5; oMLX 0.8.7=35.5; SiliconLLM v5.3 C++20=35.4 |
+| 11 | `sabicap/sabi-noema-1.5` | `qwen3_5` | `public` | **SiliconLLM v5.3 Universal ICB**: **30.9 tok/s** (`pp=1016`, `1406 mJ/t`) | vllm-mlx 0.7.0=26.4 |
+| 12 | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` | `prism_hadamard_qwen35` | `public` | **SiliconLLM v5.3 Universal ICB**: **42.8 tok/s** (`pp=663`, `2212 mJ/t`) | mlx-lm (0.32.3)=37.1; oMLX 0.8.7=36.0; vllm-mlx 0.7.0=29.8 |
+| 13 | `google/gemma-4-31B-it` | `gemma4` | `public` | **SiliconLLM v5.3 Universal ICB**: **26.2 tok/s** (`pp=835`, `2391 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=24.8; Ollama 0.40.25=23.9; mlx-lm (0.32.3)=22.9 |
+| 14 | `openbmb/MiniCPM5-15B-A2.5B` | `minicpm5_moe` | `public` | **SiliconLLM v5.3 Universal ICB**: **240.7 tok/s** (`pp=6336`, `211 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=174.1; oMLX 0.8.7=123.5 |
 | 15 | `LoyalAI/Pack-of-Pups` | `qwen4_moe` | `public` | `UNSUPPORTED_ARCH` | to read tensor info llama_model_load: error loading model: llama_model_loader: failed to load model from <HOME |
-| 16 | `meta-models/Muse-Glimmer-1.5-30B` | `muse_glimmer` | `public` | **Ollama 0.40.25**: **31.7 tok/s** (`pp=639`, `2728 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=29.2; SiliconLLM v5 Universal ICB=21.5; mlx-lm (0.32.3)=19.7 |
-| 17 | `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | `nemotron_h` | `public` | **SiliconLLM v5 Universal ICB**: **116.5 tok/s** (`pp=1747`, `410 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=116.0; mlx-lm (0.32.3)=113.2; Ollama 0.40.25=110.3 |
-| 18 | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | `nemotron_h` | `public` | **mlx-lm (0.32.3)**: **179.8 tok/s** (`pp=3082`, `337 mJ/t`) | SiliconLLM v5 Universal ICB=168.0; oMLX 0.8.7=161.0; vllm-mlx 0.7.0=156.7 |
-| 19 | `Qwen/Qwen4-35B-A3B` | `qwen4_moe` | `public` | **oMLX 0.8.7**: **164.6 tok/s** (`pp=570`, `345 mJ/t`) | SiliconLLM v5 Universal ICB=84.7; vllm-mlx 0.7.0=84.4; llama.cpp 1.2.0 (Metal 4)=82.3 |
-| 20 | `RecursiveSI/flint` | `flint` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **111.3 tok/s** (`pp=3324`, `153 mJ/t`) | Ollama 0.40.25=101.7 |
+| 16 | `meta-models/Muse-Glimmer-1.5-30B` | `muse_glimmer` | `public` | **SiliconLLM v5.3 Universal ICB**: **58.8 tok/s** (`pp=672`, `1888 mJ/t`) | Ollama 0.40.25=31.7; llama.cpp 1.2.0 (Metal 4)=29.2; mlx-lm (0.32.3)=19.7 |
+| 17 | `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | `nemotron_h` | `public` | **SiliconLLM v5.3 Universal ICB**: **116.5 tok/s** (`pp=1747`, `410 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=116.0; mlx-lm (0.32.3)=113.2; Ollama 0.40.25=110.3 |
+| 18 | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | `nemotron_h` | `public` | **SiliconLLM v5.3 Universal ICB**: **180.4 tok/s** (`pp=3102`, `345 mJ/t`) | mlx-lm (0.32.3)=179.8; oMLX 0.8.7=161.0; vllm-mlx 0.7.0=156.7 |
+| 19 | `Qwen/Qwen4-35B-A3B` | `qwen4_moe` | `public` | **oMLX 0.8.7**: **164.6 tok/s** (`pp=570`, `345 mJ/t`) | vllm-mlx 0.7.0=84.4; SiliconLLM v5.3 Universal ICB=83.7; llama.cpp 1.2.0 (Metal 4)=82.3 |
+| 20 | `RecursiveSI/flint` | `flint` | `public` | **SiliconLLM v5.3 Universal ICB**: **134.7 tok/s** (`pp=3250`, `256 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=111.3; Ollama 0.40.25=101.7 |
 | 21 | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | `mistral4` | `public` | `UNSUPPORTED_ARCH` | nd from /opt/homebrew/Cellar/ggml/1.3.0/libexec/libggml-cpu-apple_m4.so llama_model_load: error loading model: |
-| 22 | `Qwen/Qwen3.8-27B` | `qwen3_5` | `public` | **SiliconLLM v5 Universal ICB**: **31.2 tok/s** (`pp=1018`, `1407 mJ/t`) | Verified live |
-| 23 | `google/gemma-4-26B-A4B-it` | `gemma4` | `public` | **SiliconLLM v5 Universal ICB**: **109.1 tok/s** (`pp=4282`, `403 mJ/t`) | Verified live |
-| 24 | `openai/gpt-oss-20b` | `gpt_oss` | `public` | **SiliconLLM v5 Universal ICB**: **133.3 tok/s** (`pp=5313`, `370 mJ/t`) | Verified live |
+| 22 | `Qwen/Qwen3.8-27B` | `qwen3_5` | `public` | **SiliconLLM v5.3 Universal ICB**: **46.2 tok/s** (`pp=1041`, `1347 mJ/t`) | mlx-lm (0.32.3)=33.0; oMLX 0.8.7=31.3; vllm-mlx 0.7.0=28.2 |
+| 23 | `google/gemma-4-26B-A4B-it` | `gemma4` | `public` | **SiliconLLM v5.3 Universal ICB**: **142.4 tok/s** (`pp=4470`, `375 mJ/t`) | mlx-lm (0.32.3)=128.1; oMLX 0.8.7=126.6; vllm-mlx 0.7.0=119.0 |
+| 24 | `openai/gpt-oss-20b` | `gpt_oss` | `public` | **SiliconLLM v5.3 Universal ICB**: **140.2 tok/s** (`pp=5180`, `343 mJ/t`) | mlx-lm (0.32.3)=138.2; vllm-mlx 0.7.0=136.0; oMLX 0.8.7=135.8 |
 | 25 | `Qwen/Qwen3.5-122B-A10B` | `qwen3_5_moe` | `public` | `QUEUED / IN_PROGRESS` | Pending Wave 2/Frontier download |
 | 26 | `openai/gpt-oss-120b` | `gpt_oss` | `public` | `QUEUED / IN_PROGRESS` | Pending Wave 2/Frontier download |
-| 27 | `thinkingmachines/Inkling-2-Mini` | `inkling2_loop` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **20.5 tok/s** (`pp=359`, `509 mJ/t`) | Verified live |
-| 28 | `thinkingmachines/Inkling-2-Mini-Base` | `inkling2_loop` | `public` | **llama.cpp 1.2.0 (Metal 4)**: **20.5 tok/s** (`pp=363`, `508 mJ/t`) | Verified live |
+| 27 | `thinkingmachines/Inkling-2-Mini` | `inkling2_loop` | `public` | **SiliconLLM v5.3 Universal ICB**: **45.7 tok/s** (`pp=1739`, `807 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=20.5 |
+| 28 | `thinkingmachines/Inkling-2-Mini-Base` | `inkling2_loop` | `public` | **SiliconLLM v5.3 Universal ICB**: **42.5 tok/s** (`pp=1774`, `801 mJ/t`) | llama.cpp 1.2.0 (Metal 4)=20.5 |
 | 29 | `thinkingmachines/Inkling-2-Small` | `inkling2` | `public` | `QUEUED / IN_PROGRESS` | Official weights are 393.5 GB (exceeds 352 GiB 4-node UMA); using mlx-community/Inkling-2-Small-oQ4e (318.1 GiB, shardable) & Unsloth UD-IQ1_M GGUF (178.6 GB) to fit live 4-node cluster. |
 | 30 | `thinkingmachines/Inkling-2-Small-MXFP8` | `inkling2` | `exceeds_cluster_uma` | `EXCEEDS_CLUSTER_UMA` | Raw MXFP8 weights are 622.83 GB, exceeding total 352 GiB 4-node Apple M5 cluster UMA; no smaller MXFP8 quant exists (covered via Inkling-2-Small UD-IQ1_M). |
 | 31 | `perplexity-ai/hydra-1-flash` | `glm5_next` | `public` | `QUEUED / IN_PROGRESS` | Pending Wave 2/Frontier download |

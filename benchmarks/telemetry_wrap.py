@@ -16,12 +16,16 @@ import os
 from pathlib import Path
 import platform
 import re
+import resource
 import subprocess
 import threading
 import time
 from typing import Any
 
-import psutil
+try:
+    import psutil  # type: ignore[import-not-found]
+except ImportError:
+    psutil = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DYLIB = ROOT / "native" / "libioreport_telemetry.dylib"
@@ -308,26 +312,47 @@ class IOReportMonitor:
         seen: set[int] = set()
         out: list[int] = []
         for pid in roots:
-            try:
-                p = psutil.Process(pid)
-                for proc in [p] + p.children(recursive=True):
-                    if proc.pid not in seen:
-                        seen.add(proc.pid)
-                        out.append(proc.pid)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            if psutil is not None:
+                try:
+                    p = psutil.Process(pid)
+                    for proc in [p] + p.children(recursive=True):
+                        if proc.pid not in seen:
+                            seen.add(proc.pid)
+                            out.append(proc.pid)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    if pid not in seen:
+                        seen.add(pid)
+                        out.append(pid)
+            else:
                 if pid not in seen:
                     seen.add(pid)
                     out.append(pid)
         return out
 
     def _poll_rss(self) -> None:
+        my_pid = os.getpid()
         while not self._rss_stop.is_set():
             total = 0
-            for pid in self._collect_tree_pids():
-                try:
-                    total += psutil.Process(pid).memory_info().rss
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
+            pids = self._collect_tree_pids()
+            if psutil is not None:
+                for pid in pids:
+                    try:
+                        total += psutil.Process(pid).memory_info().rss
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+            else:
+                for pid in pids:
+                    if pid == my_pid:
+                        total += int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+                    else:
+                        try:
+                            out = subprocess.check_output(
+                                ["ps", "-o", "rss=", "-p", str(pid)], text=True, timeout=1
+                            ).strip()
+                            if out:
+                                total += int(out) * 1024
+                        except Exception:
+                            pass
             if total > self._rss_peak_bytes:
                 self._rss_peak_bytes = total
             self._rss_stop.wait(0.05)

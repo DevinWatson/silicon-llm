@@ -260,6 +260,95 @@ class _FusedGateUpMLP(nn.Module):
         return self.down_proj(_compiled_split_swiglu(gu))
 
 
+class _CompiledSoftmaxMoEBlock(nn.Module):
+    """Compiled top-k softmax router + weighted expert combine for `Qwen3MoeSparseMoeBlock` (48 layers)."""
+
+    def __init__(self, orig_moe: nn.Module, shared_mlp: nn.Module | None = None) -> None:
+        super().__init__()
+        self.gate = orig_moe.gate
+        self.switch_mlp = orig_moe.switch_mlp
+        self.top_k = int(getattr(orig_moe, "top_k", getattr(orig_moe, "num_experts_per_tok", 8)))
+        self.norm_topk_prob = bool(getattr(orig_moe, "norm_topk_prob", True))
+        self.shared_expert = shared_mlp if shared_mlp is not None else getattr(orig_moe, "shared_expert", None)
+        self.shared_expert_gate = getattr(orig_moe, "shared_expert_gate", None)
+        self._silicon_mlp_fused = True
+        k_val = self.top_k
+        do_norm = self.norm_topk_prob
+
+        @mx.compile
+        def _route_topk(logits: mx.array):
+            probs = mx.softmax(logits, axis=-1, precise=True)
+            inds = mx.stop_gradient(mx.argpartition(probs, kth=-k_val, axis=-1)[..., -k_val:])
+            scores = mx.take_along_axis(probs, inds, axis=-1)
+            if do_norm:
+                scores = scores / scores.sum(axis=-1, keepdims=True)
+            return inds, scores
+
+        @mx.compile
+        def _combine(y: mx.array, scores: mx.array) -> mx.array:
+            return (y * scores[..., None]).sum(axis=-2)
+
+        self._route_topk = _route_topk
+        self._combine = _combine
+
+    def __call__(self, x: mx.array) -> mx.array:
+        inds, scores = self._route_topk(self.gate(x))
+        out = self._combine(self.switch_mlp(x, inds), scores)
+        if self.shared_expert is not None:
+            sh = self.shared_expert(x)
+            if self.shared_expert_gate is not None:
+                sh = mx.sigmoid(self.shared_expert_gate(x)) * sh
+            out = out + sh
+        return out
+
+
+def _try_make_fused_gate_up(mlp_mod: Any) -> _FusedGateUpMLP | None:
+    if mlp_mod is None or getattr(mlp_mod, "_silicon_mlp_fused", False) or getattr(mlp_mod, "switch_mlp", None) is not None:
+        return None
+    gate_proj = getattr(mlp_mod, "gate_proj", None)
+    up_proj = getattr(mlp_mod, "up_proj", None)
+    down_proj = getattr(mlp_mod, "down_proj", None)
+    if (
+        gate_proj is not None
+        and up_proj is not None
+        and down_proj is not None
+        and _is_affine_qlinear(gate_proj)
+        and _is_affine_qlinear(up_proj)
+        and ("bias" not in gate_proj)
+        and ("bias" not in up_proj)
+    ):
+        bits = int(gate_proj.bits)
+        gs = int(gate_proj.group_size)
+        same_cfg = (
+            int(up_proj.bits) == bits
+            and int(up_proj.group_size) == gs
+            and gate_proj.weight.shape == up_proj.weight.shape
+            and gate_proj.scales.dtype == up_proj.scales.dtype
+            and (gate_proj.get("biases") is not None) == (up_proj.get("biases") is not None)
+        )
+        if same_cfg:
+            gu_w = mx.concatenate([gate_proj["weight"], up_proj["weight"]], axis=0)
+            gu_s = mx.concatenate([gate_proj["scales"], up_proj["scales"]], axis=0)
+            gu_zb = (
+                mx.concatenate([gate_proj["biases"], up_proj["biases"]], axis=0)
+                if gate_proj.get("biases") is not None
+                else None
+            )
+            if gu_zb is not None:
+                mx.eval(gu_w, gu_s, gu_zb)
+            else:
+                mx.eval(gu_w, gu_s)
+            return _FusedGateUpMLP(
+                gu_w=gu_w,
+                gu_s=gu_s,
+                gu_zb=gu_zb,
+                bits=bits,
+                group_size=gs,
+                down_proj=down_proj,
+            )
+    return None
+
+
 def _fuse_model_projections_in_place(model: Any) -> dict[str, int]:
     """Idempotent in-place fusion of QKV, dense GateUp+SwiGLU, and compiled RMSNorms (0 extra weight RAM).
 
@@ -396,56 +485,29 @@ def _fuse_model_projections_in_place(model: Any) -> dict[str, int]:
                     )
                     qkv_fused += 1
 
-        # 3. Fuse dense SwiGLU MLP `gate_proj` + `up_proj` into one quantized_matmul + compiled SwiGLU
+        # 3. Fuse dense SwiGLU MLP `gate_proj` + `up_proj` (and MoE `shared_expert` + compiled softmax router)
         mlp = getattr(ly, "mlp", None)
-        if (
-            mlp is not None
-            and not getattr(mlp, "_silicon_mlp_fused", False)
-            and getattr(mlp, "switch_mlp", None) is None
-        ):
-            gate_proj = getattr(mlp, "gate_proj", None)
-            up_proj = getattr(mlp, "up_proj", None)
-            down_proj = getattr(mlp, "down_proj", None)
-            if (
-                gate_proj is not None
-                and up_proj is not None
-                and down_proj is not None
-                and _is_affine_qlinear(gate_proj)
-                and _is_affine_qlinear(up_proj)
-                and ("bias" not in gate_proj)
-                and ("bias" not in up_proj)
-            ):
-                bits = int(gate_proj.bits)
-                gs = int(gate_proj.group_size)
-                same_cfg = (
-                    int(up_proj.bits) == bits
-                    and int(up_proj.group_size) == gs
-                    and gate_proj.weight.shape == up_proj.weight.shape
-                    and gate_proj.scales.dtype == up_proj.scales.dtype
-                    and (gate_proj.get("biases") is not None) == (up_proj.get("biases") is not None)
-                )
-                if same_cfg:
-                    gu_w = mx.concatenate([gate_proj["weight"], up_proj["weight"]], axis=0)
-                    gu_s = mx.concatenate([gate_proj["scales"], up_proj["scales"]], axis=0)
-                    gu_zb = (
-                        mx.concatenate([gate_proj["biases"], up_proj["biases"]], axis=0)
-                        if gate_proj.get("biases") is not None
-                        else None
-                    )
-                    if gu_zb is not None:
-                        mx.eval(gu_w, gu_s, gu_zb)
-                    else:
-                        mx.eval(gu_w, gu_s)
-
-                    ly.mlp = _FusedGateUpMLP(
-                        gu_w=gu_w,
-                        gu_s=gu_s,
-                        gu_zb=gu_zb,
-                        bits=bits,
-                        group_size=gs,
-                        down_proj=down_proj,
-                    )
-                    mlp_fused += 1
+        if mlp is not None and not getattr(mlp, "_silicon_mlp_fused", False):
+            fused_dense = _try_make_fused_gate_up(mlp)
+            if fused_dense is not None:
+                ly.mlp = fused_dense
+                mlp_fused += 1
+            elif getattr(mlp, "switch_mlp", None) is not None:
+                sh_fused: nn.Module | None = None
+                for sh_attr in ("shared_expert", "shared_experts"):
+                    sh_mod = getattr(mlp, sh_attr, None)
+                    if sh_mod is not None:
+                        cand_sh = _try_make_fused_gate_up(sh_mod)
+                        if cand_sh is not None:
+                            setattr(mlp, sh_attr, cand_sh)
+                            sh_fused = cand_sh
+                            mlp_fused += 1
+                if (
+                    type(mlp).__name__ in ("Qwen3MoeSparseMoeBlock", "Qwen3NextSparseMoeBlock")
+                    and hasattr(mlp, "gate")
+                    and not hasattr(mlp, "e_score_correction_bias")
+                ):
+                    ly.mlp = _CompiledSoftmaxMoEBlock(mlp, shared_mlp=sh_fused)
 
         ly._silicon_cb_fused = True
 
@@ -3683,6 +3745,7 @@ class ContinuousBatchScheduler:
         self._next_req_id = 0
 
         self._batch_caches: list[Any] | None = None
+        self._single_caches: list[KVCache] | None = None
         self._active: list[_ActiveRequest] = []
         self._inflight_toks: mx.array | None = None
         self._inflight_t0: float = 0.0
@@ -4141,6 +4204,9 @@ class ContinuousBatchScheduler:
         ]
 
     def _extend_active_caches(self, new_batch_caches: list[Any], new_reqs: list[_ActiveRequest]) -> None:
+        if self._single_caches is not None:
+            self._batch_caches = self._make_batch_caches([self._single_caches])
+            self._single_caches = None
         if self._batch_caches is None:
             self._batch_caches = new_batch_caches
         else:
@@ -4196,9 +4262,10 @@ class ContinuousBatchScheduler:
             self._total_requests += 1
 
     def _current_kv_mib(self) -> float:
-        if not self._batch_caches:
+        caches = self._single_caches if self._single_caches is not None else self._batch_caches
+        if not caches:
             return 0.0
-        total_bytes = sum(int(getattr(c, "nbytes", 0)) for c in self._batch_caches)
+        total_bytes = sum(int(getattr(c, "nbytes", 0)) for c in caches)
         return total_bytes / (1024.0 * 1024.0)
 
     def _mon_begin_if_needed(self) -> None:
@@ -4256,7 +4323,7 @@ class ContinuousBatchScheduler:
                         if 0 < last_n < self.max_batch_size:
                             last_change = t_coal0
                             while True:
-                                time.sleep(0.0005)
+                                time.sleep(0.00025 if last_n == 1 else 0.0005)
                                 now_c = time.perf_counter()
                                 with self._queue_lock:
                                     cur_n = len(self._waiting)
@@ -4265,8 +4332,10 @@ class ContinuousBatchScheduler:
                                 if cur_n != last_n:
                                     last_n = cur_n
                                     last_change = now_c
-                                elif (now_c - last_change) >= 0.0018:
-                                    break
+                                else:
+                                    quiet_target = 0.00035 if cur_n == 1 else 0.0018
+                                    if (now_c - last_change) >= quiet_target:
+                                        break
                                 if (now_c - t_coal0) >= 0.012:
                                     break
 
@@ -4366,8 +4435,20 @@ class ContinuousBatchScheduler:
                                             else:
                                                 adm_s = max(1e-6, time.perf_counter() - t_adm0)
                                                 req.accum_joules += self._last_gpu_watts * adm_s
-                                                merged = self._make_batch_caches([req_caches])
-                                                self._extend_active_caches(merged, [req])
+                                                if (
+                                                    not self.use_polar
+                                                    and not self._active
+                                                    and len(fast_reqs) == 1
+                                                    and not self._has_pending_arrivals()
+                                                ):
+                                                    # Work-conserving C=1 fast-path: keep direct [KVCache] (mask=None Flash-Decoding!)
+                                                    # and promote lazily to BatchKVCache ONLY if a sibling request arrives!
+                                                    self._single_caches = req_caches
+                                                    self._batch_caches = None
+                                                    self._active.append(req)
+                                                else:
+                                                    merged = self._make_batch_caches([req_caches])
+                                                    self._extend_active_caches(merged, [req])
                                         except Exception as exc:
                                             self._signal_stream_eof(req)
                                             if not req.future.done():
@@ -4414,8 +4495,17 @@ class ContinuousBatchScheduler:
                                         c_req, finish_reason=reason, active_kv_mib=kv_mib, gpu_watts=watts_now
                                     )
                                 else:
-                                    merged = self._make_batch_caches([c_caches])
-                                    self._extend_active_caches(merged, [c_req])
+                                    if (
+                                        not self.use_polar
+                                        and not self._active
+                                        and not self._has_pending_arrivals()
+                                    ):
+                                        self._single_caches = c_caches
+                                        self._batch_caches = None
+                                        self._active.append(c_req)
+                                    else:
+                                        merged = self._make_batch_caches([c_caches])
+                                        self._extend_active_caches(merged, [c_req])
                         except Exception as exc:
                             bad = self._chunked_prefills.popleft()
                             self._signal_stream_eof(bad.req)
@@ -4440,11 +4530,12 @@ class ContinuousBatchScheduler:
                     req.batch_size_sum += bsz
                     req.decode_steps += 1
 
+                active_caches = self._single_caches if self._single_caches is not None else self._batch_caches
                 try:
                     if self._inflight_toks is None:
                         t_step0 = time.perf_counter()
                         next_tokens = mx.array([[r.last_token] for r in self._active], dtype=mx.int32)
-                        logits = self.model(next_tokens, cache=self._batch_caches)
+                        logits = self.model(next_tokens, cache=active_caches)
                         cur_tok_arr = mx.argmax(logits[:, -1, :], axis=-1)
                         mx.async_eval(cur_tok_arr)
                     else:
@@ -4462,7 +4553,7 @@ class ContinuousBatchScheduler:
                     pipelined_next = False
                     if can_pipeline:
                         t_next0 = time.perf_counter()
-                        logits_next = self.model(cur_tok_arr[:, None], cache=self._batch_caches)
+                        logits_next = self.model(cur_tok_arr[:, None], cache=active_caches)
                         next_tok_arr = mx.argmax(logits_next[:, -1, :], axis=-1)
                         mx.async_eval(next_tok_arr)
                         self._inflight_toks = next_tok_arr
@@ -4480,6 +4571,7 @@ class ContinuousBatchScheduler:
                             req.future.set_exception(exc)
                     self._active.clear()
                     self._batch_caches = None
+                    self._single_caches = None
                     continue
 
                 t_step1 = time.perf_counter()
@@ -4519,18 +4611,24 @@ class ContinuousBatchScheduler:
                         keep_indices.append(idx)
 
                 if finished_entries:
+                    defer_mon_flush = False
                     if not keep_indices:
                         if self._inflight_toks is not None:
                             mx.eval(self._inflight_toks)
                             self._inflight_toks = None
-                        wave_j, wave_w = self._mon_flush(force=True)
-                        if wave_w > 0.0:
-                            step_watts = wave_w
-                            if wave_j > 0.0:
-                                share_j = wave_j / float(len(finished_entries))
-                                for _, req, _ in finished_entries:
-                                    if req.accum_joules <= 0.0:
-                                        req.accum_joules = share_j
+                        if self._last_gpu_watts > 0.0:
+                            # Deliver SSE [DONE] & Future result BEFORE the ~30ms libIOReport flush syscall!
+                            step_watts = self._last_gpu_watts
+                            defer_mon_flush = True
+                        else:
+                            wave_j, wave_w = self._mon_flush(force=True)
+                            if wave_w > 0.0:
+                                step_watts = wave_w
+                                if wave_j > 0.0:
+                                    share_j = wave_j / float(len(finished_entries))
+                                    for _, req, _ in finished_entries:
+                                        if req.accum_joules <= 0.0:
+                                            req.accum_joules = share_j
 
                     for _, req, reason in finished_entries:
                         self._finish_request(
@@ -4540,34 +4638,54 @@ class ContinuousBatchScheduler:
                             gpu_watts=step_watts,
                         )
 
+                    if not keep_indices:
+                        if defer_mon_flush:
+                            self._mon_flush(force=True)
+                        # Pre-open next telemetry window during post-request idle time so next request's TTFT pays 0.0ms!
+                        self._mon_begin_if_needed()
+
                     # Cache prompt+completion for multi-turn reuse (trimming any 1-step pipelined lookahead!)
-                    if self.cache_completions and self.prefix_cache.max_bytes > 0 and self._batch_caches is not None:
-                        lps = self._batch_caches[0].left_padding.tolist()
-                        for idx, req, _ in finished_entries:
-                            cached_seq = req.prompt_ids + req.generated_ids[:-1]
-                            target_len = len(cached_seq)
-                            if target_len > len(req.prompt_ids):
-                                pad_i = int(lps[idx])
-                                if self.use_polar:
-                                    extracted = [bc.extract(idx) for bc in self._batch_caches]
+                    if self.cache_completions and self.prefix_cache.max_bytes > 0:
+                        if self._single_caches is not None:
+                            for _, req, _ in finished_entries:
+                                cached_seq = req.prompt_ids + req.generated_ids[:-1]
+                                target_len = len(cached_seq)
+                                if target_len > len(req.prompt_ids):
                                     full_kvs = [
                                         (c.keys[..., :target_len, :], c.values[..., :target_len, :])
-                                        for c in extracted
+                                        for c in self._single_caches
                                         if c.keys is not None and c.values is not None and int(c.offset) >= target_len
                                     ]
-                                else:
-                                    end_i = pad_i + target_len
-                                    full_kvs = [
-                                        (bc.keys[idx : idx + 1, :, pad_i:end_i, :], bc.values[idx : idx + 1, :, pad_i:end_i, :])
-                                        for bc in self._batch_caches
-                                        if bc.keys is not None and bc.values is not None and end_i <= bc._idx
-                                    ]
-                                if len(full_kvs) == len(self._batch_caches) and int(full_kvs[0][0].shape[2]) == target_len:
-                                    self.prefix_cache.insert(cached_seq, full_kvs)
+                                    if len(full_kvs) == len(self._single_caches) and int(full_kvs[0][0].shape[2]) == target_len:
+                                        self.prefix_cache.insert(cached_seq, full_kvs)
+                        elif self._batch_caches is not None:
+                            lps = self._batch_caches[0].left_padding.tolist()
+                            for idx, req, _ in finished_entries:
+                                cached_seq = req.prompt_ids + req.generated_ids[:-1]
+                                target_len = len(cached_seq)
+                                if target_len > len(req.prompt_ids):
+                                    pad_i = int(lps[idx])
+                                    if self.use_polar:
+                                        extracted = [bc.extract(idx) for bc in self._batch_caches]
+                                        full_kvs = [
+                                            (c.keys[..., :target_len, :], c.values[..., :target_len, :])
+                                            for c in extracted
+                                            if c.keys is not None and c.values is not None and int(c.offset) >= target_len
+                                        ]
+                                    else:
+                                        end_i = pad_i + target_len
+                                        full_kvs = [
+                                            (bc.keys[idx : idx + 1, :, pad_i:end_i, :], bc.values[idx : idx + 1, :, pad_i:end_i, :])
+                                            for bc in self._batch_caches
+                                            if bc.keys is not None and bc.values is not None and end_i <= bc._idx
+                                        ]
+                                    if len(full_kvs) == len(self._batch_caches) and int(full_kvs[0][0].shape[2]) == target_len:
+                                        self.prefix_cache.insert(cached_seq, full_kvs)
 
                     if not keep_indices:
                         self._active.clear()
                         self._batch_caches = None
+                        self._single_caches = None
                         self._inflight_toks = None
                         with self._stats_lock:
                             self._active_batch_size = 0
@@ -4645,5 +4763,6 @@ class ContinuousBatchScheduler:
             self._paged_cache = None
         self.prefix_cache.clear()
         self._batch_caches = None
+        self._single_caches = None
         self._inflight_toks = None
         self._active.clear()

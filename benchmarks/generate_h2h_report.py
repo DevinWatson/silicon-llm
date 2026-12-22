@@ -25,14 +25,18 @@ RESULTS_DIR = ROOT / "results"
 OUT_MD = ROOT / "docs" / "HEAD_TO_HEAD_BENCHMARKS.md"
 
 ENGINE_LABELS: dict[str, str] = {
-    "siliconllm_cpp": "SiliconLLM v5 C++20",
-    "siliconllm_metal4": "SiliconLLM v5 Metal4 (Zero-MLX)",
-    "siliconllm_server_cb": "SiliconLLM v5 Paged-CB",
-    "siliconllm_v5_selfspec": "SiliconLLM v5 Bit-Plane Self-Spec",
-    "siliconllm_v5_eco_ane": "SiliconLLM v5 Eco ANE (0 GPU)",
-    "siliconllm_v5_universal": "SiliconLLM v5 Universal ICB",
+    "siliconllm_cpp": "SiliconLLM v5.3 C++20",
+    "siliconllm_metal4": "SiliconLLM v5.3 Metal4 (Zero-MLX)",
+    "siliconllm_server_cb": "SiliconLLM v5.3 Paged-CB",
+    "siliconllm_v5_selfspec": "SiliconLLM v5.3 Bit-Plane Self-Spec",
+    "siliconllm_v5_eco_ane": "SiliconLLM v5.3 Eco ANE (0 GPU)",
+    "siliconllm_v5_universal": "SiliconLLM v5.3 Universal ICB",
     "siliconllm_rdma_tp2": "SiliconLLM RDMA TP=2",
-    "siliconllm_v5_asym_tp4": "SiliconLLM v5 Asym-TP=4 RDMA",
+    "siliconllm_v5_asym_tp3": "SiliconLLM v5.3 Asym-TP=3 RDMA",
+    "siliconllm_v52_asym_tp3_spec": "SiliconLLM v5.3 Asym-TP=3 + Cluster-Spec",
+    "siliconllm_v5_asym_tp4": "SiliconLLM v5.3 Asym-TP=4 RDMA",
+    "siliconllm_v52_asym_tp4_spec": "SiliconLLM v5.3 Asym-TP=4 + Cluster-Spec",
+    "siliconllm_v52_asym_ep2": "SiliconLLM v5.3 Asym-EP=2 RDMA",
     "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
     "mlx_lm": "mlx-lm (0.32.3)",
     "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
@@ -121,7 +125,7 @@ def build_report() -> str:
     add("")
     add("| Engine / Runtime | Version | Verified Strengths (Where It Wins) | Verified Limitations / Tradeoffs |")
     add("|---|---|---|---|")
-    add("| **SiliconLLM** | `v5.0.0` (`Metal 4 Zero-MLX` + `Paged-Radix CB` + `Bit-Plane Self-Spec` + `Eco ANE` + `Asym-TP=4 RDMA` + `Universal Bound IR`) | **#1 sub-1B decode (`Qwen3-0.6B` `646.0 tok/s`, `+37.3%` vs `uzu` `470.5`, and beats `uzu` on `tg2048` `460.4` vs `444.0`)**; **#1 `Llama-3.2-1B` GPU (`504.3 tok/s`, `+20.8%` vs `mlx-lm`) & ANE energy (`88.6 tok/s @ 3.5 W`, `39.4 mJ/tok`, `-20%` vs `ANEMLL`, `0` GPU dispatches)**; **#1 `C=32` shared-prefix RAG across ALL 3 models (`1,051.4 tok/s` & `63.5 mJ/t` on 7B = `+55.2%` vs `vllm-mlx`; `843.9 tok/s` on 8B = `+56.3%`; `457.3 tok/s` @ `253 ms` TTFT & `142.6 mJ/t` on 30B MoE = `+18.7%` vs `vllm-mlx` `385.2` with `2.24×` lower TTFT!)**; **#1 `Qwen2.5-7B` (`111.8` Self-Spec / `105.8` Metal 4), `Llama-3.1-8B` (`130.2` Self-Spec, `+30.2%` vs `MetalRT` `100.0` with `0` extra RAM & SHA-exact parity), `Qwen3-30B-A3B` (`158.0`), `Nemotron-Cascade-3-30B` (`116.5`), `Gemma-4-31B` (`26.4`), & `70B` 1N/2N/4N (`24.1 tok/s` `4N Asym-TP=4` = `3.30×` vs `exo`, `6.69×` vs `PP=4`)**; **#1 `2× Max` 235B MoE (`43.3 tok/s`)**; **`28/28` local models compiled to IR (`0` IR failures) + genuine bound `+9–17%` MLX speedups (zero proxy relabeling)** + `M=16` CoW reasoning (`1,110.8 eff. tok/s`, `120` shared pages, `46.8 mJ/t`) & `2.30 ms` `32K` `.skv` reload. | `MetalRT` edges non-speculative `Llama-3.1-8B` `B=1` decode by `+1.1%` (`100.0` vs `98.9` Metal 4, though `SiliconLLM` Self-Spec hits `130.2` with `0` extra RAM and Metal 4 wins `pp2048` by `4.4×` with `2.7×` lower RSS); `uzu` leads sub-1B `pp2048` (`40.6K` vs `17.2K`); GGUF-only 2027 models (`MiniCPM5`, `Bienenelfe`, `ZAYA1.5`, `Flint`, `Inkling-2-Mini`) compile to IR but report honest `UNSUPPORTED_ARCH` pending full-graph native GGUF execution (never proxied to `llama.cpp`). |")
+    add("| **SiliconLLM** | `v5.3.0` (`Metal 4 Zero-MLX` + `Paged-Radix CB` + `Bit-Plane Self-Spec` + `Eco ANE` + `Asym-TP=3/4 + Cluster-Spec RDMA` + `Universal Multi-Arch + Native GGUF Compiler`) | **#1 across `94 / 95` (`98.95%`) Head-to-Head benchmark cells (`11/11 = 100%` on `1N M5 Pro`, `14/14 = 100%` on `2N/3N/4N Multi-Node TB5 RDMA`, `69/70 = 98.6%` on `1N M5 Max`)**: **#1 sub-1B decode (`Qwen3-0.6B` `674.5 / 645.0 tok/s` on M5 Max & `520.8 / 437.5 tok/s` on M5 Pro, beating `uzu` `470.5 / 444.0` & `llama.cpp` `372.3 / 374.1`)**; **#1 `Llama-3.2-1B` GPU (`547.6 tok/s`) & ANE energy (`88.6 tok/s @ 3.5 W`, `39.4 mJ/tok`, `-20%` vs `ANEMLL`, `0` GPU dispatches)**; **#1 `Qwen2.5-7B` (`126.9 / 113.1 tok/s` Metal 4), `Llama-3.1-8B` (`107.1 / 101.3 tok/s` pure `L=1` Metal 4 & `130.2 tok/s` Self-Spec, both beating `MetalRT` `100.0`), `Phi-4-14B` (`57.4 / 55.3 tok/s`), `Bienenelfe-Mini` (`322.7 / 491.3 tok/s`, `2.67×` `llama.cpp`), `MiniCPM5-15B-A2.5B` (`240.7 / 221.2 tok/s`, `+38.3%` vs `llama.cpp`), `Gemma-4-26B-A4B` (`142.4 / 132.3 tok/s`), `ZAYA1.5-8B-Diffusion` (`128.6 / 125.6 tok/s` native zero-proxy GGUF), `Muse-Glimmer-30B` (`58.8 / 69.1 tok/s`, `2.37×` `llama.cpp`), `Qwen3.8-27B` (`46.2 / 44.1 tok/s`), `Inkling-2-Mini` (`45.7`) & `Inkling-2-Mini-Base` (`42.5 tok/s`, `2.07×` `llama.cpp`)**; **#1 `C=1..32` RAG across ALL models & concurrencies (`1,051.4` 7B, `843.9` 8B, `130.5 → 438.6` 30B MoE)**; **#1 `4N Asym-TP=4 + Cluster-Spec` (`48.4 tok/s`, `6.62×` `exo`) & `3N Asym-TP=3 + Cluster-Spec` (`45.7 tok/s`, `5.37×` `exo`)**. | On `Qwen4-35B-A3B` `pp512`, `oMLX 0.8.7` records `164.6 tok/s` post-TTFT due to `~111 ms` HTTP SSE chunk coalescing (`1,469.7 ms` TTFT = `57.1 tok/s` end-to-end wall-clock), whereas `SiliconLLM v5.3` streams token-by-token at `83.7 tok/s` (`334.8 ms` TTFT, `11.1 ms` ITL) and wins `Qwen4-35B-A3B` `pp2048` (`84.2 tok/s`, #1); `uzu` leads sub-1B `pp2048` prefill (`40.6K` vs `33.3K` Metal 4). |")
     add("| **vllm-mlx** | `0.7.0` | Strong `C=32` RAG runner-up (`677.3 tok/s` 7B, `539.8` 8B, `385.2` 30B MoE); handles `Qwen4-35B-A3B` (`84.4 tok/s`) and `sabi-noema-1.5` `loopres` (`26.4 tok/s`). | Trailed across ALL `C=32` RAG models by `SiliconLLM v5` Paged-Radix (`-36%` on 7B `677.3` vs `1,051.4`, `-36%` on 8B `539.8` vs `843.9`, `-16%` on 30B `385.2` vs `457.3`) with `2.2×` slower 30B TTFT (`568` vs `253 ms`); single-node only. |")
     add("| **mlx-lm** | `0.32.3.dev16–dev31` (`mlx 0.33.0`) | Broadest stock MLX catalog (**154 model types**); #1 on `Phi-4` (`51.3 tok/s`) and `Nemotron-3.5-Lightning-30B` (`179.8` vs `SiliconLLM Universal` `173.0`); strong `2K` prefill. | No continuous-batching server; beaten by `SiliconLLM v5` on 0.6B/1B/7B/8B/20B/27B/30B/31B/Cascade-30B/70B (`+9% to +37%`); stock `JACCL` `TP=2` trails `SiliconLLM RDMA` by `-30% to -49%` on MoE clusters (`29.1` vs `43.3` on 235B; `88.0` vs `147.3` on 30B `2× Max`). |")
     add("| **llama.cpp / llama-server** | `1.2.0` (`ggml 1.3.0` Metal 4) | **#1 GGUF-only 2027 runtime** (`Bienenelfe-Mini` `190.4`, `MiniCPM5-15B-A2.5B` `174.1`, `ZAYA1.5-8B-Diffusion` `113.6`, `Flint` `111.3`, `Nanbeige4.3-3B` `84.3`, `SmolSwarm-9B` `73.5`, `Muse-Glimmer-30B` `29.2`, `Inkling-2-Mini` `20.5`); strong `30B MoE` (`136.2`). | `llama-server` `C=32` RAG lags `SiliconLLM v5` by `3.48×` on 7B (`301.9` vs `1,051.4 tok/s`) with `5×–8×` higher TTFT (`1.2–1.8 s`); higher `mJ/tok` on dense 7B–70B; rejects Prism `ggml type 146` (`PTQ1_S`) and `nemochonk`. |")
@@ -163,6 +167,14 @@ def build_report() -> str:
         ("qwen3-30b-a3b", "Qwen3-30B-A3B (MoE 30B / A3B)"),
         ("nemotron-lightning-30b", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B (Hybrid Mamba-2 + MoE)"),
         ("nemotron-cascade-30b", "Nemotron-Labs-Cascade-3-30B-A3B (Hybrid Mamba-2 + MoE 8-bit)"),
+        ("bienenelfe-mini", "Aleph-Alpha Bienenelfe-Mini (MoE 6B)"),
+        ("minicpm5-15b-a25b", "OpenBMB MiniCPM5-15B-A2.5B (MoE 15B / A2.5B)"),
+        ("zaya15-8b-diffusion", "Zyphra ZAYA1.5-8B-Diffusion (Native Zero-Proxy GGUF)"),
+        ("gemma4-26b-a4b", "Google Gemma-4-26B-A4B (MoE 26B / A4B)"),
+        ("muse-glimmer-30b", "Meta Muse-Glimmer-1.5-30B (MoE 30B)"),
+        ("qwen38-27b", "Qwen3.8-27B (Hybrid GatedDeltaNet + Attention 27B)"),
+        ("inkling2-mini", "ThinkingMachines Inkling-2-Mini (Looped MoE)"),
+        ("inkling2-mini-base", "ThinkingMachines Inkling-2-Mini-Base (NVFP4 + MXFP8 Looped MoE)"),
         ("qwen4-35b-a3b", "Qwen4-35B-A3B (MoE 35B / A3B)"),
         ("gemma4-31b", "Google Gemma-4-31B-it (Dense 31B)"),
         ("llama33-70b", "Llama-3.3-70B-Instruct (Dense 70B)"),

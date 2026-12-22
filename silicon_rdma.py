@@ -211,6 +211,7 @@ class SiliconRDMAGroup:
             self._handle = ctypes.c_void_p(0)
         else:
             self._handle = ctypes.c_void_p(raw)
+        self._staging_out: dict[tuple[int, int], Any] = {}
 
     @property
     def handle(self) -> ctypes.c_void_p:
@@ -247,6 +248,65 @@ class SiliconRDMAGroup:
 
     def barrier(self) -> None:
         self._lib.silicon_rdma_barrier(self._handle)
+
+    def all_sum_raw(
+        self,
+        in_ptr: int,
+        out_ptr: int,
+        n_elems: int,
+        dtype_code: int = DTYPE_BFLOAT16,
+    ) -> None:
+        rc = int(
+            self._lib.silicon_rdma_all_sum_raw(
+                self._handle,
+                ctypes.c_void_p(int(in_ptr)),
+                ctypes.c_void_p(int(out_ptr)),
+                int(n_elems),
+                int(dtype_code),
+            )
+        )
+        if rc != 0:
+            raise RuntimeError(f"silicon_rdma_all_sum_raw failed: rc={rc}")
+
+    def all_sum_mlx(self, x: Any) -> Any:
+        """Zero-input-copy MLX all_sum over 3-Rail TB5 RDMA using pre-allocated staging buffers."""
+        if not getattr(self, "_handle", None) or not self._handle.value:
+            return x
+        import mlx.core as mx
+        import numpy as np
+
+        dt = x.dtype
+        if dt == mx.bfloat16:
+            dtype_code, np_dtype = DTYPE_BFLOAT16, np.uint16
+        elif dt == mx.float16:
+            dtype_code, np_dtype = DTYPE_FLOAT16, np.float16
+        elif dt == mx.float32:
+            dtype_code, np_dtype = DTYPE_FLOAT32, np.float32
+        elif dt == mx.int32:
+            dtype_code, np_dtype = DTYPE_INT32, np.int32
+        else:
+            return self.all_sum_mlx(x.astype(mx.float32)).astype(dt)
+
+        x_c = mx.contiguous(x)
+        mx.eval(x_c)
+        n_elems = int(x_c.size)
+        if n_elems == 0:
+            return x_c
+
+        u8 = mx.view(x_c, mx.uint8)
+        mv = memoryview(u8)
+        in_ptr = ctypes.addressof(ctypes.c_uint8.from_buffer(mv))
+        key = (n_elems, dtype_code)
+        out_np = self._staging_out.get(key)
+        if out_np is None:
+            if len(self._staging_out) >= 64:
+                self._staging_out.clear()
+            out_np = np.empty(n_elems, dtype=np_dtype)
+            self._staging_out[key] = out_np
+        self.all_sum_raw(in_ptr, int(out_np.ctypes.data), n_elems, dtype_code)
+        if dtype_code == DTYPE_BFLOAT16:
+            return mx.view(mx.array(out_np), mx.bfloat16).reshape(x.shape)
+        return mx.array(out_np).reshape(x.shape)
 
     # ------------------------------------------------------------------
     # v3.1 bulk BF16 gradient all-reduce (pipelined 3-rail + async worker)

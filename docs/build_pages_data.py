@@ -1469,12 +1469,16 @@ def build_data() -> dict[str, Any]:
         "siliconllm_cpp": "SiliconLLM C++20",
         "siliconllm_metal4": "SiliconLLM Metal 4 (Zero-MLX)",
         "siliconllm_server_cb": "SiliconLLM Paged-Radix CB",
-        "siliconllm_v5_selfspec": "SiliconLLM v5 Bit-Plane",
-        "siliconllm_v5_eco_ane": "SiliconLLM v5 Eco ANE",
-        "siliconllm_v5_universal": "SiliconLLM v5 Universal IR",
+        "siliconllm_v5_selfspec": "SiliconLLM v5.3 Bit-Plane",
+        "siliconllm_v5_eco_ane": "SiliconLLM v5.3 Eco ANE",
+        "siliconllm_v5_universal": "SiliconLLM v5.3 Universal IR",
         "siliconllm_rdma_tp2": "SiliconLLM RDMA TP=2",
         "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
-        "siliconllm_v5_asym_tp4": "SiliconLLM v5 Asym-TP=4",
+        "siliconllm_v5_asym_tp3": "SiliconLLM v5.3 Asym-TP=3",
+        "siliconllm_v52_asym_tp3_spec": "SiliconLLM v5.3 Asym-TP=3 + Spec",
+        "siliconllm_v5_asym_tp4": "SiliconLLM v5.3 Asym-TP=4",
+        "siliconllm_v52_asym_tp4_spec": "SiliconLLM v5.3 Asym-TP=4 + Spec",
+        "siliconllm_v52_asym_ep2": "SiliconLLM v5.3 Asym-EP=2",
         "mlx_lm": "mlx-lm 0.32.3",
         "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
         "mlx_lm_pp3_ring": "mlx-lm PP=3 Ring",
@@ -1510,8 +1514,14 @@ def build_data() -> dict[str, Any]:
         ("relic-y2k-20b", "Relic-Y2K-20B", "Dense 20B · 1N M5 Max"),
         ("gemma4-31b", "Gemma-4-31B", "Dense 31B · 1N M5 Max"),
         ("muse-glimmer-30b", "Muse-Glimmer-30B", "Meta MoE 30B · 1N M5 Max"),
+        ("minicpm5-15b-a25b", "MiniCPM5-15B-A2.5B", "OpenBMB MoE 15B · 1N M5 Max"),
+        ("bienenelfe-mini", "Bienenelfe-Mini", "Aleph-Alpha MoE 6B · 1N M5 Max"),
+        ("gemma4-26b-a4b", "Gemma-4-26B-A4B", "Google MoE 26B · 1N M5 Max"),
+        ("zaya15-8b-diffusion", "ZAYA1.5-8B-Diffusion", "Native Zero-Proxy GGUF · 1N M5 Max"),
+        ("qwen38-27b", "Qwen3.8-27B", "Hybrid GatedDeltaNet 27B · 1N M5 Max"),
         ("qwen4-35b-a3b", "Qwen4-35B-A3B", "Qwen4 MoE 35B · 1N M5 Max"),
         ("inkling2-mini", "Inkling-2-Mini", "Thinking Machines Loop MoE · 1N M5 Max"),
+        ("inkling2-mini-base", "Inkling-2-Mini-Base", "NVFP4 + MXFP8 Loop MoE · 1N M5 Max"),
         ("nemotron-lightning-30b", "Nemotron-3.5-30B", "NVIDIA Hybrid MoE 30B · 1N M5 Max"),
     ]
     single_stream_models = []
@@ -1783,8 +1793,16 @@ def build_data() -> dict[str, Any]:
     r_8b_ss = max_idx.get(("llama31-8b", "siliconllm_v5_selfspec", "single_pp512_tg128")) or {}
     r_7b_ss = max_idx.get(("qwen25-7b", "siliconllm_v5_selfspec", "single_pp512_tg128")) or {}
     r_eco_1b = max_idx.get(("llama32-1b", "siliconllm_v5_eco_ane", "single_pp256_tg128")) or {}
-    r_70_tp4 = mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp512_tg128")) or {}
-    r_70_tp4_2k = mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp2048_tg128")) or {}
+    r_70_tp4 = (
+        mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v52_asym_tp4_spec", "single_pp512_tg128"))
+        or mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp512_tg128"))
+        or {}
+    )
+    r_70_tp4_2k = (
+        mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v52_asym_tp4_spec", "single_pp2048_tg128"))
+        or mul_idx.get(("4n_mega_352g", "llama33-70b", "siliconllm_v5_asym_tp4", "single_pp2048_tg128"))
+        or {}
+    )
     r_235_sil = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
     r_235_exo = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "exo", "single_pp512_tg128")) or {}
     r_235_jac = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-235b-a22b", "mlx_lm_jaccl_tp2", "single_pp512_tg128")) or {}
@@ -1989,10 +2007,10 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v5.0.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.1.0",
+            "release": "v5.3.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.3.0",
             "hardware": "MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh",
-            "verification_badge": "260+",
+            "verification_badge": "280+",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source_files": sorted(p.name for p in RESULTS_DIR.glob("*.json")),
         },

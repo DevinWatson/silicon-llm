@@ -165,7 +165,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
         spec.loader.exec_module(mod)
         built = mod.build_data()
         self.assertIn("competitors", built)
-        self.assertEqual(built["meta"]["release"], "v5.0.0")
+        self.assertEqual(built["meta"]["release"], "v5.3.0")
 
     def test_no_competitor_proxy_relabeling_in_silicon_adapters(self) -> None:
         """Permanent AST + JSON integrity guard: NO `siliconllm_*` adapter may proxy competitor engines."""

@@ -215,12 +215,17 @@ class SiliconMeshGroup:
             self._handle = ctypes.c_void_p(0)
         else:
             self._handle = ctypes.c_void_p(raw)
-        # Pre-allocate pinned staging buffers for common [1, 1, D] decode hidden shapes
-        # (D=2048, 4096, 8192 in BF16/FP16) and small int32 speculative broadcasts.
+        # Pre-allocate pinned staging buffers for common [1, 1, D] decode and
+        # [1, M, D] (M=2,4,6,8) speculative verification hidden shapes (BF16/FP16)
+        # plus small int32 speculative candidate broadcasts (including adaptive_k packets).
         for d in (2048, 4096, 8192):
             self._staging_out[(d, DTYPE_BFLOAT16)] = np.empty(d, dtype=np.uint16)
             self._staging_out[(d, DTYPE_FLOAT16)] = np.empty(d, dtype=np.float16)
-        for k in (5, 7, 9, 11, 16):
+        for m in (2, 4, 6, 8):
+            for d in (4096, 8192):
+                self._staging_out[(m * d, DTYPE_BFLOAT16)] = np.empty(m * d, dtype=np.uint16)
+                self._staging_out[(m * d, DTYPE_FLOAT16)] = np.empty(m * d, dtype=np.float16)
+        for k in (1, 5, 6, 7, 8, 9, 11, 16):
             self._staging_out[(k, DTYPE_INT32)] = np.empty(k, dtype=np.int32)
             self._zero_i32_cache[k] = np.zeros(k, dtype=np.int32)
 

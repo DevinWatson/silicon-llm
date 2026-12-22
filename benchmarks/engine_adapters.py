@@ -501,7 +501,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.2.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = "UNSUPPORTED_ARCH" if any(k in err.lower() for k in ["keyerror", "unsupported", "q_norm", "switch_mlp"]) else _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
@@ -509,7 +509,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         payload = json.loads(m.group(1))
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.2.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -527,7 +527,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "5.2.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
@@ -957,7 +957,7 @@ def _launch_openai_server(
         ]
         proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT)
         log_fp.close()
-        return proc, base_url, model_id, f"5.1.0-paged-cb-{kv_quant}", log_path
+        return proc, base_url, model_id, f"5.3.0-paged-cb-{kv_quant}", log_path
 
     if engine == "llama_server":
         _, srv_bin, env = _find_llama_binaries()
@@ -1786,8 +1786,9 @@ def run_siliconllm_universal(
     report an honest `UNSUPPORTED_ARCH` with IR node count.
     """
     py_latest = str(COMP_DIR / "venvs" / "mlx_latest" / "bin" / "python")
+    py_exo = str(COMP_DIR / "venvs" / "exo" / "bin" / "python")
     py_vlm = str(COMP_DIR / "venvs" / "vllm_mlx" / "bin" / "python")
-    py_bin = py_latest if Path(py_latest).exists() else PY_SILICON
+    py_bin = py_latest if Path(py_latest).exists() else (py_exo if Path(py_exo).exists() else PY_SILICON)
     fmt = "mlx_4bit" if mlx_dir is not None else "gguf_q4"
 
     if mlx_dir is not None:
@@ -1795,7 +1796,10 @@ def run_siliconllm_universal(
         # whose text backbone requires mlx_vlm weight loading; execution still binds and runs SiliconLLM exclusively.
         try:
             cfg_obj = json.loads((mlx_dir / "config.json").read_text(encoding="utf-8"))
-            if cfg_obj.get("model_type") == "qwen4_moe" and Path(py_vlm).exists():
+            mt_sel = str(cfg_obj.get("model_type", "")).lower()
+            if mt_sel in ("qwen4_moe", "qwen4_exp", "minicpm5_moe", "glm5_next") and Path(py_exo).exists():
+                py_bin = py_exo
+            elif mt_sel == "inkling2_loop" and Path(py_vlm).exists():
                 py_bin = py_vlm
         except Exception:
             pass
@@ -1864,6 +1868,13 @@ with IOReportMonitor() as mon:
             mon.begin()
             res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
             tel = mon.end(generated_tokens=res["generated_tokens"])
+        if res["generated_tokens"] < 16:
+            # Base pre-trained checkpoints (e.g. inkling2-mini-base) may emit EOD immediately at document boundary;
+            # measure full fixed-budget tg128 throughput with ignore_eos (empty eos_token_ids).
+            mx.synchronize()
+            mon.begin()
+            res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=set())
+            tel = mon.end(generated_tokens=res["generated_tokens"])
         txt = tokenizer.decode(res["generated_ids"])
         itl = compute_itl_stats(res["tok_times"])
         out_rows.append({
@@ -1899,7 +1910,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                         config_id,
                         model_meta,
                         "siliconllm_v5_universal",
-                        "5.1.0-universal-bound",
+                        "5.3.0-universal-bound",
                         "mlx_4bit",
                         f"single_pp{plen}_tg{max_new_tokens}",
                     )
@@ -1934,7 +1945,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                 config_id,
                 model_meta,
                 "siliconllm_v5_universal",
-                "5.1.0-universal-bound",
+                "5.3.0-universal-bound",
                 fmt,
                 f"single_pp{plen}_tg{max_new_tokens}",
             )
@@ -1977,21 +1988,13 @@ max_new = int(sys.argv[4])
 insp = GGUFInspector(gguf_path)
 try:
     info = insp.inspect()
+    tnames = set(insp.tensor_names())
 finally:
     insp.close()
 
 arch_low = str(info.get("arch", "")).lower()
-if (
-    int(info.get("num_experts", 0)) > 1
-    or bool(info.get("has_ssm"))
-    or bool(info.get("has_mla"))
-    or bool(info.get("has_ternary"))
-    or int(info.get("loop_count", 1)) > 1
-    or bool(info.get("has_loopres"))
-    or "diffus" in arch_low
-    or "zaya" in arch_low
-):
-    raise NotImplementedError(f"native GGUF tensor execution unsupported for arch={arch_low} (MoE/SSM/Ternary/Diffusion)")
+if not SiliconUniversalCompiler.can_execute_gguf_natively(info, tnames):
+    raise NotImplementedError(f"native GGUF tensor execution unsupported for arch={arch_low}")
 
 comp = SiliconUniversalCompiler()
 t0 = time.perf_counter()
@@ -2056,7 +2059,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir.summary(), "b
                             config_id,
                             model_meta,
                             "siliconllm_v5_universal",
-                            "5.1.0-universal-gguf-native",
+                            "5.3.0-universal-gguf-native",
                             "gguf_q4",
                             f"single_pp{plen}_tg{max_new_tokens}",
                         )
@@ -2089,7 +2092,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir.summary(), "b
             config_id,
             model_meta,
             "siliconllm_v5_universal",
-            "5.1.0-universal-bound",
+            "5.3.0-universal-bound",
             fmt,
             f"single_pp{plen}_tg{max_new_tokens}",
         )

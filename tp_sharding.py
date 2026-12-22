@@ -1043,7 +1043,12 @@ class AsymSwitchGLU(nn.Module):
         group: Any = None,
         fuse_gate_up: bool = True,
     ) -> "AsymSwitchGLU":
-        total_experts = int(switch_mlp.gate_proj.weight.shape[0])
+        has_prefused_gu = (
+            getattr(switch_mlp, "gate_up_proj", None) is not None
+            and getattr(switch_mlp, "gate_proj", None) is None
+        )
+        ref_proj = switch_mlp.gate_up_proj if has_prefused_gu else switch_mlp.gate_proj
+        total_experts = int(ref_proj.weight.shape[0])
         if not (0 <= expert_start < expert_end <= total_experts):
             raise ValueError(
                 f"Invalid expert range [{expert_start}, {expert_end}) for total_experts={total_experts}"
@@ -1051,6 +1056,21 @@ class AsymSwitchGLU(nn.Module):
         down_shard = _AsymSwitchLinearShard.from_switch_linear(
             switch_mlp.down_proj, expert_start, expert_end
         )
+        if has_prefused_gu:
+            gu_shard = _AsymSwitchLinearShard.from_switch_linear(
+                switch_mlp.gate_up_proj, expert_start, expert_end
+            )
+            return cls(
+                gate_proj=None,
+                up_proj=None,
+                down_proj=down_shard,
+                expert_start=expert_start,
+                expert_end=expert_end,
+                total_experts=total_experts,
+                activation=getattr(switch_mlp, "activation", None),
+                group=group,
+                gate_up_proj=gu_shard,
+            )
         if fuse_gate_up:
             gu_shard = _AsymSwitchLinearShard.from_switch_concat(
                 [switch_mlp.gate_proj, switch_mlp.up_proj], expert_start, expert_end
@@ -1300,6 +1320,7 @@ class AsymEPMoEMLP(nn.Module):
         top_k: int,
         norm_topk_prob: bool = True,
         rank: int = 0,
+        shared_expert_rank: int = 0,
         shared_experts: nn.Module | None = None,
         group: Any = None,
     ) -> None:
@@ -1310,8 +1331,9 @@ class AsymEPMoEMLP(nn.Module):
         self.top_k = int(top_k)
         self.norm_topk_prob = bool(norm_topk_prob)
         self.rank = int(rank)
+        self.shared_expert_rank = int(shared_expert_rank)
         self._group = group
-        if shared_experts is not None and self.rank == 0:
+        if shared_experts is not None and self.rank == self.shared_expert_rank:
             self.shared_experts = shared_experts
 
     @classmethod
@@ -1322,17 +1344,22 @@ class AsymEPMoEMLP(nn.Module):
         expert_end: int,
         *,
         rank: int = 0,
+        shared_expert_rank: int = 0,
         group: Any = None,
         fuse_gate_up: bool = True,
     ) -> "AsymEPMoEMLP":
-        num_experts = int(
-            getattr(mlp, "num_experts", mlp.switch_mlp.gate_proj.weight.shape[0])
+        sw = mlp.switch_mlp
+        ref_proj = (
+            sw.gate_up_proj
+            if (getattr(sw, "gate_up_proj", None) is not None and getattr(sw, "gate_proj", None) is None)
+            else sw.gate_proj
         )
+        num_experts = int(getattr(mlp, "num_experts", ref_proj.weight.shape[0]))
         top_k = int(getattr(mlp, "top_k", getattr(mlp, "num_experts_per_tok", 8)))
         norm_topk = bool(getattr(mlp, "norm_topk_prob", True))
         # Keep switch_mlp group=None so all_sum happens ONCE on the reduced [B, L, D] tensor!
         sw_shard = AsymSwitchGLU.from_switch_glu(
-            mlp.switch_mlp,
+            sw,
             expert_start,
             expert_end,
             group=None,
@@ -1346,19 +1373,25 @@ class AsymEPMoEMLP(nn.Module):
             top_k=top_k,
             norm_topk_prob=norm_topk,
             rank=rank,
+            shared_expert_rank=shared_expert_rank,
             shared_experts=shared,
             group=group,
         )
 
     def __call__(self, x: mx.array) -> mx.array:
-        gates = mx.softmax(self.gate(x).astype(mx.float32), axis=-1)
-        inds = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k :]
-        scores = mx.take_along_axis(gates, inds, axis=-1)
-        if self.norm_topk_prob:
-            scores = scores / mx.sum(scores, axis=-1, keepdims=True)
+        gate_out = self.gate(x)
+        if isinstance(gate_out, tuple) and len(gate_out) == 2:
+            # DeepSeek-V3/V32/V41 & GLM-5/GlmMoeDsa MoEGate returns (inds, scores) directly
+            inds, scores = gate_out
+        else:
+            gates = mx.softmax(gate_out.astype(mx.float32), axis=-1)
+            inds = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k :]
+            scores = mx.take_along_axis(gates, inds, axis=-1)
+            if self.norm_topk_prob:
+                scores = scores / mx.sum(scores, axis=-1, keepdims=True)
         y = self.switch_mlp(x, inds, scores=scores)
         shared = getattr(self, "shared_experts", None)
-        if shared is not None and self.rank == 0:
+        if shared is not None and self.rank == self.shared_expert_rank:
             y = y + shared(x)
         return _apply_group_all_sum(y, self._group)
 
@@ -1519,6 +1552,17 @@ def shard_model_asym_tp(
     return plan
 
 
+def _is_standard_gqa_attention(attn: nn.Module) -> bool:
+    """Return True if `attn` is a standard GQA/MHA block (not MLA `qkv_a_proj`/`q_a_proj` or DeltaNet)."""
+    if isinstance(attn, GatedDeltaNetAttention):
+        return False
+    if any(hasattr(attn, a) for a in ("qkv_a_proj", "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa")):
+        return False
+    has_qkv = getattr(attn, "qkv_proj", None) is not None
+    has_sep = all(getattr(attn, a, None) is not None for a in ("q_proj", "k_proj", "v_proj"))
+    return (has_qkv or has_sep) and hasattr(attn, "n_heads") and hasattr(attn, "n_kv_heads")
+
+
 def shard_moe_asym_ep(
     model: nn.Module,
     rank: int,
@@ -1538,6 +1582,10 @@ def shard_moe_asym_ep(
     `ratios=[3, 3, 1, 1]` or `64 / 64` for `ratios=[1, 1]`) WITHOUT slicing each expert's
     `intermediate_size`, keeping M5 DRAM bursts wide (`480+ GB/s`) and reducing via a single
     `mesh_group.all_sum_mlx` per MoE block with 100% mathematically exact parity.
+
+    Handles mixed MLA (`qkv_a_proj`/`q_b_proj`) + GQA (`qkv_proj`) architectures, `MoEGate`
+    tuple routers, `shared_experts` with `gate_up_proj`, and VLM `language_model` wrappers
+    (e.g. `hydra-1-flash` / `Glm5Next`, `DeepSeek-V3/V4.1`).
     """
     if world_size < 1:
         raise ValueError(f"world_size must be >= 1, got {world_size}")
@@ -1548,25 +1596,32 @@ def shard_moe_asym_ep(
     if len(w_ratios) != world_size:
         raise ValueError(f"len(ratios)={len(w_ratios)} != world_size={world_size}")
 
-    layers = model.model.layers
-    attn0 = layers[0].self_attn
-    n_heads = int(attn0.n_heads)
-    n_kv_heads = int(attn0.n_kv_heads)
+    lang_model = getattr(model, "language_model", model)
+    inner = getattr(lang_model, "model", lang_model)
+    layers = inner.layers
+    gqa_attn = next((ly.self_attn for ly in layers if _is_standard_gqa_attention(ly.self_attn)), None)
+    attn_ref = gqa_attn if gqa_attn is not None else layers[0].self_attn
+    n_heads = int(getattr(attn_ref, "n_heads", getattr(attn_ref, "num_heads", 0)))
+    n_kv_heads = int(getattr(attn_ref, "n_kv_heads", getattr(attn_ref, "num_key_value_heads", 0)))
+    if n_kv_heads > 0 and n_heads > 0 and n_heads % n_kv_heads != 0:
+        n_kv_heads = 0
 
     num_experts = 0
     inter_size = 0
     group_size = 64
     for ly in layers:
         if hasattr(ly.mlp, "switch_mlp") and hasattr(ly.mlp, "gate"):
-            gp = ly.mlp.switch_mlp.gate_proj
+            sw = ly.mlp.switch_mlp
+            has_gu = getattr(sw, "gate_up_proj", None) is not None and getattr(sw, "gate_proj", None) is None
+            gp = sw.gate_up_proj if has_gu else sw.gate_proj
             num_experts = int(gp.weight.shape[0])
-            inter_size = int(gp.weight.shape[1])
+            inter_size = int(gp.weight.shape[1] // 2) if has_gu else int(gp.weight.shape[1])
             group_size = int(getattr(gp, "group_size", 64))
             break
     if num_experts == 0:
         raise ValueError("shard_moe_asym_ep requires at least one MoE layer with `switch_mlp` and `gate`")
 
-    vocab_size = int(model.model.embed_tokens.weight.shape[0])
+    vocab_size = int(inner.embed_tokens.weight.shape[0])
     plan = compute_asymmetric_tp_plan(
         w_ratios,
         rank=rank,
@@ -1591,9 +1646,13 @@ def shard_moe_asym_ep(
         model._asym_ep_plan = plan
         return plan
 
+    import gc
+
+    # Place shared_experts on the rank with strictly highest ratio (ties default to rank 0)
+    shared_rank = max(range(world_size), key=lambda r_idx: (w_ratios[r_idx], -r_idx))
     e_st, e_en = plan.expert_range(rank)
-    for ly in layers:
-        if shard_attention_tp and not isinstance(ly.self_attn, GatedDeltaNetAttention):
+    for idx, ly in enumerate(layers):
+        if shard_attention_tp and _is_standard_gqa_attention(ly.self_attn):
             ly.self_attn = AsymFusedAttention.from_attention(ly.self_attn, plan, rank, group=mesh_group)
         if hasattr(ly.mlp, "switch_mlp") and hasattr(ly.mlp, "gate"):
             ly.mlp = AsymEPMoEMLP.from_moe_mlp(
@@ -1601,16 +1660,22 @@ def shard_moe_asym_ep(
                 e_st,
                 e_en,
                 rank=rank,
+                shared_expert_rank=shared_rank,
                 group=mesh_group,
                 fuse_gate_up=fuse_gate_up,
             )
         mx.eval(ly.parameters())
+        if (idx + 1) % 4 == 0:
+            gc.collect()
+            mx.clear_cache()
+    gc.collect()
+    mx.clear_cache()
 
-    tie_emb = bool(getattr(getattr(model, "args", None), "tie_word_embeddings", False))
+    tie_emb = bool(getattr(getattr(lang_model, "args", None), "tie_word_embeddings", False))
     v_st, v_en = plan.vocab_range(rank)
-    if shard_lm_head and not tie_emb and getattr(model, "lm_head", None) is not None:
-        model.lm_head = AsymColumnParallelLinear.from_linear(model.lm_head, v_st, v_en)
-        mx.eval(model.lm_head.parameters())
+    if shard_lm_head and not tie_emb and getattr(lang_model, "lm_head", None) is not None:
+        lang_model.lm_head = AsymColumnParallelLinear.from_linear(lang_model.lm_head, v_st, v_en)
+        mx.eval(lang_model.lm_head.parameters())
 
     model._asym_ep_plan = plan
     model._tp_rank = int(rank)
@@ -1703,16 +1768,18 @@ class _SessionNGramDrafter:
 class AsymTPSpeculativeEngine:
     """Deadlock-free multi-node synchronized speculative decoding for 2N / 4N Asym-TP & Asym-EP.
 
-    Protocol (100% bit-exact greedy target parity):
-      1. Rank 0 drafts `K` (`4..10`) candidate tokens using either a fast replicated `draft_model`
-         (e.g. 1B) or the zero-aux `_SessionNGramDrafter` and broadcasts `[K+1]` `int32` IDs
-         (`44 bytes` at `K=10`) across the mesh in `<25 us` (`broadcast_int32`), preventing any
-         cross-rank RNG/FP divergence.
-      2. All ranks execute ONE parallel `M = K+1` forward sweep through the `Asym-TP` / `Asym-EP`
-         target model, amortizing all `2 * n_layers` RDMA barriers across `K+1` tokens in a single
-         sweep (`4x-5x` lower RDMA cost per accepted token).
-      3. All ranks compute identical greedy target argmax predictions, walk the exact greedy
-         acceptance prefix, and trim rejected KV cache slots in lockstep.
+    Supports two lossless drafting modes (100% bit-exact greedy target parity):
+      - `mode="replicated_draft_lm"`: Fast local draft LM (e.g. `Llama-3.2-1B-Instruct-4bit`,
+        `0.7 GiB`, `<1.8 ms/tok` local, ZERO RDMA) drafts `K` tokens on Rank 0 and broadcasts
+        `[step_k, cur_tok, d_1..d_k]` (`<=36 bytes`) via `broadcast_int32` (`~15 us`), so
+        cross-rank FP tie-breaking (M5 Max vs M5 Pro) can NEVER diverge.
+      - `mode="engram"`: Zero-aux `<2 us` CPU P-core `RadixSessionDrafter` (`libuma_engram.dylib`,
+        with automatic fallback to `_SessionNGramDrafter`). Supports `zero_broadcast_engram=True`
+        where every rank deterministically drafts identical tokens from the shared accepted stream
+        with ZERO `broadcast_int32` round-trips!
+
+    Optional rolling 4-sweep wall-clock EMA adaptive `K` tuning (`K in 0..max_draft_k`) ensures
+    speculation never regresses below `L=1` decode on uncompressible text.
     """
 
     def __init__(
@@ -1723,7 +1790,11 @@ class AsymTPSpeculativeEngine:
         world_size: int | None = None,
         mesh_group: Any = None,
         draft_model: nn.Module | None = None,
-        draft_k: int = 6,
+        draft_k: int = 5,
+        mode: str = "auto",
+        adaptive_k: bool = False,
+        max_draft_k: int = 7,
+        zero_broadcast_engram: bool = False,
     ) -> None:
         self.target_model = target_model
         self.rank = int(getattr(target_model, "_tp_rank", 0)) if rank is None else int(rank)
@@ -1734,9 +1805,30 @@ class AsymTPSpeculativeEngine:
         )
         self.mesh_group = mesh_group
         self.draft_model = draft_model
-        self.draft_k = max(1, min(16, int(draft_k)))
+        self.max_draft_k = max(1, min(16, int(max_draft_k)))
+        self.draft_k = max(0, min(self.max_draft_k, int(draft_k)))
+        self.adaptive_k = bool(adaptive_k)
+        self.zero_broadcast_engram = bool(zero_broadcast_engram)
         self.vocab_parallel = bool(getattr(target_model, "_tp_vocab_parallel", False))
         self.vocab_offset = int(getattr(target_model, "_tp_vocab_offset", 0))
+
+        req_mode = str(mode).lower()
+        if req_mode == "auto":
+            self.draft_mode = "replicated_draft_lm" if draft_model is not None else "engram"
+        else:
+            self.draft_mode = req_mode
+
+    @staticmethod
+    def _make_engram_drafter() -> tuple[Any, str]:
+        """Instantiate native `RadixSessionDrafter` (<2 us) if available, else `_SessionNGramDrafter`."""
+        try:
+            try:
+                from bitplane_spec import RadixSessionDrafter
+            except ImportError:
+                from silicon_llm.bitplane_spec import RadixSessionDrafter
+            return RadixSessionDrafter(), "engram"
+        except Exception:
+            return _SessionNGramDrafter(max_ngram=4), "ngram"
 
     def _broadcast_int32(self, arr: np.ndarray, root: int = 0) -> np.ndarray:
         if self.world_size <= 1 or self.mesh_group is None:
@@ -1760,8 +1852,7 @@ class AsymTPSpeculativeEngine:
         if hasattr(self.mesh_group, "global_argmax_vocab_parallel"):
             return list(self.mesh_group.global_argmax_vocab_parallel(logits_local, self.vocab_offset))
 
-        # Generic deadlock-free fallback using broadcast_int32 / all_sum_mlx:
-        # Pack (float32 max_val bits as int32, global_idx as int32) per rank via one-hot sum.
+        # Generic deadlock-free fallback using all_sum_mlx:
         lf = logits_local.astype(mx.float32)
         loc_vals = mx.max(lf, axis=-1).reshape(-1)
         loc_idxs = (mx.argmax(lf, axis=-1).reshape(-1) + self.vocab_offset).astype(mx.int32)
@@ -1784,9 +1875,10 @@ class AsymTPSpeculativeEngine:
         return [int(ai_np[best_r[j], j]) for j in range(m)]
 
     @staticmethod
-    def _forward_model(model: nn.Module, toks: mx.array, caches: list[_SpecKVCache]) -> mx.array:
+    def _forward_model(model: nn.Module, toks: mx.array, caches: list[Any]) -> mx.array:
         try:
-            return model(toks, cache=caches)
+            out = model(toks, cache=caches)
+            return out.logits if hasattr(out, "logits") else out
         except TypeError:
             # Support minimal test models whose inner layers take (h, cache=...)
             h = model.model.embed_tokens(toks)
@@ -1801,6 +1893,13 @@ class AsymTPSpeculativeEngine:
                 h = model.model.norm(h)
             return model.lm_head(h)
 
+    def verify_step(self, cand_sync: np.ndarray, caches: list[Any]) -> list[int]:
+        """Run one batched `[1, M]` verification pass across all ranks and return exact global argmax IDs."""
+        m = int(cand_sync.size)
+        cand_mx = mx.array(cand_sync.reshape(1, m), dtype=mx.int32)
+        v_logits = self._forward_model(self.target_model, cand_mx, caches)
+        return self._global_argmax(v_logits)
+
     def generate(
         self,
         prompt_ids: Sequence[int],
@@ -1813,7 +1912,7 @@ class AsymTPSpeculativeEngine:
         if max_new_tokens <= 0:
             return [], {"sweeps": 0, "tokens_per_sweep": 0.0, "total_generated_tokens": 0}
 
-        k = self.draft_k if draft_k is None else max(1, min(16, int(draft_k)))
+        init_k = self.draft_k if draft_k is None else max(0, min(self.max_draft_k, int(draft_k)))
         prompt_list = [int(t) for t in prompt_ids]
         n_layers = len(self.target_model.model.layers)
         t_caches = [_SpecKVCache() for _ in range(n_layers)]
@@ -1834,101 +1933,217 @@ class AsymTPSpeculativeEngine:
                 "tokens_per_sweep": 1.0,
                 "mean_accept_len": 1.0,
                 "sweeps": 0,
-                "draft_k": k,
+                "draft_k": init_k,
+                "final_draft_k": init_k,
+                "draft_mode": self.draft_mode,
+                "adaptive_k": self.adaptive_k,
                 "total_generated_tokens": 1,
                 "rdma_barrier_amortization_x": 1.0,
             }
 
-        # 2. Initialize Rank-0 drafter (fast draft LM or zero-aux n-gram drafter)
-        ngram_drafter: _SessionNGramDrafter | None = None
+        # 2. Initialize drafter (replicated draft LM on rank 0, or deterministic engram/ngram)
+        use_draft_lm = self.draft_model is not None and self.draft_mode == "replicated_draft_lm"
+        # Broadcast is ALWAYS enabled for draft LM (prevents FP divergence across M5 Max vs M5 Pro)
+        # and optional for deterministic engram/ngram (zero_broadcast_engram=True skips broadcast!)
+        use_broadcast = use_draft_lm or (not self.zero_broadcast_engram)
+        resolved_mode = "replicated_draft_lm" if use_draft_lm else self.draft_mode
+
+        engram_drafter: Any = None
         d_caches: list[_SpecKVCache] | None = None
-        if self.rank == 0:
-            if self.draft_model is not None:
+        if use_draft_lm:
+            if self.rank == 0:
                 d_caches = [_SpecKVCache() for _ in range(len(self.draft_model.model.layers))]
                 d_logits = self._forward_model(self.draft_model, p_arr, d_caches)
                 mx.eval(d_logits)
-            else:
-                ngram_drafter = _SessionNGramDrafter(max_ngram=4)
-                ngram_drafter.append(prompt_list)
-                ngram_drafter.append([first_tok])
+        else:
+            if (not use_broadcast) or self.rank == 0:
+                engram_drafter, resolved_mode = self._make_engram_drafter()
+                if hasattr(engram_drafter, "append_tokens"):
+                    engram_drafter.append_tokens(prompt_list)
+                    engram_drafter.append_tokens([first_tok])
+                else:
+                    engram_drafter.append(prompt_list)
+                    engram_drafter.append([first_tok])
 
         cur_tok = first_tok
+        cur_k = init_k
         sweeps = 0
         total_accepted = 0
+        # Rolling 4-sweep EMA state for adaptive_k (alpha = 2 / (4 + 1) = 0.4)
+        ema_alpha = 0.4
+        ema_ms_per_tok: float | None = None
+        best_l1_ms_per_tok: float | None = None
+        ema_acc_ratio: float | None = None
+        low_accept_streak = 0
+        probe_cooldown = 0
+
+        # Fixed packet size [step_k, cur_tok, d_1..d_max] when adaptive_k + broadcast is active
+        pkt_len = self.max_draft_k + 2
         t_dec0 = time.perf_counter()
 
-        while len(generated) < max_new_tokens:
-            rem = max_new_tokens - len(generated)
-            step_k = min(k, max(1, rem - 1)) if rem > 1 else 0
+        try:
+            while len(generated) < max_new_tokens:
+                t_sw0 = time.perf_counter()
+                rem = max_new_tokens - len(generated)
+                step_k = min(cur_k, max(0, rem - 1)) if rem > 1 else 0
 
-            # Step A: Rank 0 drafts `step_k` candidate tokens and broadcasts `[cur_tok, d_1..d_k]`
-            cand_np = np.zeros(step_k + 1, dtype=np.int32)
-            if self.rank == 0:
-                cand_np[0] = cur_tok
-                if step_k > 0:
-                    if self.draft_model is not None and d_caches is not None:
-                        d_start_off = d_caches[0].offset
-                        d_cur = cur_tok
-                        for di in range(step_k):
-                            dl = self._forward_model(
-                                self.draft_model, mx.array([[d_cur]], dtype=mx.int32), d_caches
-                            )
-                            d_nxt = int(mx.argmax(dl[:, -1, :], axis=-1).item())
-                            cand_np[di + 1] = d_nxt
-                            d_cur = d_nxt
-                        # Roll back draft KV cache to pre-draft offset; we will commit exact accepted prefix below
-                        trim_d = d_caches[0].offset - d_start_off
-                        for dc in d_caches:
-                            dc.trim(trim_d)
-                    elif ngram_drafter is not None:
-                        drafts = ngram_drafter.draft(cur_tok, step_k)
-                        for di, dt_id in enumerate(drafts):
-                            cand_np[di + 1] = dt_id
+                # Step A: Draft `step_k` candidate tokens
+                if use_broadcast:
+                    if self.adaptive_k:
+                        pkt = np.zeros(pkt_len, dtype=np.int32)
+                        if self.rank == 0:
+                            pkt[0] = step_k
+                            pkt[1] = cur_tok
+                            if step_k > 0:
+                                drafted = self._draft_tokens_local(
+                                    cur_tok, step_k, d_caches, engram_drafter
+                                )
+                                for di, dt_id in enumerate(drafted):
+                                    pkt[2 + di] = dt_id
+                        pkt_sync = self._broadcast_int32(pkt, root=0)
+                        step_k = int(pkt_sync[0])
+                        cand_sync = pkt_sync[1 : 2 + step_k]
+                    else:
+                        cand_np = np.zeros(step_k + 1, dtype=np.int32)
+                        if self.rank == 0:
+                            cand_np[0] = cur_tok
+                            if step_k > 0:
+                                drafted = self._draft_tokens_local(
+                                    cur_tok, step_k, d_caches, engram_drafter
+                                )
+                                for di, dt_id in enumerate(drafted):
+                                    cand_np[1 + di] = dt_id
+                        cand_sync = self._broadcast_int32(cand_np, root=0)
+                else:
+                    # Zero-broadcast deterministic engram mode: every rank drafts identically in <2 us!
+                    cand_np = np.zeros(step_k + 1, dtype=np.int32)
+                    cand_np[0] = cur_tok
+                    if step_k > 0:
+                        drafted = self._draft_tokens_local(
+                            cur_tok, step_k, None, engram_drafter
+                        )
+                        actual_k = len(drafted)
+                        if actual_k < step_k:
+                            step_k = actual_k
+                            cand_np = cand_np[: step_k + 1]
+                        for di, dt_id in enumerate(drafted):
+                            cand_np[1 + di] = dt_id
+                    cand_sync = cand_np
 
-            cand_sync = self._broadcast_int32(cand_np, root=0)
-            m = int(cand_sync.size)
+                m = int(cand_sync.size)
 
-            # Step B: Single-pass M = step_k + 1 parallel verification on target across all ranks
-            cand_mx = mx.array(cand_sync.reshape(1, m), dtype=mx.int32)
-            v_logits = self._forward_model(self.target_model, cand_mx, t_caches)
-            preds = self._global_argmax(v_logits)
+                # Step B: Single-pass M = step_k + 1 parallel verification on target across all ranks
+                preds = self.verify_step(cand_sync, t_caches)
 
-            # Step C: Exact greedy acceptance walk (identical across all ranks)
-            accepted: list[int] = []
-            n_keep_kv = 0
-            all_matched = True
-            for j in range(step_k):
-                t_pred = preds[j]
-                accepted.append(t_pred)
-                n_keep_kv = j + 1
-                if t_pred != int(cand_sync[j + 1]):
-                    all_matched = False
-                    break
-            if all_matched:
-                accepted.append(preds[step_k])
-                n_keep_kv = step_k + 1
+                # Step C: Exact greedy acceptance walk (identical across all ranks)
+                accepted: list[int] = []
+                n_keep_kv = 0
+                all_matched = True
+                for j in range(step_k):
+                    t_pred = preds[j]
+                    accepted.append(t_pred)
+                    n_keep_kv = j + 1
+                    if t_pred != int(cand_sync[j + 1]):
+                        all_matched = False
+                        break
+                if all_matched:
+                    accepted.append(preds[step_k])
+                    n_keep_kv = step_k + 1
 
-            # Step D: Trim rejected KV cache slots in lockstep
-            n_trim = m - n_keep_kv
-            if n_trim > 0:
-                for tc in t_caches:
-                    tc.trim(n_trim)
+                # Step D: Trim rejected KV cache slots in lockstep
+                n_trim = m - n_keep_kv
+                if n_trim > 0:
+                    for tc in t_caches:
+                        tc.trim(n_trim)
 
-            # Step E: Advance Rank-0 drafter state with exact accepted tokens
-            if self.rank == 0:
-                if self.draft_model is not None and d_caches is not None:
-                    # Feed the exact `n_keep_kv` tokens that target kept (`cand_sync[:n_keep_kv]`)
-                    commit_mx = mx.array(cand_sync[:n_keep_kv].reshape(1, n_keep_kv), dtype=mx.int32)
-                    _ = self._forward_model(self.draft_model, commit_mx, d_caches)
-                elif ngram_drafter is not None:
-                    ngram_drafter.append(accepted)
+                # Step E: Synchronize drafter state with exact accepted tokens (zero redundant prefill!)
+                if use_draft_lm and self.rank == 0 and d_caches is not None:
+                    # During Step A, draft LM already processed `cand_sync[0 .. step_k - 1]` (`step_k` toks).
+                    if step_k > 0:
+                        if n_keep_kv <= step_k:
+                            trim_d = step_k - n_keep_kv
+                            if trim_d > 0:
+                                for dc in d_caches:
+                                    dc.trim(trim_d)
+                        else:
+                            # All `step_k` matched -> feed only the 1 bonus token `cand_sync[step_k]`
+                            if len(generated) + len(accepted) < max_new_tokens:
+                                _ = self._forward_model(
+                                    self.draft_model,
+                                    mx.array([[int(cand_sync[step_k])]], dtype=mx.int32),
+                                    d_caches,
+                                )
+                    elif len(generated) + len(accepted) < max_new_tokens:
+                        # step_k == 0 (L=1 fallback): feed `cand_sync[0]` so draft KV stays in lockstep
+                        _ = self._forward_model(
+                            self.draft_model,
+                            mx.array([[int(cand_sync[0])]], dtype=mx.int32),
+                            d_caches,
+                        )
+                elif engram_drafter is not None:
+                    if hasattr(engram_drafter, "append_tokens"):
+                        engram_drafter.append_tokens(accepted)
+                    else:
+                        engram_drafter.append(accepted)
 
-            # Emit accepted tokens (clamped to max_new_tokens)
-            take = min(len(accepted), max_new_tokens - len(generated))
-            generated.extend(accepted[:take])
-            cur_tok = accepted[-1]
-            sweeps += 1
-            total_accepted += take
+                # Emit accepted tokens (clamped to max_new_tokens)
+                take = min(len(accepted), max_new_tokens - len(generated))
+                generated.extend(accepted[:take])
+                cur_tok = accepted[-1]
+                sweeps += 1
+                total_accepted += take
+
+                # Step F: Rolling 4-sweep EMA adaptive K tuning (K in 0..max_draft_k)
+                if self.adaptive_k:
+                    sw_ms = (time.perf_counter() - t_sw0) * 1000.0
+                    ms_per_tok = sw_ms / max(1, len(accepted))
+                    ema_ms_per_tok = (
+                        ms_per_tok
+                        if ema_ms_per_tok is None
+                        else (ema_alpha * ms_per_tok + (1.0 - ema_alpha) * ema_ms_per_tok)
+                    )
+                    if step_k == 0:
+                        best_l1_ms_per_tok = (
+                            ms_per_tok
+                            if best_l1_ms_per_tok is None
+                            else min(best_l1_ms_per_tok, ms_per_tok)
+                        )
+                        probe_cooldown += 1
+                        if probe_cooldown >= 6:
+                            cur_k = min(2, self.max_draft_k)
+                            probe_cooldown = 0
+                            low_accept_streak = 0
+                    else:
+                        acc_ratio = float(len(accepted) - 1) / float(step_k)
+                        ema_acc_ratio = (
+                            acc_ratio
+                            if ema_acc_ratio is None
+                            else (ema_alpha * acc_ratio + (1.0 - ema_alpha) * ema_acc_ratio)
+                        )
+                        # Only rank 0 uses wall-clock ms_per_tok when broadcast is active;
+                        # zero-broadcast engram uses purely deterministic ema_acc_ratio!
+                        wall_regressed = (
+                            use_broadcast
+                            and self.rank == 0
+                            and best_l1_ms_per_tok is not None
+                            and ema_ms_per_tok > best_l1_ms_per_tok * 1.08
+                        )
+                        if (ema_acc_ratio < 0.15) or wall_regressed:
+                            low_accept_streak += 1
+                            if low_accept_streak >= 2:
+                                cur_k = max(0, cur_k - 2)
+                                low_accept_streak = 0
+                        elif ema_acc_ratio >= 0.75 and len(accepted) >= step_k:
+                            cur_k = min(self.max_draft_k, cur_k + 1)
+                            low_accept_streak = 0
+                        else:
+                            low_accept_streak = 0
+        finally:
+            if engram_drafter is not None and hasattr(engram_drafter, "close"):
+                try:
+                    engram_drafter.close()
+                except Exception:
+                    pass
 
         t_dec = max(1e-6, time.perf_counter() - t_dec0)
         mean_acc = float(total_accepted) / max(1, sweeps)
@@ -1939,10 +2154,43 @@ class AsymTPSpeculativeEngine:
             "tokens_per_sweep": mean_acc,
             "mean_accept_len": mean_acc,
             "sweeps": sweeps,
-            "draft_k": k,
+            "draft_k": init_k,
+            "final_draft_k": cur_k,
+            "draft_mode": resolved_mode,
+            "adaptive_k": self.adaptive_k,
+            "zero_broadcast_engram": not use_broadcast,
             "total_generated_tokens": len(generated),
             "rdma_barrier_amortization_x": mean_acc,
         }
+
+    def _draft_tokens_local(
+        self,
+        cur_tok: int,
+        step_k: int,
+        d_caches: list[_SpecKVCache] | None,
+        engram_drafter: Any,
+    ) -> list[int]:
+        """Generate up to `step_k` draft tokens locally via draft LM or RadixSessionDrafter."""
+        if self.draft_model is not None and d_caches is not None:
+            out: list[int] = []
+            d_cur = cur_tok
+            for _ in range(step_k):
+                dl = self._forward_model(
+                    self.draft_model, mx.array([[d_cur]], dtype=mx.int32), d_caches
+                )
+                d_nxt = int(mx.argmax(dl[:, -1, :], axis=-1).item())
+                out.append(d_nxt)
+                d_cur = d_nxt
+            return out
+        if engram_drafter is not None:
+            if hasattr(engram_drafter, "draft_primary_chain"):
+                chain, _, _ = engram_drafter.draft_primary_chain(cur_tok, max_len=step_k)
+                if len(chain) < step_k:
+                    pad_tok = chain[-1] if chain else int(cur_tok)
+                    chain.extend([pad_tok] * (step_k - len(chain)))
+                return chain[:step_k]
+            return engram_drafter.draft(cur_tok, step_k)
+        return [int(cur_tok)] * step_k
 
 
 def generate_asym_tp_speculative(
@@ -1955,6 +2203,10 @@ def generate_asym_tp_speculative(
     mesh_group: Any = None,
     draft_model: nn.Module | None = None,
     draft_k: int = 6,
+    mode: str = "auto",
+    adaptive_k: bool = False,
+    max_draft_k: int = 7,
+    zero_broadcast_engram: bool = False,
 ) -> tuple[list[int], dict[str, Any]]:
     """Convenience entrypoint for multi-node synchronized speculative decoding (`Asym-TP` / `Asym-EP`)."""
     engine = AsymTPSpeculativeEngine(
@@ -1964,5 +2216,9 @@ def generate_asym_tp_speculative(
         mesh_group=mesh_group,
         draft_model=draft_model,
         draft_k=draft_k,
+        mode=mode,
+        adaptive_k=adaptive_k,
+        max_draft_k=max_draft_k,
+        zero_broadcast_engram=zero_broadcast_engram,
     )
     return engine.generate(prompt_ids, max_new_tokens=max_new_tokens, draft_k=draft_k)
