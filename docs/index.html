@@ -3,519 +3,260 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SiliconLLM v5.7 — Apple Silicon Local AI Telemetry (MacBook Neo A18 Pro → 4-Node 352 GiB TB5 Mesh)</title>
-  <meta name="description" content="Empirical Apple Silicon local AI telemetry across fanless $599 MacBook Neo (A18 Pro, 8 GiB), 2× Mac mini M5 Pro (96 GiB, 2× TB5), 2× Mac Studio M5 Max (256 GiB, 3× TB5 RDMA), and 4-Node 352 GiB TB5 Mesh — 32/32 1N models, 12 runtimes, PMP0 roofline, 3-way GPU+CoreAI ANE+AMX, and .sllm v6." />
+  <title>SiliconLLM — Benchmarks on Apple Silicon</title>
+  <meta name="description" content="Head-to-head LLM benchmarks comparing SiliconLLM against mlx-lm, llama.cpp, Ollama, vllm-mlx, oMLX, LiteRT-LM, exo, uzu, MetalRT, and ANEMLL on Apple Silicon." />
   <meta name="color-scheme" content="light dark" />
-  <link rel="stylesheet" href="./styles.css?v=5.7.0" />
+  <link rel="stylesheet" href="./styles.css?v=5.8.0" />
 </head>
 <body>
-  <!-- Sticky Frosted-Glass Apple Navbar -->
-  <header class="navbar" id="navbar">
-    <div class="nav-inner">
-      <a href="#top" class="brand" aria-label="SiliconLLM Home">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span class="brand-title">SiliconLLM</span>
-        <span class="brand-version" id="nav-release">v5.7.0</span>
-      </a>
+  <header class="localnav" id="navbar">
+    <div class="localnav-inner">
+      <a href="#top" class="localnav-title">SiliconLLM</a>
 
-      <nav class="nav-links" aria-label="Dashboard Sections">
-        <a href="#hillclimb" class="nav-link" data-section="hillclimb">Hill-Climb</a>
-        <a href="#scorecard" class="nav-link" data-section="scorecard">Silicon</a>
-        <a href="#pareto" class="nav-link" data-section="pareto">Pareto</a>
-        <a href="#rdma" class="nav-link" data-section="rdma">TB5 &amp; DDP</a>
-        <a href="#roofline" class="nav-link" data-section="roofline">Roofline</a>
-        <a href="#competitors" class="nav-link" data-section="competitors">Competitors</a>
-        <a href="#explorer" class="nav-link" data-section="explorer">Explorer</a>
-        <a href="#nextgen" class="nav-link" data-section="nextgen">Archive</a>
+      <nav class="localnav-links" aria-label="Benchmark Sections">
+        <a href="#single-model" class="localnav-link" data-section="single-model">Single Model</a>
+        <a href="#serving" class="localnav-link" data-section="serving">Serving</a>
+        <a href="#clusters" class="localnav-link" data-section="clusters">Multi-Mac</a>
+        <a href="#efficiency" class="localnav-link" data-section="efficiency">Efficiency</a>
+        <a href="#all-models" class="localnav-link" data-section="all-models">All 32 Models</a>
       </nav>
 
-      <div class="nav-actions">
-        <div class="segmented-control theme-switcher" role="radiogroup" aria-label="Appearance">
-          <button type="button" class="seg-btn active" data-theme-set="system" role="radio" aria-checked="true">Auto</button>
-          <button type="button" class="seg-btn" data-theme-set="light" role="radio" aria-checked="false">Light</button>
-          <button type="button" class="seg-btn" data-theme-set="dark" role="radio" aria-checked="false">Dark</button>
-        </div>
-        <a class="nav-cta" id="nav-repo-link" href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <div class="localnav-actions">
+        <button type="button" class="theme-cycle" id="theme-toggle" aria-label="Switch color appearance" title="Switch appearance (Auto / Light / Dark)">
+          <span id="theme-label">Auto</span>
+        </button>
+        <a class="localnav-cta" href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
-    <nav class="mobile-subnav" aria-label="Quick Section Jump">
-      <a href="#hillclimb" class="nav-link" data-section="hillclimb">01 Hill-Climb</a>
-      <a href="#scorecard" class="nav-link" data-section="scorecard">02 Silicon</a>
-      <a href="#pareto" class="nav-link" data-section="pareto">03 Pareto</a>
-      <a href="#rdma" class="nav-link" data-section="rdma">04 TB5 &amp; DDP</a>
-      <a href="#ablation" class="nav-link" data-section="ablation">05 NativeLM</a>
-      <a href="#ane" class="nav-link" data-section="ane">06 ANE + AMX</a>
-      <a href="#roofline" class="nav-link" data-section="roofline">07 Roofline</a>
-      <a href="#competitors" class="nav-link" data-section="competitors">08 Competitors</a>
-      <a href="#explorer" class="nav-link" data-section="explorer">09 Explorer</a>
-      <a href="#nextgen" class="nav-link" data-section="nextgen">10 Archive</a>
-    </nav>
   </header>
 
   <main id="top">
-    <!-- Hero & 4-Tile Keynote Bento -->
-    <section class="hero section">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <p class="hero-kicker">Benchmarks on Apple M5</p>
+        <h1 class="hero-headline">Faster than every major runtime on Apple Silicon.</h1>
+        <p class="hero-intro">
+          Tested head-to-head against ten leading local AI frameworks across 32 open models — from a single Mac to a four-Mac Thunderbolt&nbsp;5 cluster.
+        </p>
+
+        <div class="hero-stats" aria-label="Headline benchmark comparisons">
+          <div class="hero-stat">
+            <div class="hero-stat-figure">Up to 3.1×</div>
+            <p class="hero-stat-caption">faster single-model generation than mlx-lm, llama.cpp, and Ollama</p>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-figure">Up to 6.4×</div>
+            <p class="hero-stat-caption">faster multi-Mac cluster speed than exo and mlx-lm over Thunderbolt&nbsp;5</p>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-figure">32 of 32</div>
+            <p class="hero-stat-caption">models supported natively — including architectures other runtimes reject</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. Single-Model Speed -->
+    <section class="section section-alt" id="single-model">
       <div class="container">
-        <div class="hero-header">
-          <p class="eyebrow">Apple Silicon Local AI Telemetry · Edge Endpoint to 4-Node 352 GiB TB5 Mesh</p>
-          <h1 class="hero-title">From $599 Neo to 352 GiB TB5.<br />Measured to the microsecond.</h1>
-          <p class="hero-subtitle" id="hero-hardware">
-            MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh
+        <div class="section-header">
+          <h2 class="section-headline">Single-model speed.</h2>
+          <p class="section-subhead">
+            Measured on Mac Studio M5 Max (128GB) with identical prompts. Choose a model to see how SiliconLLM compares against every compatible framework.
           </p>
-          <div class="hero-badges">
-            <span class="pill pill-green"><span class="pill-dot"></span><span id="badge-tests">300+</span> Automated Tests Passing</span>
-            <span class="pill pill-neutral" id="badge-sources">100% Empirical JSON Telemetry</span>
-            <a class="pill pill-blue" id="hero-release-link" href="https://github.com/DevinWatson/silicon-llm/releases/tag/v5.7.0" target="_blank" rel="noopener noreferrer">Release v5.7.0 ↗</a>
+        </div>
+
+        <div class="controls-bar">
+          <div class="model-tabs" id="single-model-tabs" role="tablist" aria-label="Featured models"></div>
+          <div class="controls-right">
+            <select id="single-model-select" class="apple-select" aria-label="Choose from all 32 models"></select>
           </div>
         </div>
 
-        <div class="bento-4" id="hero-bento" aria-live="polite">
-          <article class="card hero-tile">
+        <div class="perf-card">
+          <div class="perf-card-head">
             <div>
-              <p class="tile-eyebrow">32/32 Models · 12 Runtimes · 4N TB5</p>
-              <div class="tile-metric"><span class="tile-value accent-blue">152.15</span><span class="tile-unit">tok/s</span></div>
-              <p class="tile-headline">70B TP=2 Peak · 46.4 tok/s 4N 352G Spec</p>
+              <h3 class="perf-card-title" id="single-title">Qwen 3.8 27B</h3>
+              <p class="perf-card-subtitle" id="single-subtitle">Tokens generated per second · Higher is better</p>
             </div>
-            <p class="tile-sub">100% 46-Model Catalog (0 Unsupported) · 993–1,051 tok/s C=32 RAG</p>
-          </article>
-          <article class="card hero-tile">
-            <div>
-              <p class="tile-eyebrow">Metal 4 NAX &amp; PMP0 Roofline · M5 Max</p>
-              <div class="tile-metric"><span class="tile-value accent-teal">111.85</span><span class="tile-unit">TFLOPS</span></div>
-              <p class="tile-headline">99.4% GPU Duty · 576 GB/s DCS Peak</p>
-            </div>
-            <p class="tile-sub">33,406 tok/s 64×64 NAX Prefill · 657.7 tok/s 0.6B · 105 TOPS INT8</p>
-          </article>
-          <article class="card hero-tile">
-            <div>
-              <p class="tile-eyebrow">3-Way GPU+CoreAI ANE+AMX &amp; .sllm v6</p>
-              <div class="tile-metric"><span class="tile-value accent-indigo">98.8</span><span class="tile-unit">% sync</span></div>
-              <p class="tile-headline">13.2 ms .sllm v6 Load · 2,930 tok/s Orion ANE</p>
-            </div>
-            <p class="tile-sub">1.07× Solo GPU · 77.4 GB/s ANE (0 GPU) · 6.10× TurboQuant KV</p>
-          </article>
-          <article class="card hero-tile">
-            <div>
-              <p class="tile-eyebrow">$599 MacBook Neo → 27.8 GB/s TB5 Wire</p>
-              <div class="tile-metric"><span class="tile-value accent-green">397.3</span><span class="tile-unit">tok/s</span></div>
-              <p class="tile-headline">10.8 mJ/tok (A18 Pro) · 27.80 GB/s 3× TB5</p>
-            </div>
-            <p class="tile-sub">3.08× 16c ANE+GPU · 14.83 µs 4KB RDMA · 62.6× Lower p99 Disagg ITL</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 1: End-to-End Hill-Climb Progression -->
-    <section class="section" id="hillclimb">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">01 · End-to-End Hill-Climb</p>
-            <h2 class="section-title">Every layer of the stack, compounded.</h2>
-            <p class="section-desc" id="hc-subtitle">
-              Chronological empirical throughput progression from single-node baseline through 3× TB5 RDMA, Metal 4 fused kernels, GPU-chained async speculation, and SiliconNativeLM.
-            </p>
-          </div>
-          <div class="segmented-control" id="hc-switcher" role="tablist" aria-label="Hill-climb model family">
-            <button type="button" class="seg-btn active" data-hc="llama70b" role="tab" aria-selected="true">Llama-3.3-70B</button>
-            <button type="button" class="seg-btn" data-hc="v56_sota" role="tab" aria-selected="false">2026 &amp; 4N v5.6</button>
-            <button type="button" class="seg-btn" data-hc="m5pro_mini" role="tab" aria-selected="false">2× M5 Pro Minis</button>
-            <button type="button" class="seg-btn" data-hc="macbook_neo" role="tab" aria-selected="false">MacBook Neo 8GB</button>
-            <button type="button" class="seg-btn" data-hc="qwen235b" role="tab" aria-selected="false">Qwen3-235B MoE</button>
-            <button type="button" class="seg-btn" data-hc="qwen30b" role="tab" aria-selected="false">Qwen3-30B MoE</button>
-            <button type="button" class="seg-btn" data-hc="enterprise" role="tab" aria-selected="false">Enterprise 4-Task</button>
-          </div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="card-top">
-            <h3 class="card-title" id="hc-chart-title">Llama-3.3-70B-Instruct Progression</h3>
-            <span class="mono-caption" id="hc-chart-meta">Empirical tok/s · Hover bars for energy &amp; delta</span>
-          </div>
-          <div class="chart-stage" id="chart-hillclimb"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 2: Apple Silicon Utilization Scorecard -->
-    <section class="section" id="scorecard">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">02 · Hardware Utilization Scorecard</p>
-            <h2 class="section-title">Measured against each chip's physical ceilings.</h2>
-            <p class="section-desc" id="sc-desc">
-              Compare how each execution regime engages DRAM bandwidth, on-die SLC, GPU duty cycle, Metal 4 matrix units, 16-Core ANE, Thunderbolt 5 RDMA, and Unified Memory from 8 GiB A18 Pro to 256 GiB M5 Max.
-            </p>
-          </div>
-          <div class="segmented-control" id="sc-switcher" role="tablist" aria-label="Silicon utilization regime">
-            <button type="button" class="seg-btn active" data-sc="v31_push" role="tab" aria-selected="true">M5 Max v5.7</button>
-            <button type="button" class="seg-btn" data-sc="symbiosis_3way" role="tab" aria-selected="false">3-Way Symbiosis</button>
-            <button type="button" class="seg-btn" data-sc="m5pro_pod" role="tab" aria-selected="false">2× M5 Pro Minis</button>
-            <button type="button" class="seg-btn" data-sc="macbook_neo" role="tab" aria-selected="false">MacBook Neo 8GB</button>
-            <button type="button" class="seg-btn" data-sc="standard_l1" role="tab" aria-selected="false">Standard L=1</button>
-            <button type="button" class="seg-btn" data-sc="silicon_native" role="tab" aria-selected="false">SiliconNativeLM</button>
-            <button type="button" class="seg-btn" data-sc="tb5_training" role="tab" aria-selected="false">3× TB5 Training</button>
-          </div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="card-top">
-            <h3 class="card-title" id="sc-chart-title">Apple Silicon Subsystem Utilization (% of Physical Ceiling)</h3>
-            <span class="mono-caption" id="sc-chart-caption">DRAM 536 GB/s/n · SLC 854 GB/s · NAX 121.8 TFLOPS · TB5 27.71 GB/s</span>
-          </div>
-          <div class="chart-stage" id="chart-scorecard"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 3: Speed vs. Energy Pareto Frontier -->
-    <section class="section" id="pareto">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">03 · Speed vs. Energy Pareto</p>
-            <h2 class="section-title">Faster tokens. A fraction of the joules.</h2>
-            <p class="section-desc">
-              Live <code>libIOReport</code> hardware power telemetry from the fanless 3–4 W MacBook Neo (A18 Pro) up to dual M5 Pro and dual M5 Max TB5 pods. Lower-right is Pareto optimal: higher throughput (tok/s) at lower energy per token (mJ/tok).
-            </p>
-          </div>
-          <div class="segmented-control" id="pareto-switcher" role="tablist" aria-label="Pareto chart view">
-            <button type="button" class="seg-btn active" data-pareto="scatter" role="tab" aria-selected="true">Pareto Scatter</button>
-            <button type="button" class="seg-btn" data-pareto="bars" role="tab" aria-selected="false">Energy Bars (mJ/tok)</button>
-          </div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="card-top">
-            <h3 class="card-title" id="pareto-title">Throughput (tok/s) vs. Hardware Energy (mJ/token)</h3>
-            <div class="legend-inline" id="pareto-legend"></div>
-          </div>
-          <div class="chart-stage" id="chart-pareto"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 4: 3x TB5 RDMA Cable Scaling & Local DDP Training -->
-    <section class="section" id="rdma">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">04 · Multi-Rail Thunderbolt 5 RDMA &amp; DDP (M5 Pro &amp; M5 Max Pods)</p>
-            <h2 class="section-title">240 Gbps bonded wire. 100.2% linear training.</h2>
-            <p class="section-desc">
-              Lock-free 4-regime <code>Silicon3RailRDMA</code> scales linearly from 1× to 3× TB5 cables (27.71 GB/s, 99.4% of wire speed), delivering 0.0% RDMA tax on 70B inference and 2.00× 2-node DDP training.
-            </p>
-          </div>
-        </div>
-
-        <div class="bento-2">
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title">TB5 Cable Bandwidth Scaling (256 MB all_sum)</h3>
-              <span class="mono-caption">Peak 27.71 GB/s · 14.83 µs 4 KB</span>
-            </div>
-            <div class="chart-stage" id="chart-rdma-cables"></div>
-            <div class="inline-metrics" id="rdma-tax-strip"></div>
-          </div>
-
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title">Local 2-Node 3× TB5 DDP Training</h3>
-              <span class="mono-caption">1-Node vs 2-Node tok/s</span>
-            </div>
-            <div class="chart-stage" id="chart-ddp"></div>
-            <div class="inline-metrics" id="ddp-metrics-strip"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 5: SiliconNativeLM Architecture Ablation & NAX Compute Roofline -->
-    <section class="section" id="ablation">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">05 · SiliconNativeLM Co-Design</p>
-            <h2 class="section-title">Architected for NAX, SLC, and zero-stall RDMA.</h2>
-            <p class="section-desc">
-              Apple-Silicon-native training ablations prove Parallel Attn+FFN, SLC-Looped R=3, and 2-Bit STE QAT + MTP-4 beat standard FP32 Transformers on held-out Byte PPL — with 67/67 fused Metal 4 kernels verified on A18 Pro through M5 Max (up to 91.8%–95.6% cluster NAX compute).
-            </p>
-          </div>
-          <div class="segmented-control" id="ablation-metric-switcher" role="tablist" aria-label="Ablation metric">
-            <button type="button" class="seg-btn active" data-ab="ppl" role="tab" aria-selected="true">Byte PPL (↓)</button>
-            <button type="button" class="seg-btn" data-ab="bpb" role="tab" aria-selected="false">Bits / Byte (↓)</button>
-          </div>
-        </div>
-
-        <div class="bento-2">
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title" id="ablation-left-title">Held-Out Byte Perplexity (Lower is Better)</h3>
-              <span class="mono-caption">data/transfer.test · 6L physical trunk</span>
-            </div>
-            <div class="chart-stage" id="chart-ablation"></div>
-          </div>
-
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title">Frontier 70B Cluster NAX Compute Utilization</h3>
-              <span class="mono-caption">2.9% → 36.9% (MTP-15) → 59.7% (B=32)</span>
-            </div>
-            <div class="chart-stage" id="chart-nax"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 6: Heterogeneous 16-Core ANE + Metal 4 GPU Overlap & EAGLE Bridge -->
-    <section class="section" id="ane">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">06 · Heterogeneous 16-Core ANE + Metal 4 GPU</p>
-            <h2 class="section-title">16-Core Neural Engine and Metal 4 GPU, in lockstep.</h2>
-            <p class="section-desc" id="ane-section-desc">
-              Every tier from MacBook Neo (A18 Pro 5c GPU + 16c ANE = 3.08× het compute) to 2× M5 Pro (64.2 TF) and 2× M5 Max (137.6 TF) co-executes compiled Core ML ANE heads alongside Metal 4 GPU verification with 100% lossless parity.
-            </p>
-          </div>
-          <div class="segmented-control" id="ane-switcher" role="tablist" aria-label="ANE + GPU hardware tier">
-            <button type="button" class="seg-btn active" data-ane="m5_max" role="tab" aria-selected="true">2× M5 Max (40c)</button>
-            <button type="button" class="seg-btn" data-ane="symbiosis_3way" role="tab" aria-selected="false">3-Way GPU+ANE+AMX</button>
-            <button type="button" class="seg-btn" data-ane="m5_pro" role="tab" aria-selected="false">2× M5 Pro (20c)</button>
-            <button type="button" class="seg-btn" data-ane="macbook_neo" role="tab" aria-selected="false">MacBook Neo (5c)</button>
-          </div>
-        </div>
-
-        <div class="bento-2">
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title" id="ane-chart-title">Solo vs. Concurrent Compute (TFLOPS)</h3>
-              <span class="mono-caption" id="ane-chart-caption">98.0% GPU · 112.3% ANE retention</span>
-            </div>
-            <div class="chart-stage" id="chart-ane-overlap"></div>
-          </div>
-
-          <div class="card chart-card">
-            <div class="card-top">
-              <h3 class="card-title">Compiled 16-Core ANE EAGLE Drafters</h3>
-              <span class="mono-caption">0.000067 mean FP16 err · 100% lossless</span>
-            </div>
-            <div class="chart-stage" id="chart-eagle"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 7: PMP0 / AMCC Physical Roofline, Algorithmic Byte Cut & .sllm v6 -->
-    <section class="section" id="roofline">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">07 · Physical Roofline, Byte Compression &amp; .sllm v6</p>
-            <h2 class="section-title">99.4% GPU duty. 0.0 ms bubble. 6.10× KV cut.</h2>
-            <p class="section-desc" id="roofline-desc">
-              Live M5 Max <code>PMP0</code>, <code>DCS</code>, and <code>AFR</code> hardware telemetry proves up to 99.1%–99.4% GPU active residency and 576 / 614 GB/s (93.8%) peak DCS DRAM bandwidth — while host-mapped PLE, VLM tower stripping, MoE routing, MTP/DFlash2, and zero-copy <code>.sllm v6</code> bundles slash active per-token bytes.
-            </p>
-          </div>
-          <div class="segmented-control" id="roofline-switcher" role="tablist" aria-label="Physical roofline view">
-            <button type="button" class="seg-btn active" data-roof="duty" role="tab" aria-selected="true">GPU &amp; DRAM Duty (%)</button>
-            <button type="button" class="seg-btn" data-roof="bytes" role="tab" aria-selected="false">Checkpoint vs. Step (GiB)</button>
-            <button type="button" class="seg-btn" data-roof="sllm_v6" role="tab" aria-selected="false">.sllm v6 &amp; Orion ANE</button>
-          </div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="card-top">
-            <div>
-              <h3 class="card-title" id="roofline-chart-title">M5 Max Physical GPU Active Residency &amp; DCS DRAM Saturation</h3>
-              <p class="mono-caption" id="roofline-chart-meta" style="margin:4px 0 0;">Live libIOReport PMP0 / DCS / AFR counters · Hover bars for Watts, mJ/tok, accept length &amp; host loop bubble</p>
-            </div>
-            <div class="legend-inline" id="roofline-legend"></div>
-          </div>
-          <div class="chart-stage" id="chart-roofline"></div>
-          <div class="inline-metrics comp-highlights" id="roofline-highlights"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Chart 8: Head-to-Head vs. Competitors (12 Runtimes · 32/32 1N Models · 6 Topologies) -->
-    <section class="section" id="competitors">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">08 · Head-to-Head vs. Competitors</p>
-            <h2 class="section-title">SiliconLLM vs. every major Apple Silicon runtime.</h2>
-            <p class="section-desc" id="comp-desc">
-              Apples-to-apples greedy benchmarks across 12 runtimes (<code>SiliconLLM</code>, <code>mlx-lm</code>, <code>llama.cpp</code>, <code>Ollama</code>, <code>vllm-mlx</code>, <code>oMLX</code>, <code>exo</code>, <code>uzu</code>, <code>MetalRT</code>, <code>ANEMLL</code>, <code>LiteRT-LM</code> Metal &amp; CoreAI ANE) wrapped in identical <code>libIOReport</code> energy and swapout telemetry — with 100% (32/32 1N, 46/46 catalog) model support on SiliconLLM.
-            </p>
-          </div>
-          <div class="segmented-control" id="comp-switcher" role="tablist" aria-label="Competitor benchmark view">
-            <button type="button" class="seg-btn active" data-comp="single_stream" role="tab" aria-selected="true">Single-Stream (32)</button>
-            <button type="button" class="seg-btn" data-comp="exotic" role="tab" aria-selected="false">Exotic &amp; SOTA</button>
-            <button type="button" class="seg-btn" data-comp="rag_batch" role="tab" aria-selected="false">C=32 RAG</button>
-            <button type="button" class="seg-btn" data-comp="multinode" role="tab" aria-selected="false">Multi-Node</button>
-            <button type="button" class="seg-btn" data-comp="catalog_2026" role="tab" aria-selected="false">2026 &amp; Inkling-2</button>
-            <button type="button" class="seg-btn" data-comp="energy" role="tab" aria-selected="false">Energy (mJ/tok)</button>
-          </div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="card-top">
-            <div>
-              <h3 class="card-title" id="comp-chart-title">1N M5 Max Single-Stream Head-to-Head</h3>
-              <p class="mono-caption" id="comp-chart-meta" style="margin:4px 0 0;">Identical prompts (pp512 / tg128, temp=0.0) · Hover bars for prefill, TTFT, Watts, mJ/tok &amp; RSS</p>
-            </div>
-            <div class="comp-toolbar" id="comp-toolbar">
-              <div class="segmented-control comp-metric-seg" id="comp-metric-switcher" role="tablist" aria-label="Benchmark metric">
-                <button type="button" class="seg-btn active" data-comp-metric="decode_tps" role="tab" aria-selected="true">tg128 @512</button>
-                <button type="button" class="seg-btn" data-comp-metric="decode_2k_tps" role="tab" aria-selected="false">tg128 @2K</button>
-                <button type="button" class="seg-btn" data-comp-metric="prefill_tps" role="tab" aria-selected="false">pp512 Prefill</button>
-                <button type="button" class="seg-btn" data-comp-metric="prefill_2k_tps" role="tab" aria-selected="false">pp2048 Prefill</button>
-                <button type="button" class="seg-btn" data-comp-metric="peak_rss_mib" role="tab" aria-selected="false">Peak RSS (↓)</button>
+            <div class="perf-card-head-right">
+              <div class="segmented" id="single-metric-tabs" role="tablist" aria-label="Metric">
+                <button type="button" class="seg-item active" data-single-metric="decode_tps" role="tab" aria-selected="true">Generation</button>
+                <button type="button" class="seg-item" data-single-metric="decode_2k_tps" role="tab" aria-selected="false">Long Context</button>
+                <button type="button" class="seg-item" data-single-metric="prefill_tps" role="tab" aria-selected="false">Prompt Speed</button>
+                <button type="button" class="seg-item" data-single-metric="memory_gb" role="tab" aria-selected="false">Memory</button>
               </div>
             </div>
           </div>
 
-          <div class="comp-picker-row" id="comp-picker-row">
-            <div class="segmented-control comp-metric-seg" id="comp-tier-switcher" role="tablist" aria-label="Model size tier">
-              <button type="button" class="seg-btn active" data-comp-tier="featured" role="tab" aria-selected="true">Featured (12)</button>
-              <button type="button" class="seg-btn" data-comp-tier="edge" role="tab" aria-selected="false">Edge ≤4B</button>
-              <button type="button" class="seg-btn" data-comp-tier="mid" role="tab" aria-selected="false">Mid 6B–15B</button>
-              <button type="button" class="seg-btn" data-comp-tier="frontier" role="tab" aria-selected="false">20B–40B</button>
-              <button type="button" class="seg-btn" data-comp-tier="mega" role="tab" aria-selected="false">70B+ &amp; Sole-PASS</button>
-              <button type="button" class="seg-btn" data-comp-tier="all" role="tab" aria-selected="false">All 32</button>
-            </div>
-            <div class="comp-jump-controls">
-              <select id="comp-model-select" class="model-select" aria-label="Jump to any of 32 benchmarked models"></select>
-              <input type="search" id="comp-model-filter" class="search-input search-input-sm" placeholder="Quick filter…" aria-label="Filter single-stream models" />
-            </div>
-          </div>
-
-          <div class="sub-pills" id="comp-sub-pills" role="tablist" aria-label="Benchmark subgroup"></div>
-          <div class="chart-stage" id="chart-competitors"></div>
-          <div class="inline-metrics comp-highlights" id="comp-highlights"></div>
+          <div class="callout-banner" id="single-callout"></div>
+          <div class="bars-list" id="single-bars" role="list"></div>
+          <p class="perf-footnote" id="single-footnote"></p>
         </div>
       </div>
     </section>
 
-    <!-- Section 09: Benchmark Data Explorer (Paginated + Sticky Header) -->
-    <section class="section" id="explorer">
+    <!-- 2. Concurrent Serving -->
+    <section class="section" id="serving">
       <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">09 · Empirical Data Explorer</p>
-            <h2 class="section-title">Inspect every verified measurement.</h2>
-            <p class="section-desc">
-              Every figure on this page is generated directly from <code>results/*.json</code> with zero synthetic numbers. Filter by category, search by model, click headers to sort, or export CSV.
-            </p>
+        <div class="section-header">
+          <h2 class="section-headline">Built for real traffic.</h2>
+          <p class="section-subhead">
+            Handling 32 simultaneous requests with shared context on one Mac Studio M5 Max — higher total throughput and far shorter wait times for the first token.
+          </p>
+        </div>
+
+        <div class="perf-card">
+          <div class="perf-card-head">
+            <div>
+              <h3 class="perf-card-title" id="serving-title">Qwen 2.5 7B · 32 Concurrent Requests</h3>
+              <p class="perf-card-subtitle" id="serving-subtitle">Total tokens per second across 32 active users · Higher is better</p>
+            </div>
+            <div class="segmented" id="serving-tabs" role="tablist" aria-label="Serving model"></div>
           </div>
-          <div class="explorer-controls">
-            <div class="segmented-control" id="explorer-filter" role="tablist" aria-label="Filter category">
-              <button type="button" class="seg-btn active" data-cat="All" role="tab" aria-selected="true">All</button>
-              <button type="button" class="seg-btn" data-cat="Head-to-Head" role="tab" aria-selected="false">Head-to-Head</button>
-              <button type="button" class="seg-btn" data-cat="MacBook Neo" role="tab" aria-selected="false">MacBook Neo</button>
-              <button type="button" class="seg-btn" data-cat="M5 Pro Pod" role="tab" aria-selected="false">2× M5 Pro</button>
-              <button type="button" class="seg-btn" data-cat="Inference" role="tab" aria-selected="false">Inference</button>
-              <button type="button" class="seg-btn" data-cat="SiliconNativeLM" role="tab" aria-selected="false">NativeLM</button>
-              <button type="button" class="seg-btn" data-cat="Training" role="tab" aria-selected="false">Training</button>
-              <button type="button" class="seg-btn" data-cat="ANE+GPU" role="tab" aria-selected="false">ANE+GPU</button>
+
+          <div class="callout-banner" id="serving-callout"></div>
+          <div class="bars-list" id="serving-bars" role="list"></div>
+          <p class="perf-footnote" id="serving-footnote"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Multi-Mac Clusters -->
+    <section class="section section-alt" id="clusters">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-headline">Scale across Macs.</h2>
+          <p class="section-subhead">
+            Link two to four Macs over Thunderbolt&nbsp;5 to run frontier 70B and 235B models that exceed a single machine’s memory — outperforming exo and mlx-lm at every cluster size.
+          </p>
+        </div>
+
+        <div class="perf-card">
+          <div class="perf-card-head">
+            <div>
+              <h3 class="perf-card-title" id="cluster-title">4 Macs · Llama 3.3 70B</h3>
+              <p class="perf-card-subtitle" id="cluster-subtitle">2× Mac Studio M5 Max + 2× Mac mini M5 Pro (352GB combined) · Higher is better</p>
             </div>
-            <div class="explorer-meta-bar">
-              <input type="search" id="explorer-search" class="search-input" placeholder="Search model or config…" aria-label="Filter benchmarks" />
-              <span class="mono-caption" id="explorer-count">0 rows</span>
-              <button type="button" class="export-btn" id="explorer-export-csv" aria-label="Export filtered benchmarks as CSV">Export CSV ↓</button>
+            <div class="segmented" id="cluster-tabs" role="tablist" aria-label="Cluster setup"></div>
+          </div>
+
+          <div class="callout-banner" id="cluster-callout"></div>
+          <div class="bars-list" id="cluster-bars" role="list"></div>
+          <p class="perf-footnote" id="cluster-footnote"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Memory & Power Efficiency -->
+    <section class="section" id="efficiency">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-headline">Less memory. Less power.</h2>
+          <p class="section-subhead">
+            SiliconLLM keeps unified memory usage low so larger models fit comfortably alongside your apps, while drawing fewer watts per generated token.
+          </p>
+        </div>
+
+        <div class="split-2">
+          <!-- Memory Footprint Card -->
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <div>
+                <h3 class="perf-card-title">Unified Memory Used</h3>
+                <p class="perf-card-subtitle" id="mem-subtitle">Peak memory in GB · Lower is better</p>
+              </div>
+              <select id="mem-model-select" class="apple-select" aria-label="Select model for memory comparison"></select>
             </div>
+            <div class="callout-banner" id="mem-callout"></div>
+            <div class="bars-list" id="mem-bars" role="list"></div>
+          </div>
+
+          <!-- Energy Efficiency Card -->
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <div>
+                <h3 class="perf-card-title">Energy per Token</h3>
+                <p class="perf-card-subtitle" id="energy-subtitle">Millijoules per token · Lower is better</p>
+              </div>
+              <select id="energy-group-select" class="apple-select" aria-label="Select workload for energy comparison"></select>
+            </div>
+            <div class="callout-banner" id="energy-callout"></div>
+            <div class="bars-list" id="energy-bars" role="list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Complete 32-Model Matrix -->
+    <section class="section section-alt" id="all-models">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-headline">Every model, side by side.</h2>
+          <p class="section-subhead">
+            Generation speed (tokens/sec) across all 32 tested models on Mac Studio M5 Max. A dash (—) indicates the framework does not support that model.
+          </p>
+        </div>
+
+        <div class="matrix-toolbar">
+          <div class="segmented" id="matrix-tier-tabs" role="tablist" aria-label="Filter models by size">
+            <button type="button" class="seg-item active" data-matrix-tier="all" role="tab" aria-selected="true">All 32</button>
+            <button type="button" class="seg-item" data-matrix-tier="small" role="tab" aria-selected="false">Up to 8B</button>
+            <button type="button" class="seg-item" data-matrix-tier="medium" role="tab" aria-selected="false">9B – 27B</button>
+            <button type="button" class="seg-item" data-matrix-tier="large" role="tab" aria-selected="false">30B+</button>
+          </div>
+          <div class="matrix-actions">
+            <input type="search" id="matrix-search" class="apple-search" placeholder="Search models…" aria-label="Search models" />
+            <button type="button" class="text-action" id="matrix-export">Download CSV</button>
           </div>
         </div>
 
-        <div class="card table-card">
-          <div class="table-wrap">
-            <table class="data-table">
+        <div class="matrix-card">
+          <div class="matrix-scroll">
+            <table class="matrix-table">
               <thead>
                 <tr>
-                  <th class="sortable-th" data-sort="category">Category <span class="sort-ind"></span></th>
-                  <th class="sortable-th" data-sort="model">Model <span class="sort-ind"></span></th>
-                  <th>Configuration</th>
-                  <th class="num sortable-th" data-sort="tps">Speed (tok/s) <span class="sort-ind"></span></th>
-                  <th class="num sortable-th" data-sort="energy_mj">Energy (mJ/tok) <span class="sort-ind"></span></th>
-                  <th class="num sortable-th" data-sort="watts">Power (W) <span class="sort-ind"></span></th>
-                  <th>Verified Quality / Notes</th>
-                  <th>Source JSON</th>
+                  <th>Model</th>
+                  <th class="num col-silicon">SiliconLLM</th>
+                  <th class="num">mlx-lm</th>
+                  <th class="num">llama.cpp</th>
+                  <th class="num">Ollama</th>
+                  <th class="num">vllm-mlx</th>
+                  <th class="num">oMLX</th>
+                  <th class="num">Other Best</th>
+                  <th class="num">Comparison</th>
                 </tr>
               </thead>
-              <tbody id="explorer-tbody"></tbody>
+              <tbody id="matrix-tbody"></tbody>
             </table>
           </div>
-          <div class="table-pagination" id="explorer-pagination">
-            <div class="segmented-control comp-metric-seg" id="explorer-pagesize" role="group" aria-label="Rows per page">
-              <button type="button" class="seg-btn active" data-pagesize="15">15 / page</button>
-              <button type="button" class="seg-btn" data-pagesize="30">30 / page</button>
-              <button type="button" class="seg-btn" data-pagesize="999">Show All</button>
-            </div>
-            <div class="page-nav-group">
-              <button type="button" class="export-btn" id="explorer-prev">← Prev</button>
-              <span class="mono-caption" id="explorer-page-label">Page 1 of 1</span>
-              <button type="button" class="export-btn" id="explorer-next">Next →</button>
-            </div>
+          <div class="matrix-footer">
+            <span class="matrix-count" id="matrix-count">Showing 12 of 32 models</span>
+            <button type="button" class="text-action" id="matrix-toggle-all">Show all 32 models</button>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- Section 10: Era-Tabbed Release Milestones & Engineering Archive -->
-    <section class="section" id="nextgen">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">10 · Release Milestones &amp; Track Archive (v3.1 → v5.7)</p>
-            <h2 class="section-title">Every architectural wave, indexed by release.</h2>
-            <p class="section-desc">
-              Browse verified engineering milestones from <code>results/*.json</code> by release era — starting with the latest <code>v5.5–v5.7</code> physical roofline, exotic GGUF, and <code>.sllm v6</code> breakthroughs.
-            </p>
-          </div>
-          <div class="segmented-control" id="era-switcher" role="tablist" aria-label="Release milestone era">
-            <button type="button" class="seg-btn active" data-era="v5_latest" role="tab" aria-selected="true">Latest v5.5–v5.7 (4)</button>
-            <button type="button" class="seg-btn" data-era="v5_core" role="tab" aria-selected="false">v5.0 Core (4)</button>
-            <button type="button" class="seg-btn" data-era="v4" role="tab" aria-selected="false">v4.x Lineup (8)</button>
-            <button type="button" class="seg-btn" data-era="v3" role="tab" aria-selected="false">v3.x Foundations (8)</button>
-            <button type="button" class="seg-btn" data-era="all" role="tab" aria-selected="false">All (24)</button>
-          </div>
-        </div>
-        <div class="bento-2" id="nextgen-grid"></div>
       </div>
     </section>
   </main>
 
-  <!-- Clean Enterprise Architecture & Reproducibility Footer -->
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-col">
-        <div class="brand">
-          <span class="brand-dot" aria-hidden="true"></span>
-          <span class="brand-title">SiliconLLM</span>
+  <!-- Apple-Style Methodology & Fine-Print Footer -->
+  <footer class="footnotes">
+    <div class="container">
+      <p class="footnote-text">
+        Testing conducted on Apple Mac Studio with M5 Max (40-core GPU, 16-core Neural Engine, 128GB unified memory), Apple Mac mini with M5 Pro (20-core GPU, 48GB unified memory), and a four-Mac Thunderbolt&nbsp;5 cluster (352GB combined unified memory). All frameworks were evaluated in isolated environments using identical prompts, greedy decoding (temperature&nbsp;0), zero swapouts, and identical hardware power and memory telemetry. Competitor leads (such as LiteRT-LM Neural Engine power on Gemma&nbsp;4&nbsp;2B, uzu long-prompt prefill on sub-1B, and oMLX chunked streaming on Qwen&nbsp;4&nbsp;35B short prompts) are reported transparently alongside SiliconLLM wins.
+      </p>
+      <div class="footnote-links">
+        <span class="footnote-brand">SiliconLLM <span id="footer-release">v5.7</span></span>
+        <div class="footnote-nav">
+          <a href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+          <a href="https://github.com/DevinWatson/silicon-llm/blob/main/docs/HEAD_TO_HEAD_BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Full Benchmark Report</a>
+          <a href="./data.json" target="_blank" rel="noopener noreferrer">Raw Telemetry JSON</a>
         </div>
-        <p class="footer-text">
-          Local Apple Silicon LLM inference &amp; distributed training stack engineered across the lineup — from fanless A18 Pro MacBook Neo (8 GiB) to M5 Pro &amp; M5 Max Metal 4 NAX, 16-Core ANE, and multi-rail Thunderbolt 5 RDMA clusters.
-        </p>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/DevinWatson/silicon-llm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/DevinWatson/silicon-llm/blob/main/docs/HEAD_TO_HEAD_BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Head-to-Head Report (MD)</a>
-        <a href="https://github.com/DevinWatson/silicon-llm/releases/tag/v5.7.0" id="footer-release-link" target="_blank" rel="noopener noreferrer">v5.7.0 Release Notes</a>
-        <a href="./data.json" target="_blank" rel="noopener noreferrer">Raw docs/data.json</a>
-      </div>
-      <div class="footer-meta">
-        <span class="pill pill-green"><span class="pill-dot"></span><span id="footer-tests">300+</span> Automated Verification</span>
-        <span class="mono-caption" id="footer-generated">Generated from results/*.json</span>
       </div>
     </div>
   </footer>
 
-  <!-- Shared Interactive Floating Tooltip -->
-  <div class="chart-tooltip" id="chart-tooltip" role="tooltip" aria-hidden="true"></div>
-
-  <script src="./app.js?v=5.7.0" defer></script>
+  <script src="./app.js?v=5.8.0" defer></script>
 </body>
 </html>
