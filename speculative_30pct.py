@@ -17,7 +17,11 @@ import time
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
-from mlx_lm.models.base import create_attention_mask, scaled_dot_product_attention
+try:
+    from mlx_lm.models.base import create_attention_mask, scaled_dot_product_attention
+except ImportError:
+    from mlx_lm.layers.attention import scaled_dot_product_attention
+    from mlx_lm.models.cache import create_attention_mask
 from mlx_lm.models.cache import make_prompt_cache
 
 try:

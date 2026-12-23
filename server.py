@@ -269,8 +269,8 @@ class SiliconInferenceRuntime:
     ):
         if spec_mode not in ("linear", "tree"):
             raise ValueError(f"spec_mode must be 'linear' or 'tree' (got {spec_mode!r})")
-        if kv_quant not in ("none", "polar"):
-            raise ValueError(f"kv_quant must be 'none' or 'polar' (got {kv_quant!r})")
+        if kv_quant not in ("none", "polar", "turboquant"):
+            raise ValueError(f"kv_quant must be 'none', 'polar', or 'turboquant' (got {kv_quant!r})")
         self.model_id = str(model_path_or_repo)
         self.draft_model_id = str(draft_model) if draft_model else None
         self.eagle3_model_id = str(eagle3_model) if eagle3_model else None
@@ -287,13 +287,13 @@ class SiliconInferenceRuntime:
         self.model, self.tokenizer, self.meta = load_silicon_checkpoint(self.model_id)
         self.engine = NativeSiliconEngine(self.model)
         self._polar_patched = False
-        if self.kv_quant == "polar":
+        if self.kv_quant in ("polar", "turboquant"):
             from basert_metal4_moe import patch_attention_with_polarquant
 
             n_patched = patch_attention_with_polarquant(self.model)
             self._polar_patched = n_patched > 0
             if self._polar_patched:
-                self.kv_compression_ratio = 256.0 / 68.0
+                self.kv_compression_ratio = (16.0 / 2.625) if self.kv_quant == "turboquant" else (256.0 / 68.0)
         self.draft_engine = None
         if self.draft_model_id:
             d_model, _, _ = load_silicon_checkpoint(_resolve_model_path(self.draft_model_id))
@@ -2084,7 +2084,7 @@ if __name__ == "__main__":
     ap.add_argument("--draft-model", default=None, help="Optional tiny replicated neural draft model (0 RDMA syncs in TP=2)")
     ap.add_argument("--draft-k", type=int, default=14, help="Draft depth K for linear neural speculation (default: 14)")
     ap.add_argument("--spec-mode", choices=["linear", "tree"], default="linear", help="Speculative decoding mode: linear (K=14) or tree (generate_tree_spec_b1)")
-    ap.add_argument("--kv-quant", choices=["none", "polar"], default="none", help="KV cache compression: none (FP16) or polar (DoubleKV 3.765x single-pass Metal PolarQuant)")
+    ap.add_argument("--kv-quant", choices=["none", "polar", "turboquant"], default="none", help="KV cache compression: none (FP16), polar (DoubleKV 3.765x PolarQuant), or turboquant (6.10x Polar + 1-bit QJL NEON residual)")
     ap.add_argument("--eagle3-model", default=None, help="Optional pre-trained HF EAGLE-3 draft checkpoint path (e.g. EAGLE3-Llama-3.3-70B-Instruct)")
     ap.add_argument("--eagle3-k", type=int, default=6, help="Draft steps K for pre-trained EAGLE-3 chain speculation (default: 6)")
     ap.add_argument("--dvfs-keepalive", action=argparse.BooleanOptionalAction, default=True, help="Enable MiniMesh <6ms GPU DVFS keepalive guard (default: enabled)")

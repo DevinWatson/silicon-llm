@@ -37,6 +37,21 @@ ECO_TARGET_MJ_PER_TOK = 46.0
 FUSIONML_PREFILL_THRESHOLD = 2048
 
 
+def probe_coreai_ane_support() -> dict[str, Any]:
+    """Probe native macOS 27 `CoreAI.framework` + `libcoreai_ane.dylib` 16-core ANE availability."""
+    try:
+        from coreai_ane_engine import get_coreai_device_arch, is_coreai_ane_available
+
+        ok = is_coreai_ane_available()
+        return {
+            "available": ok,
+            "device_arch": get_coreai_device_arch() if ok else "unavailable",
+            "backend": "CoreAI.framework (zero-copy MTLBuffer <-> ComputeStream)" if ok else "CoreML (.mlmodelc)",
+        }
+    except Exception:
+        return {"available": False, "device_arch": "unavailable", "backend": "CoreML (.mlmodelc)"}
+
+
 class PowerGear(str, Enum):
     ECO = "eco"
     BALANCED = "balanced"
@@ -157,11 +172,13 @@ class PowerGearRouter:
             reason = f"explicit --power-gear {req.value}"
 
         if active == PowerGear.ECO:
+            coreai_info = probe_coreai_ane_support()
+            cu_name = "CoreAINeuralEngine" if coreai_info["available"] else "CPUAndNeuralEngine"
             return GearPlan(
                 requested_gear=req.value,
                 active_gear=PowerGear.ECO,
                 reason=reason,
-                compute_units="CPUAndNeuralEngine",
+                compute_units=cu_name,
                 metal_dispatches_allowed=False,
                 use_ane_mirror_sd=False,
                 use_fusionml_amx_prefill=False,
@@ -493,6 +510,20 @@ class FusionMLPrefillCoExecutor:
 
     def close(self) -> None:
         self._pool.shutdown(wait=False)
+
+
+def create_turbo_heterogeneous_engine(**kwargs: Any):
+    """Instantiate `SiliconHeterogeneousSymbiosisEngine` for `Turbo` gear 3-subsystem co-execution."""
+    from coreai_ane_engine import SiliconHeterogeneousSymbiosisEngine
+
+    return SiliconHeterogeneousSymbiosisEngine(**kwargs)
+
+
+def create_live_heterogeneous_llm_runner(model_dir: str | Path, **kwargs: Any):
+    """Instantiate `SiliconLiveHeterogeneousLLMRunner` for live 3-way GPU + CoreAI ANE + ARMv9 AMX LLM inference."""
+    from coreai_ane_engine import SiliconLiveHeterogeneousLLMRunner
+
+    return SiliconLiveHeterogeneousLLMRunner(model_dir, **kwargs)
 
 
 def add_power_gear_arg(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:

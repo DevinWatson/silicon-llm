@@ -23,6 +23,7 @@ if str(HERE) not in sys.path:
 from engine_adapters import (
     run_anemll,
     run_http_server_engine,
+    run_litert_lm,
     run_llama_cpp,
     run_metalrt,
     run_mlx_lm,
@@ -98,6 +99,10 @@ def _dir_is_complete(d: Path, kind: str) -> bool:
         return True
     if kind == "anemll":
         return (d / "meta.yaml").exists()
+    if kind == "litert":
+        if dl_cache.exists() and any(dl_cache.rglob("*.incomplete")):
+            return False
+        return any(p.is_file() and p.stat().st_size > 10_000_000 for p in d.glob("*.litertlm"))
     return False
 
 
@@ -122,11 +127,21 @@ def resolve_local_assets(m: dict[str, Any]) -> dict[str, Path | None]:
     if cand_a and _dir_is_complete(cand_a, "anemll"):
         anemll_path = cand_a
 
+    litert_path: Path | None = None
+    if _dir_is_complete(CACHE_ROOT / "litert" / mid, "litert"):
+        litert_path = CACHE_ROOT / "litert" / mid
+
+    litert_npu_path: Path | None = None
+    if _dir_is_complete(CACHE_ROOT / "litert" / f"{mid}-npu", "litert"):
+        litert_npu_path = CACHE_ROOT / "litert" / f"{mid}-npu"
+
     return {
         "mlx": mlx_path,
         "gguf": gguf_path,
         "mirai": mirai_path,
         "anemll": anemll_path,
+        "litert": litert_path,
+        "litert_npu": litert_npu_path,
     }
 
 
@@ -230,6 +245,10 @@ def main() -> None:
             "metalrt",
             "uzu",
             "anemll",
+            "litert_lm",
+            "litert_lm_mtp",
+            "litert_lm_npu",
+            "litert_lm_npu_mtp",
         ],
         help="Engines to benchmark",
     )
@@ -296,7 +315,7 @@ def _run_selected_sweep(
         print(
             f"\n>>> Model: {mid} ({m['official_id']}, arch={m.get('arch')}) "
             f"[mlx={'Y' if assets['mlx'] else 'N'} gguf={'Y' if assets['gguf'] else 'N'} "
-            f"anemll={'Y' if assets['anemll'] else 'N'}]",
+            f"anemll={'Y' if assets['anemll'] else 'N'} litert={'Y' if (assets['litert'] or assets['litert_npu']) else 'N'}]",
             flush=True,
         )
 
@@ -415,6 +434,35 @@ def _run_selected_sweep(
             ane_wks = [f"single_pp256_tg{args.max_new}"]
             if not (args.resume and _has_done(rep, args.config, mid, "siliconllm_v5_eco_ane", ane_wks)):
                 recs = run_siliconllm_eco_ane(args.config, m, assets["anemll"], args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        # Google AI Edge LiteRT-LM (ML Drift Metal GPU + Apple Core AI ANE + On-Device MTP)
+        if "litert_lm" in engines_set and assets["litert"]:
+            if not (args.resume and _has_done(rep, args.config, mid, "litert_lm", single_wks)):
+                recs = run_litert_lm(args.config, m, assets["litert"], "gpu", "off", args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        if "litert_lm_mtp" in engines_set and assets["litert"]:
+            if not (args.resume and _has_done(rep, args.config, mid, "litert_lm_mtp", single_wks)):
+                recs = run_litert_lm(args.config, m, assets["litert"], "gpu", "on", args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        if "litert_lm_npu" in engines_set and assets["litert_npu"]:
+            if not (args.resume and _has_done(rep, args.config, mid, "litert_lm_npu", single_wks)):
+                recs = run_litert_lm(args.config, m, assets["litert_npu"], "npu", "off", args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+        if "litert_lm_npu_mtp" in engines_set and assets["litert_npu"]:
+            if not (args.resume and _has_done(rep, args.config, mid, "litert_lm_npu_mtp", single_wks)):
+                recs = run_litert_lm(args.config, m, assets["litert_npu"], "npu", "on", args.prompt_lens, args.max_new)
                 _print_recs(recs)
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)

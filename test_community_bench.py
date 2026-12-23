@@ -375,6 +375,16 @@ class TestCommunityBench(unittest.TestCase):
         self.assertEqual(len(parity), 1)
         self.assertTrue(parity[0]["parity_ok"])
 
+    def test_installed_competitors_probe_detects_litert_lm_zero_pii(self) -> None:
+        found = cb._probe_installed_competitors()
+        tools = {entry["tool"]: entry for entry in found}
+        litert_bin = ROOT.parent / "competitors" / "venvs" / "litert_lm" / "bin" / "litert-lm"
+        if litert_bin.exists():
+            self.assertIn("litert-lm", tools)
+            self.assertTrue(tools["litert-lm"]["available"])
+            self.assertIn("0.", tools["litert-lm"]["version"])
+        self.assertEqual(cb.audit_pii(json.dumps(found)), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

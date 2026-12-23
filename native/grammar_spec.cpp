@@ -8,8 +8,13 @@
 
 #include "paged_radix_kv.h"
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -1133,6 +1138,110 @@ int32_t paged_pool_evict_lru(void* pool, int32_t target_pages) {
 int32_t paged_pool_get_stats(void* pool, silicon::PagedPoolStats* out_stats) {
     if (!pool || !out_stats) return -1;
     *out_stats = static_cast<silicon::PagedRadixPool*>(pool)->stats();
+    return 0;
+}
+
+int32_t paged_pool_update_page_bounds(
+    void* pool,
+    int32_t page_id,
+    const float* k_min_ptr,
+    const float* k_max_ptr,
+    int32_t head_dim
+) {
+    if (!pool) return -1;
+    return static_cast<silicon::PagedRadixPool*>(pool)->update_page_quest_bounds(
+        page_id, k_min_ptr, k_max_ptr, head_dim
+    );
+}
+
+int32_t paged_pool_quest_select_pages(
+    void* pool,
+    int32_t seq_id,
+    const float* q_ptr,
+    int32_t head_dim,
+    int32_t sink_pages,
+    int32_t recent_pages,
+    int32_t budget_pages,
+    int32_t* out_page_ids
+) {
+    if (!pool) return -1;
+    return static_cast<silicon::PagedRadixPool*>(pool)->quest_select_pages(
+        seq_id, q_ptr, head_dim, sink_pages, recent_pages, budget_pages, out_page_ids
+    );
+}
+
+// --- TurboQuant 1-Bit QJL (Quantized Johnson-Lindenstrauss) ARM64 NEON Inner-Product Residual ---
+// Packs `n_vecs x dim` float residuals into `n_vecs x (dim / 8)` sign bitmaps (`bit=1 iff r >= 0`)
+// plus `out_norms[n_vecs]` (`||r||_2`). `dim` must be divisible by 8.
+int32_t turboquant_qjl_pack_signs(
+    const float* src,
+    int32_t n_vecs,
+    int32_t dim,
+    uint8_t* out_packed_signs,
+    float* out_norms
+) {
+    if (!src || !out_packed_signs || !out_norms || n_vecs <= 0 || dim <= 0 || (dim % 8) != 0) {
+        return -1;
+    }
+    const int32_t bytes_per_vec = dim / 8;
+    for (int32_t v = 0; v < n_vecs; ++v) {
+        const float* row = src + static_cast<size_t>(v) * static_cast<size_t>(dim);
+        uint8_t* dst = out_packed_signs + static_cast<size_t>(v) * static_cast<size_t>(bytes_per_vec);
+        double sq = 0.0;
+        for (int32_t b = 0; b < bytes_per_vec; ++b) {
+            uint8_t mask = 0;
+            const float* seg = row + b * 8;
+            for (int bit = 0; bit < 8; ++bit) {
+                float val = seg[bit];
+                sq += static_cast<double>(val) * static_cast<double>(val);
+                if (val >= 0.0f) mask |= static_cast<uint8_t>(1u << bit);
+            }
+            dst[b] = mask;
+        }
+        out_norms[v] = static_cast<float>(std::sqrt(sq));
+    }
+    return 0;
+}
+
+// Unbiased 2-sided 1-bit QJL inner-product estimator via ARM64 NEON hardware popcount (`vcntq_u8`):
+//   E[(2 * popcount(~(sign(S q) ^ sign(S r))) - D) / D] = 1 - 2*arccos(rho)/pi ≈ (2/pi) * rho
+//   => <q, r_k> ≈ (pi / 2) / D * ||q||_2 * ||r_k||_2 * (2 * popcount(~(q_bits ^ k_bits)) - D)
+int32_t turboquant_qjl_popcount_scores(
+    const uint8_t* q_signs,
+    float q_norm,
+    const uint8_t* k_signs,
+    const float* k_norms,
+    int32_t n_keys,
+    int32_t dim,
+    float* out_scores
+) {
+    if (!q_signs || !k_signs || !k_norms || !out_scores || n_keys <= 0 || dim <= 0 || (dim % 8) != 0) {
+        return -1;
+    }
+    const int32_t bytes_per_vec = dim / 8;
+    constexpr float kPiOver2 = 1.5707963267948966f;
+    const float base_scale = (kPiOver2 * q_norm) / static_cast<float>(dim);
+
+    for (int32_t k = 0; k < n_keys; ++k) {
+        const uint8_t* kr = k_signs + static_cast<size_t>(k) * static_cast<size_t>(bytes_per_vec);
+        int32_t match_bits = 0;
+        int32_t b = 0;
+#if defined(__aarch64__)
+        for (; b + 16 <= bytes_per_vec; b += 16) {
+            uint8x16_t qv = vld1q_u8(q_signs + b);
+            uint8x16_t kv = vld1q_u8(kr + b);
+            uint8x16_t xnor_v = vmvnq_u8(veorq_u8(qv, kv));
+            uint8x16_t cnt = vcntq_u8(xnor_v);
+            match_bits += static_cast<int32_t>(vaddvq_u8(cnt));
+        }
+#endif
+        for (; b < bytes_per_vec; ++b) {
+            uint8_t xnor_b = static_cast<uint8_t>(~(q_signs[b] ^ kr[b]));
+            match_bits += __builtin_popcount(static_cast<unsigned int>(xnor_b));
+        }
+        const int32_t signed_agreement = 2 * match_bits - dim;
+        out_scores[k] = base_scale * k_norms[k] * static_cast<float>(signed_agreement);
+    }
     return 0;
 }
 

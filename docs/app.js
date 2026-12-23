@@ -14,11 +14,20 @@
     scView: "v31_push",
     paretoView: "scatter",
     abMetric: "ppl",
+    roofView: "duty",
     compView: "single_stream",
+    compTier: "featured",
+    compMetric: "decode_tps",
+    compModelQuery: "",
     compSubId: null,
     aneView: "m5_max",
+    eraView: "v5_latest",
     explorerCat: "All",
     explorerQuery: "",
+    explorerSortKey: null,
+    explorerSortAsc: false,
+    explorerPage: 1,
+    explorerPageSize: 15,
   };
 
   const tooltip = document.getElementById("chart-tooltip");
@@ -143,32 +152,38 @@
     });
   }
 
-  // ── Scroll-Spy Navigation (Strictly One Active Pill) ─────────────────────
+  // ── Scroll-Spy Navigation (Desktop + Mobile Sub-Nav Sync) ────────────────
   function initScrollSpy() {
-    const links = Array.from(document.querySelectorAll(".nav-link"));
-    const items = links
-      .map((link) => ({ link, el: document.getElementById(link.dataset.section) }))
-      .filter((x) => x.el);
+    const allLinks = Array.from(document.querySelectorAll(".nav-link"));
+    const seen = new Set();
+    const items = [];
+    for (const link of allLinks) {
+      const sec = link.dataset.section;
+      const el = sec && document.getElementById(sec);
+      if (el && !seen.has(sec)) {
+        seen.add(sec);
+        items.push({ sec, el });
+      }
+    }
 
     let ticking = false;
     function updateActive() {
       ticking = false;
-      const offset = 120;
+      const offset = 135;
       const atBottom =
         window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
 
-      let activeId = items[0]?.link.dataset.section;
+      let activeId = items[0]?.sec;
       if (atBottom && items.length) {
-        activeId = items[items.length - 1].link.dataset.section;
+        activeId = items[items.length - 1].sec;
       } else {
-        for (const { link, el } of items) {
-          const top = el.getBoundingClientRect().top;
-          if (top <= offset) {
-            activeId = link.dataset.section;
+        for (const { sec, el } of items) {
+          if (el.getBoundingClientRect().top <= offset) {
+            activeId = sec;
           }
         }
       }
-      links.forEach((l) => l.classList.toggle("active", l.dataset.section === activeId));
+      allLinks.forEach((l) => l.classList.toggle("active", l.dataset.section === activeId));
     }
 
     window.addEventListener(
@@ -504,12 +519,12 @@
       return;
     }
 
-    // Interactive Scatter Pareto (Collision-Free Label Placement)
+    // Interactive Scatter Pareto (Automatic Multi-Candidate Bounding-Box De-Collision)
     document.getElementById("pareto-title").textContent = "Throughput (tok/s) vs. Hardware Energy (mJ/token) — Lower-Right is Optimal";
     const W = 1040;
-    const H = 395;
+    const H = 420;
     const padL = 76;
-    const padR = 40;
+    const padR = 36;
     const padT = 26;
     const padB = 54;
     const plotW = W - padL - padR;
@@ -517,41 +532,50 @@
     const maxTps = 560;
     const maxMj = 2400;
 
-    const labelOffsets = {
-      llama70_l1: { dx: 14, dy: 4, anchor: "start" },
-      qwen235_base: { dx: 14, dy: -6, anchor: "start" },
-      llama70_k5: { dx: 14, dy: -4, anchor: "start" },
-      qwen235_metal4: { dx: 14, dy: 6, anchor: "start" },
-      llama70_k14_mean: { dx: 14, dy: -4, anchor: "start" },
-      llama70_k14_peak: { dx: -16, dy: 16, anchor: "end", leader: true },
-      qwen235_b32: { dx: 0, dy: -22, anchor: "middle", leader: true },
-      qwen30_l1: { dx: -16, dy: 5, anchor: "end" },
-      qwen30_spec: { dx: 16, dy: 10, anchor: "start", leader: true },
-      sn235_b32: { dx: 20, dy: -16, anchor: "start", leader: true },
-      sn70_mtp15: { dx: 20, dy: 16, anchor: "start", leader: true },
-      sn70_b32: { dx: -16, dy: -16, anchor: "end", leader: true },
-      m5pro_70b_hipaa: { dx: -14, dy: -18, anchor: "end", leader: true },
-      m5pro_sn70_b128: { dx: -16, dy: -18, anchor: "end", leader: true },
-      neo_05b_2b: { dx: 0, dy: -18, anchor: "middle", leader: true },
-      neo_4b_3b: { dx: 16, dy: -8, anchor: "start", leader: true },
+    const shortLabels = {
+      llama70_l1: "70B TP=2 L=1",
+      qwen235_base: "235B Base L=8",
+      llama70_k5: "70B Spec K=5",
+      qwen235_metal4: "235B Metal 4",
+      llama70_k14_mean: "70B K=14 Mean",
+      llama70_k14_peak: "70B K=14 HIPAA",
+      qwen235_b32: "235B B=32",
+      qwen30_l1: "30B TP=2 L=1",
+      qwen30_spec: "30B Spec K=3",
+      sn235_b32: "Native-235B B=32",
+      sn70_mtp15: "Native-70B MTP-15",
+      sn70_b32: "Native-70B B=32",
+      m5pro_70b_hipaa: "2× Pro 70B HIPAA",
+      m5pro_sn70_b128: "2× Pro Native B=128",
+      neo_05b_2b: "Neo 0.5B UltraFast",
+      neo_4b_3b: "Neo Qwen3-4B-3b",
     };
 
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Speed vs Energy Pareto Scatter" });
 
-    // Optimal corner highlight
+    // Optimal corner highlight (badge placed cleanly in unoccupied top-right of green zone)
+    const zoneX = padL + plotW * 0.54;
+    const zoneY = padT + plotH * 0.58;
+    const zoneW = plotW * 0.46;
+    const zoneH = plotH * 0.42;
     svg.appendChild(
       svgEl("rect", {
-        x: padL + plotW * 0.54,
-        y: padT + plotH * 0.6,
-        width: plotW * 0.46,
-        height: plotH * 0.4,
+        x: zoneX,
+        y: zoneY,
+        width: zoneW,
+        height: zoneH,
         rx: 14,
         fill: cssVar("--accent-green-soft"),
         opacity: 0.55,
       })
     );
+    const zoneTextY = zoneY + 18;
     svg.appendChild(
-      svgEl("text", { x: padL + plotW - 12, y: padT + plotH - 10, "text-anchor": "end", "font-size": 11.5, "font-weight": 600, fill: accentColor("green"), class: "svg-label" }, "Pareto Optimal Zone (High tok/s, Low mJ/tok)")
+      svgEl(
+        "text",
+        { x: padL + plotW - 14, y: zoneTextY, "text-anchor": "end", "font-size": 11, "font-weight": 600, fill: accentColor("green"), class: "svg-label" },
+        "Pareto Optimal Zone (High tok/s · Low mJ/tok)"
+      )
     );
 
     for (let i = 0; i <= 4; i++) {
@@ -570,30 +594,107 @@
       svgEl("text", { x: 18, y: padT + plotH / 2, "text-anchor": "middle", "font-size": 12, class: "svg-sub", transform: `rotate(-90 18 ${padT + plotH / 2})` }, "GPU Energy (mJ / token ↓)")
     );
 
-    pts.forEach((p) => {
+    // Precompute marker circles and reserve bounding boxes so no label overlaps any circle or text
+    const mappedPts = pts.map((p) => {
       const cx = padL + (Math.min(p.tps, maxTps) / maxTps) * plotW;
       const cy = padT + plotH - (Math.min(p.mj, maxMj) / maxMj) * plotH;
-      const r = 6 + Math.min(7, (p.watts || 60) / 26);
+      const r = 5.5 + Math.min(6.5, (p.watts || 60) / 28);
+      return { p, cx, cy, r, short: shortLabels[p.id] || p.label };
+    });
+
+    const occupied = [
+      // Reserve the Pareto Optimal Zone header text box
+      { x1: padL + plotW - 275, y1: zoneTextY - 12, x2: padL + plotW - 8, y2: zoneTextY + 5 },
+      ...mappedPts.map((m) => ({
+        x1: m.cx - m.r - 4,
+        y1: m.cy - m.r - 4,
+        x2: m.cx + m.r + 4,
+        y2: m.cy + m.r + 4,
+      })),
+    ];
+
+    const candidates = [
+      { dx: 13, dy: 4, anchor: "start" },
+      { dx: 13, dy: -10, anchor: "start" },
+      { dx: -13, dy: 4, anchor: "end" },
+      { dx: -13, dy: -10, anchor: "end" },
+      { dx: 0, dy: -16, anchor: "middle" },
+      { dx: 0, dy: 21, anchor: "middle" },
+      { dx: 18, dy: 18, anchor: "start" },
+      { dx: 18, dy: -22, anchor: "start" },
+      { dx: -18, dy: -22, anchor: "end" },
+      { dx: -18, dy: 18, anchor: "end" },
+      { dx: 24, dy: -34, anchor: "start" },
+      { dx: -24, dy: -34, anchor: "end" },
+      { dx: 24, dy: 30, anchor: "start" },
+      { dx: -24, dy: 30, anchor: "end" },
+    ];
+
+    function boxFor(cx, cy, text, cand) {
+      const tw = text.length * 6.3 + 6;
+      const th = 14;
+      let x1 = cx + cand.dx;
+      if (cand.anchor === "end") x1 -= tw;
+      else if (cand.anchor === "middle") x1 -= tw / 2;
+      const y1 = cy + cand.dy - 11;
+      return { x1, y1, x2: x1 + tw, y2: y1 + th };
+    }
+
+    function overlapArea(a, b) {
+      const ox = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+      const oy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+      return ox * oy;
+    }
+
+    // Place densest lower-left points first for optimal packing
+    const ordered = [...mappedPts].sort((a, b) => a.p.mj - b.p.mj || a.p.tps - b.p.tps);
+    const chosenMap = new Map();
+    ordered.forEach((m) => {
+      let best = candidates[0];
+      let bestPenalty = Infinity;
+      for (const c of candidates) {
+        const box = boxFor(m.cx, m.cy, m.short, c);
+        let penalty = 0;
+        if (box.x1 < padL + 4) penalty += (padL + 4 - box.x1) * 40;
+        if (box.x2 > W - 8) penalty += (box.x2 - (W - 8)) * 40;
+        if (box.y1 < padT - 4) penalty += (padT - 4 - box.y1) * 40;
+        if (box.y2 > padT + plotH - 4) penalty += (box.y2 - (padT + plotH - 4)) * 45;
+        for (const occ of occupied) {
+          penalty += overlapArea(box, occ) * 12;
+        }
+        penalty += Math.hypot(c.dx, c.dy) * 0.15;
+        if (penalty < bestPenalty) {
+          bestPenalty = penalty;
+          best = c;
+          if (penalty < 4) break;
+        }
+      }
+      occupied.push(boxFor(m.cx, m.cy, m.short, best));
+      chosenMap.set(m.p.id, best);
+    });
+
+    mappedPts.forEach(({ p, cx, cy, r, short }) => {
       const fill = accentColor(p.family);
-      const pos = labelOffsets[p.id] || { dx: cx > W - 190 ? -14 : 14, dy: 4, anchor: cx > W - 190 ? "end" : "start" };
+      const pos = chosenMap.get(p.id) || { dx: 13, dy: 4, anchor: "start" };
+      const needsLeader = Math.abs(pos.dx) > 15 || Math.abs(pos.dy) > 14;
 
       const g = svgEl("g", { class: "svg-bar" });
-      if (pos.leader) {
+      if (needsLeader) {
         g.appendChild(
           svgEl("line", {
             x1: cx,
             y1: cy,
             x2: cx + pos.dx * 0.78,
-            y2: cy + pos.dy * 0.78,
+            y2: cy + pos.dy * 0.74,
             stroke: cssVar("--hairline-strong"),
             "stroke-width": 1,
           })
         );
       }
-      g.appendChild(svgEl("circle", { cx, cy, r: r + 4, fill, opacity: 0.16 }));
+      g.appendChild(svgEl("circle", { cx, cy, r: r + 3.5, fill, opacity: 0.16 }));
       g.appendChild(svgEl("circle", { cx, cy, r, fill, stroke: cssVar("--bg-surface"), "stroke-width": 2 }));
       g.appendChild(
-        svgEl("text", { x: cx + pos.dx, y: cy + pos.dy, "text-anchor": pos.anchor, "font-size": 11, "font-weight": 500, class: "svg-label" }, p.label)
+        svgEl("text", { x: cx + pos.dx, y: cy + pos.dy, "text-anchor": pos.anchor, "font-size": 10.8, "font-weight": 500, class: "svg-label" }, short)
       );
 
       bindTooltip(g, p.label, [
@@ -839,14 +940,15 @@
     const padB = 26;
     const plotW = W - padL - padR;
     const maxV = tier ? tier.max_tflops : 150;
+    const unitLbl = (tier && tier.unit_label) || "TF";
     const rowH = (H - padT - padB) / bars.length;
-    const svg1 = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "ANE and Metal 4 GPU Concurrent TFLOPS" });
+    const svg1 = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "ANE and Metal 4 GPU Concurrent Compute" });
 
-    const ticks = maxV <= 10 ? [0, 2, 4, 6] : maxV <= 80 ? [0, 25, 50, 75] : [0, 50, 100, 150];
+    const ticks = maxV <= 10 ? [0, 2, 4, 6] : maxV <= 80 ? [0, 25, 50, 75] : maxV <= 200 ? [0, 50, 100, 150] : [0, 200, 400, 600];
     ticks.forEach((v) => {
       const gx = padL + (v / maxV) * plotW;
       svg1.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
-      svg1.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 10.5, class: "svg-mono-muted" }, `${v} TF`));
+      svg1.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 10.5, class: "svg-mono-muted" }, `${v} ${unitLbl}`));
     });
 
     const gpuRet = tier ? tier.gpu_retention_pct : overlap.gpu_retention_pct;
@@ -859,13 +961,13 @@
       svg1.appendChild(svgEl("rect", { x: padL, y, width: plotW, height: barH, rx: 6, fill: cssVar("--bg-bar-track") }));
       const rect = svgEl("rect", { x: padL, y, width: bw, height: barH, rx: 6, fill: b.color, class: "svg-bar" });
       bindTooltip(rect, b.label, [
-        ["Compute", `${fmtNum(b.val, 2)} TFLOPS`],
+        [unitLbl === "Ktok/s" ? "Throughput" : "Compute", `${fmtNum(b.val, unitLbl === "Ktok/s" ? 1 : 2)} ${unitLbl === "TF" ? "TFLOPS" : unitLbl}`],
         ["Detail", b.note],
         ["GPU Retention", `${gpuRet}%`],
         ["ANE Retention", `${aneRet}%`],
       ]);
       svg1.appendChild(rect);
-      svg1.appendChild(svgEl("text", { x: padL + bw + 8, y: y + 17, "font-size": 12, "font-weight": 600, class: "svg-mono" }, `${fmtNum(b.val, 2)} TF`));
+      svg1.appendChild(svgEl("text", { x: padL + bw + 8, y: y + 17, "font-size": 12, "font-weight": 600, class: "svg-mono" }, `${fmtNum(b.val, unitLbl === "Ktok/s" ? 1 : 2)} ${unitLbl}`));
     });
     c1.appendChild(svg1);
 
@@ -892,12 +994,216 @@
     `;
   }
 
-  // ── Chart 7: Head-to-Head vs. Competitors ────────────────────────────────
+  // ── Chart 7: PMP0 / AMCC Physical Roofline, Byte Cut & .sllm v6 ─────────
+  function renderRoofline() {
+    const rf = state.data && state.data.roofline_audit;
+    const container = document.getElementById("chart-roofline");
+    const legendEl = document.getElementById("roofline-legend");
+    const hlEl = document.getElementById("roofline-highlights");
+    if (!rf || !container) return;
+
+    const titleEl = document.getElementById("roofline-chart-title");
+    const metaEl = document.getElementById("roofline-chart-meta");
+    const ceil = rf.ceilings || {};
+
+    if (hlEl) {
+      hlEl.innerHTML = [
+        {
+          label: "Peak GPU Active Duty (PMP0)",
+          val: `${fmtNum(ceil.peak_gpu_duty_pct || 99.4, 1)}% · 100% Fender`,
+          accent: "blue",
+          note: "CellGemma-E4B 99.1% · Gemma4-E2B 98.4% · Cascade-30B 98.1%",
+        },
+        {
+          label: "DCS / AMCC DRAM Bandwidth",
+          val: `${fmtNum(ceil.peak_dcs_bin_gbps || 576, 0)} / ${fmtNum(ceil.theoretical_dram_gbps || 614, 0)} GB/s (${fmtNum(ceil.peak_dcs_pct || 93.8, 1)}%)`,
+          accent: "teal",
+          note: `Sustained decode up to ${fmtNum(ceil.max_sustained_dcs_gbps || 401.3, 1)} GB/s · 0 swapouts`,
+        },
+        {
+          label: "Host Loop Bubble & MTP Accept",
+          val: "0.00 ms · 3.07 tok/sw",
+          accent: "green",
+          note: "Compiled Ring KV + async GPU pipelining eliminates host wait",
+        },
+        {
+          label: "TurboQuant + .sllm v6 Footprint",
+          val: `${fmtNum(ceil.turboquant_compression_x || 6.1, 2)}× KV · 13.2 ms Load`,
+          accent: "indigo",
+          note: "2.625 bpc Polar+QJL KV · <28 MB Orion CoreAI ANE @ 2,930 tok/s",
+        },
+      ]
+        .map(
+          (h) => `
+        <div class="mini-stat">
+          <div class="mini-stat-label">${escapeHtml(h.label)}</div>
+          <div class="mini-stat-val accent-${escapeHtml(h.accent)}">${escapeHtml(h.val)}</div>
+          <div class="mini-stat-note">${escapeHtml(h.note)}</div>
+        </div>`
+        )
+        .join("");
+    }
+
+    container.innerHTML = "";
+    const models = rf.models || [];
+
+    if (state.roofView === "sllm_v6") {
+      titleEl.textContent = "v5.7 Zero-Copy .sllm v6 Bundles & <28 MB Orion CoreAI ANE Block Drafter";
+      metaEl.textContent = "16 KiB page-aligned mmap weights + CoreAI ANE .bookmark instant reload · Hover bars for warm load ms & Watts";
+      if (legendEl) {
+        legendEl.innerHTML = `
+          <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("indigo")}"></span>CoreAI ANE (0 GPU)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("blue")}"></span>.sllm v6 BitPlane / PLE</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("green")}"></span>SiliconNative-v3 2-Bit SLC</span>`;
+      }
+      const items = (rf.sllm_v6 || []).map((b) => ({
+        label: b.label,
+        sub: b.sub,
+        val: b.tps,
+        isSilicon: true,
+        accent: b.accent || "blue",
+        rightTag: b.tag,
+        tooltip: [
+          ["Throughput", `${fmtNum(b.tps, 1)} tok/s`],
+          ["Warm Load Latency", `${fmtNum(b.load_ms, 2)} ms`],
+          ["Hardware Power", `${fmtNum(b.watts, 2)} W`],
+          ["Architecture", b.sub],
+        ],
+      }));
+      renderCompetitorBars(container, items, "tok/s", false);
+      return;
+    }
+
+    if (state.roofView === "bytes") {
+      titleEl.textContent = "Algorithmic Byte Compression — Full Checkpoint vs. Active Per-Step DRAM Read";
+      metaEl.textContent = "VLM tower stripping + host-mapped PLE + sparse MoE routing + MTP/DFlash2 cut DRAM bytes/step by up to 6.9×";
+      if (legendEl) {
+        legendEl.innerHTML = `
+          <span class="legend-item"><span class="legend-swatch" style="background:${cssVar("--ink-tertiary")}"></span>Total Checkpoint (GiB)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("teal")}"></span>Active Per-Step Read (GiB)</span>`;
+      }
+      const W = 1040;
+      const rowH = 54;
+      const padL = 248;
+      const padR = 200;
+      const padT = 12;
+      const padB = 26;
+      const H = padT + models.length * rowH + padB;
+      const plotW = W - padL - padR;
+      const maxG = Math.max(...models.map((m) => m.checkpoint_gib || 1), 1) * 1.08;
+      const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Checkpoint vs Active Step GiB" });
+
+      for (let i = 0; i <= 4; i++) {
+        const gx = padL + (plotW * i) / 4;
+        svg.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
+        svg.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 11, class: "svg-mono-muted" }, `${fmtNum((maxG * i) / 4, 1)} GiB`));
+      }
+
+      models.forEach((m, idx) => {
+        const y = padT + idx * rowH;
+        const wCkpt = Math.max(6, ((m.checkpoint_gib || 0) / maxG) * plotW);
+        const wStep = Math.max(6, ((m.active_step_gib || 0) / maxG) * plotW);
+
+        svg.appendChild(svgEl("text", { x: padL - 14, y: y + 19, "text-anchor": "end", "font-size": 12.5, "font-weight": 600, class: "svg-label" }, m.label));
+        svg.appendChild(svgEl("text", { x: padL - 14, y: y + 34, "text-anchor": "end", "font-size": 10.5, class: "svg-sub" }, `${fmtNum(m.decode_tps, 1)} tok/s · ${fmtNum(m.dcs_sustained_gbps, 0)} GB/s DCS`));
+
+        const r1El = svgEl("rect", { x: padL, y: y + 7, width: wCkpt, height: 14, rx: 4, fill: cssVar("--ink-tertiary"), opacity: 0.55, class: "svg-bar" });
+        const r2El = svgEl("rect", { x: padL, y: y + 24, width: wStep, height: 16, rx: 4, fill: accentColor("teal"), class: "svg-bar" });
+        const tt = [
+          ["Total Checkpoint", `${fmtNum(m.checkpoint_gib, 2)} GiB`],
+          ["Active Step Read", `${fmtNum(m.active_step_gib, 2)} GiB`],
+          ["Byte Reduction", `${fmtNum(m.byte_cut_x, 2)}× smaller per step`],
+          ["Decode Speed", `${fmtNum(m.decode_tps, 1)} tok/s (accept ${fmtNum(m.accept_len, 2)}×)`],
+          ["Peak RSS", m.peak_rss_mib ? `${fmtNum(m.peak_rss_mib, 0)} MiB` : "—"],
+        ];
+        bindTooltip(r1El, m.label, tt);
+        bindTooltip(r2El, m.label, tt);
+        svg.appendChild(r1El);
+        svg.appendChild(r2El);
+
+        svg.appendChild(svgEl("text", { x: padL + Math.max(wCkpt, wStep) + 10, y: y + 28, "font-size": 12, "font-weight": 600, class: "svg-mono" }, `${fmtNum(m.checkpoint_gib, 1)} → ${fmtNum(m.active_step_gib, 2)} GiB`));
+        svg.appendChild(svgEl("text", { x: W - 8, y: y + 28, "text-anchor": "end", "font-size": 11.5, "font-weight": 700, fill: accentColor("green"), class: "svg-mono" }, `${fmtNum(m.byte_cut_x, 2)}× byte cut`));
+      });
+      container.appendChild(svg);
+      return;
+    }
+
+    // Default: Physical GPU Active Residency + DCS DRAM Peak/Sustained Duty (%)
+    titleEl.textContent = "M5 Max Physical GPU Active Residency & DCS DRAM Bandwidth Saturation";
+    metaEl.textContent = "Top bar = GPU Active Duty (%) · Bottom bar = Sustained DCS DRAM (% of 614 GB/s; all hit 576 GB/s = 93.8% peak bin)";
+    if (legendEl) {
+      legendEl.innerHTML = `
+        <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("blue")}"></span>GPU Active Duty (%)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:${accentColor("teal")}"></span>Sustained DCS DRAM (% of 614 GB/s)</span>`;
+    }
+
+    const W = 1040;
+    const rowH = 54;
+    const padL = 248;
+    const padR = 230;
+    const padT = 12;
+    const padB = 26;
+    const H = padT + models.length * rowH + padB;
+    const plotW = W - padL - padR;
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "M5 Max Physical Roofline Duty" });
+
+    [0, 25, 50, 75, 100].forEach((p) => {
+      const gx = padL + (plotW * p) / 100;
+      svg.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
+      svg.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 11, class: "svg-mono-muted" }, `${p}%`));
+    });
+
+    models.forEach((m, idx) => {
+      const y = padT + idx * rowH;
+      const gpuPct = Math.min(100, Math.max(0, m.gpu_active_pct || 0));
+      const dcsPct = Math.min(100, Math.max(0, m.dcs_pct_of_614 || 0));
+      const wGpu = Math.max(6, (gpuPct / 100) * plotW);
+      const wDcs = Math.max(6, (dcsPct / 100) * plotW);
+
+      svg.appendChild(svgEl("text", { x: padL - 14, y: y + 19, "text-anchor": "end", "font-size": 12.5, "font-weight": 600, class: "svg-label" }, m.label));
+      svg.appendChild(
+        svgEl(
+          "text",
+          { x: padL - 14, y: y + 34, "text-anchor": "end", "font-size": 10.5, class: "svg-sub" },
+          `${fmtNum(m.decode_tps, 1)} tok/s · pp ${fmtNum(m.prefill_tps, 0)} · bubble ${fmtNum(m.host_bubble_ms, 1)} ms`
+        )
+      );
+
+      svg.appendChild(svgEl("rect", { x: padL, y: y + 7, width: plotW, height: 15, rx: 4, fill: cssVar("--bg-bar-track") }));
+      svg.appendChild(svgEl("rect", { x: padL, y: y + 25, width: plotW, height: 13, rx: 4, fill: cssVar("--bg-bar-track") }));
+
+      const rGpu = svgEl("rect", { x: padL, y: y + 7, width: wGpu, height: 15, rx: 4, fill: accentColor("blue"), class: "svg-bar" });
+      const rDcs = svgEl("rect", { x: padL, y: y + 25, width: wDcs, height: 13, rx: 4, fill: accentColor("teal"), class: "svg-bar" });
+
+      const tt = [
+        ["Decode / Prefill", `${fmtNum(m.decode_tps, 1)} / ${fmtNum(m.prefill_tps, 0)} tok/s`],
+        ["GPU Active / Fender", `${fmtNum(m.gpu_active_pct, 1)}% / ${fmtNum(m.gpu_fender_pct, 1)}% @ ${fmtNum(m.gpu_avg_mhz, 0)} MHz`],
+        ["DCS DRAM (Sust / Peak)", `${fmtNum(m.dcs_sustained_gbps, 1)} / ${fmtNum(m.dcs_peak_bin_gbps, 0)} GB/s (${fmtNum(m.dcs_peak_pct_of_614, 1)}%)`],
+        ["Spec Accept / Bubble", `${fmtNum(m.accept_len, 2)} tok/sw · ${fmtNum(m.host_bubble_ms, 2)} ms host bubble`],
+        ["Power / Energy", `${fmtNum(m.gpu_watts, 1)} W · ${fmtNum(m.mj_per_tok, 1)} mJ/tok`],
+      ];
+      bindTooltip(rGpu, m.label, tt);
+      bindTooltip(rDcs, m.label, tt);
+      svg.appendChild(rGpu);
+      svg.appendChild(rDcs);
+
+      svg.appendChild(svgEl("text", { x: padL + plotW + 12, y: y + 19, "font-size": 12, "font-weight": 700, fill: accentColor("blue"), class: "svg-mono" }, `${fmtNum(gpuPct, 1)}% GPU`));
+      svg.appendChild(svgEl("text", { x: padL + plotW + 12, y: y + 35, "font-size": 11, class: "svg-mono-muted" }, `${fmtNum(m.dcs_sustained_gbps, 0)} GB/s (${fmtNum(m.dcs_peak_bin_gbps, 0)} pk)`));
+      svg.appendChild(svgEl("text", { x: W - 8, y: y + 19, "text-anchor": "end", "font-size": 11.5, "font-weight": 600, fill: accentColor("green"), class: "svg-mono" }, `${fmtNum(m.decode_tps, 1)} t/s`));
+    });
+
+    container.appendChild(svg);
+  }
+
+  // ── Chart 8: Head-to-Head vs. Competitors ────────────────────────────────
   function renderCompetitors() {
     const comp = state.data && state.data.competitors;
     const container = document.getElementById("chart-competitors");
     const pillsEl = document.getElementById("comp-sub-pills");
     const hlEl = document.getElementById("comp-highlights");
+    const toolbarEl = document.getElementById("comp-toolbar");
+    const metricSegEl = document.getElementById("comp-metric-switcher");
+    const filterInputEl = document.getElementById("comp-model-filter");
     if (!comp || !container) return;
 
     const titleEl = document.getElementById("comp-chart-title");
@@ -921,22 +1227,128 @@
     pillsEl.innerHTML = "";
 
     const view = state.compView;
+    const supportsMetricToggle = view === "single_stream" || view === "multinode";
+    const pickerRowEl = document.getElementById("comp-picker-row");
+    const selectEl = document.getElementById("comp-model-select");
+    if (toolbarEl) toolbarEl.classList.toggle("hidden", !supportsMetricToggle);
+    if (metricSegEl) metricSegEl.classList.toggle("hidden", !supportsMetricToggle);
+    if (pickerRowEl) pickerRowEl.classList.toggle("hidden", view !== "single_stream");
+
+    if (view === "exotic") {
+      const rows = (comp.exotic_exclusives && comp.exotic_exclusives.rows) || [];
+      titleEl.textContent = `Exotic & SOTA 2026 Architectures — SiliconLLM v5.7 vs. Best Competitor (${rows.length} Highlight Models)`;
+      metaEl.textContent = "Top blue bar = SiliconLLM · Bottom grey bar = fastest compatible competitor (0.0 = UNSUPPORTED_ARCH on all competitors)";
+      const W = 1040;
+      const rowH = 50;
+      const padL = 246;
+      const padR = 216;
+      const padT = 10;
+      const padB = 26;
+      const H = padT + rows.length * rowH + padB;
+      const plotW = W - padL - padR;
+      const maxV = Math.max(...rows.map((r) => Math.max(r.silicon_tps || 0, r.comp_tps || 0)), 1) * 1.06;
+      const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Exotic and SOTA 2026 Head-to-Head" });
+
+      for (let i = 0; i <= 4; i++) {
+        const gx = padL + (plotW * i) / 4;
+        svg.appendChild(svgEl("line", { x1: gx, y1: padT, x2: gx, y2: H - padB, class: "svg-grid" }));
+        svg.appendChild(svgEl("text", { x: gx, y: H - 6, "text-anchor": "middle", "font-size": 11, class: "svg-mono-muted" }, `${Math.round((maxV * i) / 4)}`));
+      }
+
+      rows.forEach((r, idx) => {
+        const y = padT + idx * rowH;
+        const wSil = Math.max(6, ((r.silicon_tps || 0) / maxV) * plotW);
+        const wComp = r.comp_tps > 0 ? Math.max(4, (r.comp_tps / maxV) * plotW) : 0;
+
+        svg.appendChild(svgEl("text", { x: padL - 14, y: y + 18, "text-anchor": "end", "font-size": 12.5, "font-weight": 700, fill: accentColor("blue"), class: "svg-label" }, r.label));
+        svg.appendChild(svgEl("text", { x: padL - 14, y: y + 32, "text-anchor": "end", "font-size": 10.5, class: "svg-sub" }, r.note));
+
+        svg.appendChild(svgEl("rect", { x: padL, y: y + 7, width: plotW, height: 14, rx: 4, fill: cssVar("--bg-bar-track") }));
+        svg.appendChild(svgEl("rect", { x: padL, y: y + 23, width: plotW, height: 12, rx: 4, fill: cssVar("--bg-bar-track") }));
+
+        const bSil = svgEl("rect", { x: padL, y: y + 7, width: wSil, height: 14, rx: 4, fill: accentColor("blue"), class: "svg-bar" });
+        const tt = [
+          ["SiliconLLM Decode", `${fmtNum(r.silicon_tps, 1)} tok/s (pp ${fmtNum(r.silicon_pp, 0)})`],
+          ["Best Competitor", r.sole_pass ? "UNSUPPORTED_ARCH on all competitors" : `${r.comp_label}: ${fmtNum(r.comp_tps, 1)} tok/s`],
+          ["Lead / Coverage", r.speedup_tag],
+          ["SiliconLLM RSS", r.silicon_rss_mib ? `${fmtNum(r.silicon_rss_mib, 0)} MiB` : "—"],
+        ];
+        if (r.comp_rss_mib) tt.push(["Competitor RSS", `${fmtNum(r.comp_rss_mib, 0)} MiB`]);
+        bindTooltip(bSil, r.label, tt);
+        svg.appendChild(bSil);
+
+        if (wComp > 0) {
+          const bComp = svgEl("rect", { x: padL, y: y + 23, width: wComp, height: 12, rx: 4, fill: cssVar("--ink-tertiary"), opacity: 0.65, class: "svg-bar" });
+          bindTooltip(bComp, `${r.label} — ${r.comp_label}`, tt);
+          svg.appendChild(bComp);
+        } else {
+          svg.appendChild(svgEl("text", { x: padL + 8, y: y + 32, "font-size": 10, "font-weight": 600, fill: accentColor("orange"), class: "svg-mono" }, "0.0 — All Competitors UNSUPPORTED_ARCH"));
+        }
+
+        svg.appendChild(svgEl("text", { x: padL + Math.max(wSil, wComp) + 10, y: y + 20, "font-size": 12, "font-weight": 600, class: "svg-mono" }, `${fmtNum(r.silicon_tps, 1)} tok/s`));
+        svg.appendChild(
+          svgEl(
+            "text",
+            { x: W - 8, y: y + 20, "text-anchor": "end", "font-size": 11, "font-weight": 700, fill: r.sole_pass ? accentColor("teal") : accentColor("green"), class: "svg-mono" },
+            r.speedup_tag
+          )
+        );
+      });
+      container.appendChild(svg);
+      return;
+    }
+
     let groups = [];
     let unit = "tok/s";
     let valKey = "decode_tps";
     let lowerIsBetter = false;
 
     if (view === "single_stream") {
-      groups = comp.single_stream.models || [];
-      valKey = "decode_tps";
-      unit = "tok/s";
+      const allModels = comp.single_stream.models || [];
+      const mq = state.compModelQuery.trim().toLowerCase();
+      groups = allModels.filter((g) => {
+        if (mq) return `${g.id} ${g.label} ${g.subtitle}`.toLowerCase().includes(mq);
+        if (state.compTier === "all") return true;
+        if (state.compTier === "featured") return Boolean(g.featured);
+        return g.tier === state.compTier;
+      });
+      if (!groups.length && allModels.length) groups = allModels;
+
+      // Populate full 32-model <select> jump dropdown
+      if (selectEl) {
+        const tierNames = {
+          edge: "Edge ≤ 4B",
+          mid: "Mid 6B – 15B",
+          frontier: "Frontier 20B – 40B",
+          mega: "70B+ & Exotic Sole-PASS",
+        };
+        const curId = groups.some((g) => g.id === state.compSubId) ? state.compSubId : groups[0]?.id;
+        selectEl.innerHTML = ["edge", "mid", "frontier", "mega"]
+          .map((tk) => {
+            const items = allModels.filter((m) => (m.tier || "frontier") === tk);
+            if (!items.length) return "";
+            const opts = items
+              .map((m) => {
+                const top = (m.rows && m.rows[0] && m.rows[0].decode_tps) || 0;
+                return `<option value="${escapeHtml(m.id)}"${m.id === curId ? " selected" : ""}>${escapeHtml(m.label)}${m.sole_pass ? " ★" : ""} — ${fmtNum(top, 1)} tok/s</option>`;
+              })
+              .join("");
+            return `<optgroup label="${escapeHtml(tierNames[tk])}">${opts}</optgroup>`;
+          })
+          .join("");
+      }
+
+      valKey = state.compMetric || "decode_tps";
+      lowerIsBetter = valKey === "peak_rss_mib";
+      unit = valKey === "peak_rss_mib" ? "MiB" : "tok/s";
     } else if (view === "rag_batch") {
       groups = comp.rag_batch.groups || [];
       valKey = "agg_tps";
       unit = "tok/s";
     } else if (view === "multinode") {
       groups = comp.multinode.groups || [];
-      valKey = "decode_tps";
+      valKey = state.compMetric || "decode_tps";
+      if (valKey === "peak_rss_mib") valKey = "decode_tps";
       unit = "tok/s";
     } else if (view === "energy") {
       groups = comp.energy.groups || [];
@@ -986,7 +1398,7 @@
     pillsEl.innerHTML = groups
       .map(
         (g) =>
-          `<button type="button" class="sub-pill${g.id === active.id ? " active" : ""}" data-comp-sub="${escapeHtml(g.id)}" role="tab" aria-selected="${g.id === active.id}">${escapeHtml(g.label)}</button>`
+          `<button type="button" class="sub-pill${g.id === active.id ? " active" : ""}${g.sole_pass ? " sole-pass" : ""}" data-comp-sub="${escapeHtml(g.id)}" role="tab" aria-selected="${g.id === active.id}">${escapeHtml(g.label)}${g.sole_pass ? " ★" : ""}</button>`
       )
       .join("");
     pillsEl.querySelectorAll("[data-comp-sub]").forEach((btn) => {
@@ -996,7 +1408,14 @@
       });
     });
 
-    titleEl.textContent = active.label;
+    const metricTitleSuffix = {
+      decode_tps: "Decode (tg128 @512)",
+      decode_2k_tps: "Long-Context Decode (tg128 @2048)",
+      prefill_tps: "Prompt Prefill (pp512)",
+      prefill_2k_tps: "Long-Context Prefill (pp2048)",
+      peak_rss_mib: "Peak Process RSS Memory (Lower is Better)",
+    };
+    titleEl.textContent = supportsMetricToggle ? `${active.label} — ${metricTitleSuffix[valKey] || "Decode"}` : active.label;
     metaEl.textContent = `${active.subtitle || ""} · Blue = SiliconLLM · Hover bars for full libIOReport & RSS telemetry`;
 
     const enginePalette = {
@@ -1012,19 +1431,34 @@
       uzu: "indigo",
       metalrt: "orange",
       anemll: "green",
+      litert_lm: "teal",
+      litert_lm_mtp: "indigo",
+      litert_lm_npu: "green",
+      litert_lm_npu_mtp: "green",
     };
 
-    const mapped = (active.rows || []).map((r, idx) => {
+    let activeRows = [...(active.rows || [])].filter((r) => r[valKey] !== null && r[valKey] !== undefined && r[valKey] > 0);
+    if (!activeRows.length && (valKey === "decode_2k_tps" || valKey === "prefill_2k_tps")) {
+      activeRows = [...(active.rows || [])];
+      valKey = valKey === "decode_2k_tps" ? "decode_tps" : "prefill_tps";
+    }
+    activeRows.sort((a, b) => (lowerIsBetter ? (a[valKey] || 0) - (b[valKey] || 0) : (b[valKey] || 0) - (a[valKey] || 0)));
+
+    const mapped = activeRows.map((r, idx) => {
       const val = r[valKey] || 0;
-      const bestVal = (active.rows[0] && active.rows[0][valKey]) || val || 1;
+      const bestVal = (activeRows[0] && activeRows[0][valKey]) || val || 1;
       const ratioTag =
-        idx === 0
-          ? lowerIsBetter
-            ? "#1 Lowest mJ"
-            : "#1 Fastest"
-          : lowerIsBetter
-            ? `${fmtNum(val / bestVal, 2)}× mJ`
-            : `${fmtNum((val / bestVal) * 100, 0)}% of #1`;
+        active.sole_pass && activeRows.length === 1
+          ? "SOLE PASS (0 Competitor Support)"
+          : idx === 0
+            ? lowerIsBetter
+              ? unit === "MiB"
+                ? "#1 Lowest RSS"
+                : "#1 Lowest mJ"
+              : "#1 Fastest"
+            : lowerIsBetter
+              ? `${fmtNum(val / bestVal, 2)}× ${unit}`
+              : `${fmtNum((val / bestVal) * 100, 0)}% of #1`;
 
       const tt = [];
       if (view === "rag_batch") {
@@ -1147,25 +1581,33 @@
     container.appendChild(svg);
   }
 
-  // ── Optional v3.1 / Next-Gen Silicon Push Section ─────────────────────────
+  // ── Section 10: Era-Tabbed Release Milestones & Engineering Archive ───────
   function renderNextGenTracks() {
-    const tracks = state.data.next_gen_tracks || [];
+    const allTracks = state.data.next_gen_tracks || [];
     const sec = document.getElementById("nextgen");
     const grid = document.getElementById("nextgen-grid");
-    if (!tracks.length) {
+    if (!allTracks.length) {
       sec.classList.add("hidden");
       return;
     }
     sec.classList.remove("hidden");
+
+    const tracks =
+      state.eraView === "all"
+        ? allTracks
+        : allTracks.filter((t) => (t.era || "v3") === state.eraView);
+    const repoBase = (state.data.meta && state.data.meta.repo_url) || "https://github.com/DevinWatson/silicon-llm";
+
     grid.innerHTML = tracks
-      .map(
-        (t) => `
+      .map((t) => {
+        const cleanSource = t.file.replace(/^head_to_head_/, "h2h_").replace(/_report\.json$/, ".json");
+        return `
       <article class="card">
         <div class="card-top" style="margin-bottom:6px;">
           <h3 class="card-title accent-${escapeHtml(t.accent)}">${escapeHtml(t.title)}</h3>
-          <span class="source-pill" title="${escapeHtml(t.file)}">${escapeHtml(t.file.replace(/_report\.json$/, ".json"))}</span>
+          <a class="source-pill" href="${escapeHtml(repoBase)}/blob/main/results/${escapeHtml(t.file)}" target="_blank" rel="noopener noreferrer" title="Inspect results/${escapeHtml(t.file)} on GitHub">${escapeHtml(cleanSource)} ↗</a>
         </div>
-        ${t.headline ? `<div class="tile-value accent-${escapeHtml(t.accent)}" style="font-size:26px;margin:4px 0 4px;">${escapeHtml(t.headline)}</div>` : ""}
+        ${t.headline ? `<div class="tile-value accent-${escapeHtml(t.accent)}" style="font-size:24px;margin:4px 0 4px;">${escapeHtml(t.headline)}</div>` : ""}
         ${t.subtitle ? `<p class="tile-sub" style="margin-bottom:12px;">${escapeHtml(t.subtitle)}</p>` : ""}
         <div class="track-kv-list">
           ${t.highlights
@@ -1178,26 +1620,75 @@
             )
             .join("")}
         </div>
-      </article>`
-      )
+      </article>`;
+      })
       .join("");
   }
 
-  // ── Benchmark Data Explorer Table ─────────────────────────────────────────
-  function renderExplorer() {
-    const tbody = document.getElementById("explorer-tbody");
+  // ── Benchmark Data Explorer Table (Paginated + Sortable + CSV Export) ────
+  function getFilteredSortedExplorerRows() {
     const q = state.explorerQuery.trim().toLowerCase();
-    const rows = state.data.explorer.filter((r) => {
+    const rows = (state.data.explorer || []).filter((r) => {
       const catOk = state.explorerCat === "All" || r.category === state.explorerCat;
       const text = `${r.category} ${r.model} ${r.config} ${r.quality} ${r.source}`.toLowerCase();
       return catOk && (!q || text.includes(q));
     });
 
-    tbody.innerHTML = rows
+    const sk = state.explorerSortKey;
+    if (sk) {
+      const asc = state.explorerSortAsc;
+      rows.sort((a, b) => {
+        const va = a[sk];
+        const vb = b[sk];
+        const na = va === null || va === undefined;
+        const nb = vb === null || vb === undefined;
+        if (na && nb) return 0;
+        if (na) return 1;
+        if (nb) return -1;
+        if (typeof va === "number" && typeof vb === "number") {
+          return asc ? va - vb : vb - va;
+        }
+        return asc ? String(va).localeCompare(String(vb)) : String(vb).localeCompare(String(va));
+      });
+    }
+    return rows;
+  }
+
+  function renderExplorer() {
+    const tbody = document.getElementById("explorer-tbody");
+    const countEl = document.getElementById("explorer-count");
+    const pageLblEl = document.getElementById("explorer-page-label");
+    const prevBtn = document.getElementById("explorer-prev");
+    const nextBtn = document.getElementById("explorer-next");
+
+    const allFiltered = getFilteredSortedExplorerRows();
+    const total = (state.data.explorer || []).length;
+    const pageSize = state.explorerPageSize || 15;
+    const totalPages = Math.max(1, Math.ceil(allFiltered.length / pageSize));
+    if (state.explorerPage > totalPages) state.explorerPage = totalPages;
+    if (state.explorerPage < 1) state.explorerPage = 1;
+
+    const startIdx = (state.explorerPage - 1) * pageSize;
+    const pageRows = allFiltered.slice(startIdx, startIdx + pageSize);
+
+    if (countEl) countEl.textContent = `${allFiltered.length} / ${total} rows`;
+    if (pageLblEl) pageLblEl.textContent = `Page ${state.explorerPage} of ${totalPages}`;
+    if (prevBtn) prevBtn.disabled = state.explorerPage <= 1;
+    if (nextBtn) nextBtn.disabled = state.explorerPage >= totalPages;
+
+    document.querySelectorAll(".sortable-th").forEach((th) => {
+      const active = th.dataset.sort === state.explorerSortKey;
+      th.classList.toggle("sorted", active);
+      const ind = th.querySelector(".sort-ind");
+      if (ind) ind.textContent = active ? (state.explorerSortAsc ? "↑" : "↓") : "";
+    });
+
+    const repoBase = (state.data.meta && state.data.meta.repo_url) || "https://github.com/DevinWatson/silicon-llm";
+    tbody.innerHTML = pageRows
       .map((r) => {
         const catSlug = String(r.category).replace(/[^a-zA-Z0-9]/g, "");
         const catClass = `cat-${catSlug}`;
-        const shortSource = r.source.replace(/_report\.json$/, ".json");
+        const shortSource = r.source.replace(/^head_to_head_/, "h2h_").replace(/_report\.json$/, ".json");
         return `
         <tr>
           <td><span class="cat-badge ${catClass}">${escapeHtml(r.category)}</span></td>
@@ -1207,10 +1698,35 @@
           <td class="num">${r.energy_mj !== null ? fmtNum(r.energy_mj, 1) : "—"}</td>
           <td class="num">${r.watts !== null ? fmtNum(r.watts, 1) : "—"}</td>
           <td>${escapeHtml(r.quality)}</td>
-          <td><span class="source-pill" title="${escapeHtml(r.source)}">${escapeHtml(shortSource)}</span></td>
+          <td><a class="source-pill" href="${escapeHtml(repoBase)}/blob/main/results/${escapeHtml(r.source)}" target="_blank" rel="noopener noreferrer" title="Inspect results/${escapeHtml(r.source)} on GitHub">${escapeHtml(shortSource)} ↗</a></td>
         </tr>`;
       })
       .join("");
+  }
+
+  function exportExplorerCsv() {
+    if (!state.data) return;
+    const rows = getFilteredSortedExplorerRows();
+    const header = ["Category", "Model", "Configuration", "Speed_tok_s", "Energy_mJ_per_tok", "Power_W", "Verified_Quality_Notes", "Source_JSON"];
+    const csvEscape = (v) => {
+      if (v === null || v === undefined) return "";
+      const s = String(v).replace(/"/g, '""');
+      return /[",\n]/.test(s) ? `"${s}"` : s;
+    };
+    const lines = [header.join(",")].concat(
+      rows.map((r) =>
+        [r.category, r.model, r.config, r.tps, r.energy_mj, r.watts, r.quality, r.source].map(csvEscape).join(",")
+      )
+    );
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `siliconllm_benchmarks_${(state.data.meta && state.data.meta.release) || "v5.7.0"}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   function bindControls() {
@@ -1258,6 +1774,17 @@
       });
     });
 
+    document.querySelectorAll("[data-roof]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.roofView = btn.dataset.roof;
+        document.querySelectorAll("[data-roof]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderRoofline();
+      });
+    });
+
     document.querySelectorAll("[data-comp]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.compView = btn.dataset.comp;
@@ -1267,6 +1794,74 @@
           b.setAttribute("aria-selected", String(b === btn));
         });
         renderCompetitors();
+      });
+    });
+
+    document.querySelectorAll("[data-comp-metric]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compMetric = btn.dataset.compMetric;
+        document.querySelectorAll("[data-comp-metric]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderCompetitors();
+      });
+    });
+
+    document.querySelectorAll("[data-comp-tier]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compTier = btn.dataset.compTier;
+        state.compModelQuery = "";
+        const cf = document.getElementById("comp-model-filter");
+        if (cf) cf.value = "";
+        document.querySelectorAll("[data-comp-tier]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderCompetitors();
+      });
+    });
+
+    const compSelect = document.getElementById("comp-model-select");
+    if (compSelect) {
+      compSelect.addEventListener("change", (e) => {
+        const chosenId = e.target.value;
+        state.compSubId = chosenId;
+        const allM = (state.data && state.data.competitors && state.data.competitors.single_stream.models) || [];
+        const found = allM.find((m) => m.id === chosenId);
+        if (found) {
+          const inCurTier =
+            state.compTier === "all" ||
+            (state.compTier === "featured" ? found.featured : found.tier === state.compTier);
+          if (!inCurTier) {
+            state.compTier = found.tier || "all";
+            document.querySelectorAll("[data-comp-tier]").forEach((b) => {
+              const act = b.dataset.compTier === state.compTier;
+              b.classList.toggle("active", act);
+              b.setAttribute("aria-selected", String(act));
+            });
+          }
+        }
+        renderCompetitors();
+      });
+    }
+
+    const compFilter = document.getElementById("comp-model-filter");
+    if (compFilter) {
+      compFilter.addEventListener("input", (e) => {
+        state.compModelQuery = e.target.value;
+        renderCompetitors();
+      });
+    }
+
+    document.querySelectorAll("[data-era]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.eraView = btn.dataset.era;
+        document.querySelectorAll("[data-era]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", String(b === btn));
+        });
+        renderNextGenTracks();
       });
     });
 
@@ -1284,6 +1879,7 @@
     document.querySelectorAll("[data-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.explorerCat = btn.dataset.cat;
+        state.explorerPage = 1;
         document.querySelectorAll("[data-cat]").forEach((b) => {
           b.classList.toggle("active", b === btn);
           b.setAttribute("aria-selected", String(b === btn));
@@ -1296,8 +1892,54 @@
     if (search) {
       search.addEventListener("input", (e) => {
         state.explorerQuery = e.target.value;
+        state.explorerPage = 1;
         renderExplorer();
       });
+    }
+
+    document.querySelectorAll(".sortable-th").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.sort;
+        if (state.explorerSortKey === key) {
+          state.explorerSortAsc = !state.explorerSortAsc;
+        } else {
+          state.explorerSortKey = key;
+          state.explorerSortAsc = key === "energy_mj" || key === "watts" || key === "model" || key === "category";
+        }
+        state.explorerPage = 1;
+        renderExplorer();
+      });
+    });
+
+    document.querySelectorAll("[data-pagesize]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.explorerPageSize = Number(btn.dataset.pagesize) || 15;
+        state.explorerPage = 1;
+        document.querySelectorAll("[data-pagesize]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderExplorer();
+      });
+    });
+
+    const prevBtn = document.getElementById("explorer-prev");
+    if (prevBtn) {
+      prevBtn.addEventListener("click", () => {
+        if (state.explorerPage > 1) {
+          state.explorerPage -= 1;
+          renderExplorer();
+        }
+      });
+    }
+    const nextBtn = document.getElementById("explorer-next");
+    if (nextBtn) {
+      nextBtn.addEventListener("click", () => {
+        state.explorerPage += 1;
+        renderExplorer();
+      });
+    }
+
+    const exportBtn = document.getElementById("explorer-export-csv");
+    if (exportBtn) {
+      exportBtn.addEventListener("click", exportExplorerCsv);
     }
   }
 
@@ -1308,6 +1950,7 @@
     renderRdmaDdp();
     renderAblation();
     renderAneGpu();
+    renderRoofline();
     renderCompetitors();
   }
 

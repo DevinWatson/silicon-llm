@@ -16,7 +16,11 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 import numpy as np
-from mlx_lm.models.base import create_attention_mask, scaled_dot_product_attention
+try:
+    from mlx_lm.models.base import create_attention_mask, scaled_dot_product_attention
+except ImportError:
+    from mlx_lm.layers.attention import scaled_dot_product_attention
+    from mlx_lm.models.cache import create_attention_mask
 
 try:
     from hadamard_metal import (

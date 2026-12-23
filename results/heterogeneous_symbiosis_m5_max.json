@@ -1,0 +1,82 @@
+{
+  "generated_at_epoch": 1797970881.59,
+  "hardware": {
+    "chip": "Apple M5 Max",
+    "ram_gib": 128.0,
+    "gpu_cores": 40,
+    "macos_version": "27.2.1",
+    "arch": "arm64"
+  },
+  "calibration": {
+    "rates_tok_s": {
+      "solo_gpu_tok_s": 589104.9,
+      "solo_ane_tok_s": 61634.3,
+      "solo_amx_tok_s": 19346.0,
+      "concurrent_gpu_tok_s": 602295.2,
+      "concurrent_ane_tok_s": 51979.1,
+      "concurrent_amx_tok_s": 12114.9,
+      "concurrent_sum_tok_s": 666389.1
+    },
+    "alphas": {
+      "gpu": 0.9091,
+      "ane": 0.0737,
+      "amx": 0.0172
+    }
+  },
+  "solo_gpu": {
+    "tok_s": 615078.1,
+    "wall_ms": 852.39,
+    "gpu_active_pct": 94.2,
+    "ane_fabric_gbps": 0.0,
+    "pcpu_active_pct": 73.9,
+    "dram_total_gbps": 166.05,
+    "dram_peak_bin_gbps": 448.0,
+    "gpu_watts": 93.099
+  },
+  "heterogeneous_3way": {
+    "total_tokens_processed": 524288,
+    "partition_total": {
+      "gpu_tokens": 481792,
+      "ane_tokens": 34048,
+      "amx_tokens": 8448
+    },
+    "partition_per_round": {
+      "gpu_tokens": 30112,
+      "ane_tokens": 2128,
+      "amx_tokens": 528
+    },
+    "gpu_ms": 795.91,
+    "ane_ms": 791.18,
+    "amx_ms": 786.74,
+    "wall_ms": 795.98,
+    "isochronous_sync_pct": 98.8,
+    "heterogeneous_tok_s": 658671.1,
+    "ane_zero_metal_dispatches": true,
+    "output_norms": {
+      "gpu_mean": 0.79657,
+      "ane_mean": 0.80199,
+      "amx_mean": 0.01997
+    },
+    "gpu_active_pct": 99.4,
+    "gpu_fender_pct": 100.0,
+    "ane_fabric_gbps": 77.378,
+    "ane_interrupts_delta": 0,
+    "pcpu_active_pct": 98.0,
+    "cpu_cluster_active_pct": {
+      "MCPU0": 72.3,
+      "MCPM0_IDLE": 100.0,
+      "PCPU": 98.0,
+      "PCPM": 98.7,
+      "MCPM1": 96.9,
+      "MCPU1": 59.6,
+      "MCPM1_IDLE": 100.0,
+      "PCPM_IDLE": 100.0,
+      "MCPM0": 98.4
+    },
+    "dram_total_gbps": 238.54,
+    "dram_peak_bin_gbps": 544.0,
+    "afr_total_gbps": 330.22,
+    "gpu_watts": 92.285
+  },
+  "speedup_vs_solo_gpu": 1.0709
+}

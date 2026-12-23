@@ -433,6 +433,70 @@ def _cmd_cluster(args: argparse.Namespace) -> None:
             disc.stop_advertising()
 
 
+def _cmd_pack_sllm(args: argparse.Namespace) -> None:
+    from compiler.sllm_packager import pack_sllm_v6_bundle
+
+    manifest = pack_sllm_v6_bundle(
+        args.donor,
+        args.out,
+        preset=args.preset,
+        group_size=args.group_size,
+        shortlist_size=args.shortlist_size,
+        build_coreai_ane=not args.no_coreai_ane,
+    )
+    print(json.dumps(manifest, indent=2))
+
+
+def _cmd_distill_companion(args: argparse.Namespace) -> None:
+    from compiler.ane_block_distiller import distill_ane_block_drafter
+    from compiler.mlx_tracer import SiliconUniversalCompiler
+
+    comp = SiliconUniversalCompiler()
+    model, tok, _ = comp.load_checkpoint_text_only(args.donor)
+    sample_prompts = [
+        "Explain Apple Silicon Unified Memory Architecture, System Level Cache, Metal 4 Neural Accelerators, and CoreAI ANE symbiosis.",
+        "def binary_search(arr: list[int], target: int) -> int:\n    lo, hi = 0, len(arr) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n",
+        "SELECT department, COUNT(*) AS headcount, AVG(salary) AS avg_sal FROM employees GROUP BY department ORDER BY avg_sal DESC;",
+    ]
+    seqs = [(list(tok.encode(s)) * 3)[:96] for s in sample_prompts]
+    _, rep = distill_ane_block_drafter(model, seqs, args.out, source_dir=args.donor, steps=args.steps)
+    print(json.dumps(rep, indent=2))
+
+
+def _cmd_train_native_v3(args: argparse.Namespace) -> None:
+    from silicon_native_v3 import cluster_8b_a1p5b_v3_config, compact_fast_v3_config, edge_1p5b_v3_config
+    from train_silicon_native_v3 import train_and_bake_silicon_native_v3
+
+    donor_m = None
+    vocab_sz = 32768
+    if args.donor:
+        from compiler.mlx_tracer import SiliconUniversalCompiler
+
+        donor_m, tok, _ = SiliconUniversalCompiler().load_checkpoint_text_only(args.donor)
+        seqs = [
+            (list(tok.encode("Apple Silicon M5 Max Unified Memory Metal 4 NAX and CoreAI ANE parallel track reasoning. ")) * 4)[:64]
+            for _ in range(4)
+        ]
+        inner = getattr(donor_m, "model", donor_m)
+        inner = getattr(inner, "language_model", inner)
+        emb = getattr(inner, "embed_tokens", None)
+        if emb is not None and hasattr(emb, "weight"):
+            vocab_sz = min(32768, int(emb.weight.shape[0]))
+    else:
+        rng = np.random.default_rng(42)
+        seqs = [rng.integers(4, 2048, size=64).tolist() for _ in range(4)]
+
+    if args.scale == "edge-1.5b":
+        cfg = edge_1p5b_v3_config(vocab_size=vocab_sz, engram_buckets=65536)
+    elif args.scale == "cluster-8b":
+        cfg = cluster_8b_a1p5b_v3_config(vocab_size=vocab_sz)
+    else:
+        cfg = compact_fast_v3_config(vocab_size=vocab_sz)
+
+    _, rep = train_and_bake_silicon_native_v3(cfg, seqs, args.out, donor_model=donor_m, steps=args.steps)
+    print(json.dumps(rep, indent=2))
+
+
 def _cmd_crowd_bench(args: argparse.Namespace) -> None:
     import subprocess
 
@@ -449,7 +513,7 @@ def _cmd_crowd_bench(args: argparse.Namespace) -> None:
         raise SystemExit(rc)
 
 
-def main(argv: list[str] | None = None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="silicon-llm", description="Apple-Silicon-Native Rearchitected LLM Runtime")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -462,6 +526,28 @@ def main(argv: list[str] | None = None) -> None:
     p_conv.add_argument("--calibration", type=str, default=None)
     p_conv.add_argument("--gptq-seqs", type=int, default=20)
     p_conv.set_defaults(func=_cmd_convert)
+
+    p_pack = sub.add_parser("pack", help="Package donor checkpoint into a pre-compiled `.sllm` v6 Apple-Silicon bundle")
+    p_pack.add_argument("--donor", required=True, help="Local donor checkpoint directory")
+    p_pack.add_argument("--out", required=True, help="Output `.sllm` v6 directory")
+    p_pack.add_argument("--preset", choices=["bitplane4", "hadamard_dynamic"], default="bitplane4")
+    p_pack.add_argument("--group-size", type=int, default=64)
+    p_pack.add_argument("--shortlist-size", type=int, default=32768)
+    p_pack.add_argument("--no-coreai-ane", action="store_true")
+    p_pack.set_defaults(func=_cmd_pack_sllm)
+
+    p_dist = sub.add_parser("distill-companion", help="Distill <=28 MB Orion-SRAM CoreAI ANE block drafter against frozen donor")
+    p_dist.add_argument("--donor", required=True, help="Local donor checkpoint directory")
+    p_dist.add_argument("--out", required=True, help="Output companion drafter directory")
+    p_dist.add_argument("--steps", type=int, default=40)
+    p_dist.set_defaults(func=_cmd_distill_companion)
+
+    p_tnv3 = sub.add_parser("train-native", help="Uptrain/distill & bake SiliconNativeLM-v3 (`2-bit` SLC core + PT D=4 + mmap Engram)")
+    p_tnv3.add_argument("--out", required=True, help="Output `.sllm` v6 bundle directory")
+    p_tnv3.add_argument("--scale", choices=["compact", "edge-1.5b", "cluster-8b"], default="compact")
+    p_tnv3.add_argument("--donor", default=None, help="Optional open donor checkpoint directory for subspace transplant")
+    p_tnv3.add_argument("--steps", type=int, default=40)
+    p_tnv3.set_defaults(func=_cmd_train_native_v3)
 
     p_chat = sub.add_parser("chat", help="Run zero-Python C++20 inference with live `libIOReport` mJ/token telemetry")
     p_chat.add_argument("--model", required=True, help="SiliconLLM `.safetensors` directory or MLX repo/path")
@@ -520,7 +606,11 @@ def main(argv: list[str] | None = None) -> None:
         help="Run crowdsourced Apple Silicon & cluster benchmark + omni-telemetry forensics kit (./crowd_bench.sh)",
     )
     p_cb.set_defaults(func=_cmd_crowd_bench)
+    return parser
 
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
     args, unknown_args = parser.parse_known_args(argv)
     if args.cmd == "crowd-bench":
         args.bench_args = unknown_args

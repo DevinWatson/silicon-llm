@@ -231,6 +231,42 @@ const TritLUT& trit_lut() {
     return lut;
 }
 
+// Exact Prism-ML PTQ1_0 / PTQ1_S 128-element trit unpacker (26 bytes: 16x5 + 8x5 + 2x4 ceil-mul):
+inline void unpack_ptq1_trits_128(const uint8_t* blk, int8_t out_trits[128]) {
+    for (int j = 0; j < 16; ++j) {
+        uint8_t q = blk[j];
+        for (int k = 0; k < 5; ++k) {
+            uint8_t xi = static_cast<uint8_t>((static_cast<uint16_t>(q) * 3u) >> 8);
+            q = static_cast<uint8_t>(q * 3u);
+            out_trits[k * 16 + j] = static_cast<int8_t>(int(xi) - 1);
+        }
+    }
+    for (int j = 0; j < 8; ++j) {
+        uint8_t q = blk[16 + j];
+        for (int k = 0; k < 5; ++k) {
+            uint8_t xi = static_cast<uint8_t>((static_cast<uint16_t>(q) * 3u) >> 8);
+            q = static_cast<uint8_t>(q * 3u);
+            out_trits[80 + k * 8 + j] = static_cast<int8_t>(int(xi) - 1);
+        }
+    }
+    for (int j = 0; j < 2; ++j) {
+        uint8_t q = blk[24 + j];
+        for (int k = 0; k < 4; ++k) {
+            uint8_t xi = static_cast<uint8_t>((static_cast<uint16_t>(q) * 3u) >> 8);
+            q = static_cast<uint8_t>(q * 3u);
+            out_trits[120 + k * 2 + j] = static_cast<int8_t>(int(xi) - 1);
+        }
+    }
+}
+
+// LoyalAI Pack-of-Pups PTQ1_S 2-bit step-code table M[5 * code + used]
+static constexpr float kPTQ1SStepTable[20] = {
+    5.212848e-01f,  5.212848e-01f,  6.6149724e-01f, 7.236136e-01f,  7.606424e-01f,
+    8.9164203e-01f, 8.9164203e-01f, 9.2337936e-01f, 9.374395e-01f,  9.4582105e-01f,
+    1.310256e+00f,  1.310256e+00f,  1.2193841e+00f, 1.1791264e+00f, 1.155128e+00f,
+    1.8389428e+00f, 1.8389428e+00f, 1.5932221e+00f, 1.4843639e+00f, 1.4194714e+00f
+};
+
 struct GGUFKVEntry {
     std::string key;
     uint32_t type = 0;
@@ -740,27 +776,18 @@ int dequantize_row_impl(int32_t ggml_type, const uint8_t* src, float* dst, int64
         }
         case GGML_TYPE_PRISM_PTQ1_0: {
             // Prism-ML PTQ1_0 (ggml_type = 143): 128 elems / 28 bytes
-            // Layout: bytes[0..25] = 26B base-3 ternary (25*5 + 3 = 128 trits), bytes[26..27] = fp16 scale d
-            const auto& lut = trit_lut();
+            // Layout: bytes[0..23] = qs (16x5 + 8x5), bytes[24..25] = qh (2x4), bytes[26..27] = fp16 scale d
             const int64_t nb = n / 128;
             for (int64_t b = 0; b < nb; ++b) {
                 const uint8_t* blk = src + b * 28;
                 uint16_t d16; std::memcpy(&d16, blk + 26, 2);
                 const float d = fp16_to_f32(d16);
+                int8_t tr[128];
+                unpack_ptq1_trits_128(blk, tr);
                 float* y = dst + b * 128;
-                int idx = 0;
-                for (int j = 0; j < 25; ++j) {
-                    const int8_t* t = lut.trits[blk[j]];
-                    y[idx++] = static_cast<float>(t[0]) * d;
-                    y[idx++] = static_cast<float>(t[1]) * d;
-                    y[idx++] = static_cast<float>(t[2]) * d;
-                    y[idx++] = static_cast<float>(t[3]) * d;
-                    y[idx++] = static_cast<float>(t[4]) * d;
+                for (int e = 0; e < 128; ++e) {
+                    y[e] = static_cast<float>(tr[e]) * d;
                 }
-                const int8_t* tail = lut.trits[blk[25]];
-                y[idx++] = static_cast<float>(tail[0]) * d;
-                y[idx++] = static_cast<float>(tail[1]) * d;
-                y[idx++] = static_cast<float>(tail[2]) * d;
             }
             return 0;
         }
@@ -783,29 +810,28 @@ int dequantize_row_impl(int32_t ggml_type, const uint8_t* src, float* dst, int64
             return 0;
         }
         case GGML_TYPE_PRISM_PTQ1_S: {
-            // Prism-ML PTQ1_S (ggml_type = 146): 128 elems / 36 bytes
-            // Layout: bytes[0..25] = 26B base-3 ternary, bytes[26..27] = fp16 scale d,
-            //         bytes[28..35] = 8B sparse outlier residual payload (2x {uint8 idx, uint8 sign/mag})
-            const auto& lut = trit_lut();
+            // Prism-ML / LoyalAI PTQ1_S (ggml_type = 146): 128 elems / 36 bytes
+            // Layout: bytes[0..25] = PTQ1_0 trits, bytes[26..27] = fp16 scale d,
+            //         bytes[28..35] = 8B 2-bit step code per group of 4 consecutive elements
             const int64_t nb = n / 128;
             for (int64_t b = 0; b < nb; ++b) {
                 const uint8_t* blk = src + b * 36;
                 uint16_t d16; std::memcpy(&d16, blk + 26, 2);
                 const float d = fp16_to_f32(d16);
+                const uint8_t* st = blk + 28;
+                int8_t tr[128];
+                unpack_ptq1_trits_128(blk, tr);
                 float* y = dst + b * 128;
-                int idx = 0;
-                for (int j = 0; j < 25; ++j) {
-                    const int8_t* t = lut.trits[blk[j]];
-                    y[idx++] = static_cast<float>(t[0]) * d;
-                    y[idx++] = static_cast<float>(t[1]) * d;
-                    y[idx++] = static_cast<float>(t[2]) * d;
-                    y[idx++] = static_cast<float>(t[3]) * d;
-                    y[idx++] = static_cast<float>(t[4]) * d;
+                for (int g = 0; g < 32; ++g) {
+                    const int code = (st[g >> 2] >> (2 * (g & 3))) & 3;
+                    const int e0 = g * 4;
+                    const int used = (tr[e0 + 0] != 0) + (tr[e0 + 1] != 0) + (tr[e0 + 2] != 0) + (tr[e0 + 3] != 0);
+                    const float dm = d * kPTQ1SStepTable[5 * code + used];
+                    y[e0 + 0] = static_cast<float>(tr[e0 + 0]) * dm;
+                    y[e0 + 1] = static_cast<float>(tr[e0 + 1]) * dm;
+                    y[e0 + 2] = static_cast<float>(tr[e0 + 2]) * dm;
+                    y[e0 + 3] = static_cast<float>(tr[e0 + 3]) * dm;
                 }
-                const int8_t* tail = lut.trits[blk[25]];
-                y[idx++] = static_cast<float>(tail[0]) * d;
-                y[idx++] = static_cast<float>(tail[1]) * d;
-                y[idx++] = static_cast<float>(tail[2]) * d;
             }
             return 0;
         }
@@ -1000,6 +1026,46 @@ int64_t gguf_get_kv_array_len(void* handle, const char* key) {
     const auto& kv = h->kvs[it->second];
     if (kv.type != GGUF_TYPE_ARRAY) return -1;
     return static_cast<int64_t>(kv.arr_len);
+}
+
+int64_t gguf_copy_kv_i64_array(void* handle, const char* key, int64_t* out_vals, int64_t max_vals) {
+    if (!handle || !key || !out_vals || max_vals <= 0) return -1;
+    auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
+    auto it = h->kv_index.find(key);
+    if (it == h->kv_index.end()) return -2;
+    const auto& kv = h->kvs[it->second];
+    if (kv.type != GGUF_TYPE_ARRAY || kv.arr_elem_type == GGUF_TYPE_STRING || kv.arr_elem_type == GGUF_TYPE_ARRAY) {
+        return -3;
+    }
+    if (kv.arr_data_offset > h->file_size) return -4;
+    ByteCursor cur(h->mmap_base + kv.arr_data_offset, h->file_size - kv.arr_data_offset);
+    const int64_t take = std::min<int64_t>(static_cast<int64_t>(kv.arr_len), max_vals);
+    for (int64_t i = 0; i < take; ++i) {
+        GGUFKVEntry tmp{};
+        if (!read_kv_value(cur, kv.arr_elem_type, &tmp)) return -5;
+        out_vals[i] = tmp.i64_val;
+    }
+    return take;
+}
+
+int64_t gguf_copy_kv_f64_array(void* handle, const char* key, double* out_vals, int64_t max_vals) {
+    if (!handle || !key || !out_vals || max_vals <= 0) return -1;
+    auto* h = reinterpret_cast<GGUFFileHandle*>(handle);
+    auto it = h->kv_index.find(key);
+    if (it == h->kv_index.end()) return -2;
+    const auto& kv = h->kvs[it->second];
+    if (kv.type != GGUF_TYPE_ARRAY || kv.arr_elem_type == GGUF_TYPE_STRING || kv.arr_elem_type == GGUF_TYPE_ARRAY) {
+        return -3;
+    }
+    if (kv.arr_data_offset > h->file_size) return -4;
+    ByteCursor cur(h->mmap_base + kv.arr_data_offset, h->file_size - kv.arr_data_offset);
+    const int64_t take = std::min<int64_t>(static_cast<int64_t>(kv.arr_len), max_vals);
+    for (int64_t i = 0; i < take; ++i) {
+        GGUFKVEntry tmp{};
+        if (!read_kv_value(cur, kv.arr_elem_type, &tmp)) return -5;
+        out_vals[i] = tmp.f64_val;
+    }
+    return take;
 }
 
 // Two-pass zero-callback string-array extractor (e.g., tokenizer.ggml.tokens / merges).
@@ -1203,13 +1269,7 @@ int gguf_repack_ternary_bitmap(
                 uint16_t d16; std::memcpy(&d16, blk + 26, 2);
                 sc[g] = d16;
                 int8_t tr[128];
-                int idx = 0;
-                for (int j = 0; j < 25; ++j) {
-                    const int8_t* t = lut.trits[blk[j]];
-                    for (int k = 0; k < 5; ++k) tr[idx++] = t[k];
-                }
-                const int8_t* tail = lut.trits[blk[25]];
-                tr[125] = tail[0]; tr[126] = tail[1]; tr[127] = tail[2];
+                unpack_ptq1_trits_128(blk, tr);
                 for (int w = 0; w < 4; ++w) {
                     uint32_t pword = 0, nword = 0;
                     for (int b = 0; b < 32; ++b) {

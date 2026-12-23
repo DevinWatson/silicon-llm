@@ -7,6 +7,7 @@
 #import <IOKit/IOKitLib.h>
 #include <libproc.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
@@ -48,13 +49,17 @@ int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef sample, int32_t idx);
 int32_t IOReportStateGetCount(CFDictionaryRef sample);
 CFStringRef IOReportStateGetNameForIndex(CFDictionaryRef sample, int32_t idx);
 int64_t IOReportStateGetResidency(CFDictionaryRef sample, int32_t idx);
+
+int32_t IOReportHistogramGetBucketCount(CFDictionaryRef sample);
+int64_t IOReportHistogramGetBucketHits(CFDictionaryRef sample, int32_t idx);
 }
 
 namespace {
 
 enum {
-    kIOReportFormatSimple = 1,
-    kIOReportFormatState  = 2,
+    kIOReportFormatSimple    = 1,
+    kIOReportFormatState     = 2,
+    kIOReportFormatHistogram = 3,
 };
 
 std::string cfstr_to_std(CFStringRef s) {
@@ -66,6 +71,95 @@ std::string cfstr_to_std(CFStringRef s) {
         return std::string(buf);
     }
     return "";
+}
+
+double matu_to_ms(int64_t matu_ticks) {
+    if (matu_ticks <= 0) return 0.0;
+    static mach_timebase_info_data_t tb = {0, 0};
+    if (tb.denom == 0) {
+        mach_timebase_info(&tb);
+    }
+    if (tb.denom == 0) return 0.0;
+    double ns = double(matu_ticks) * double(tb.numer) / double(tb.denom);
+    return ns * 1e-6;
+}
+
+CFDictionaryRef filter_ioreport_channels(
+    CFDictionaryRef src,
+    bool (^keep)(const std::string& subgrp, const std::string& ch)
+) {
+    if (!src) return nullptr;
+    NSDictionary* ns = (__bridge NSDictionary*)src;
+    NSArray* arr = ns[@"IOReportChannels"];
+    if (![arr isKindOfClass:[NSArray class]]) {
+        return (CFDictionaryRef)CFRetain(src);
+    }
+    NSMutableArray* kept = [NSMutableArray array];
+    for (id elem in arr) {
+        CFDictionaryRef item = (__bridge CFDictionaryRef)elem;
+        std::string sg = cfstr_to_std(IOReportChannelGetSubGroup(item));
+        std::string ch = cfstr_to_std(IOReportChannelGetChannelName(item));
+        if (keep(sg, ch)) {
+            [kept addObject:elem];
+        }
+    }
+    if ([kept count] == 0) {
+        return nullptr;
+    }
+    NSMutableDictionary* out = [ns mutableCopy];
+    out[@"IOReportChannels"] = kept;
+    return (CFDictionaryRef)CFBridgingRetain(out);
+}
+
+struct PmpBwStats {
+    double avg_gbps = 0.0;
+    double peak_bin_gbps = 0.0;
+    std::unordered_map<std::string, double> hist_pct;
+};
+
+PmpBwStats decode_pmp_bw_histogram(CFDictionaryRef item, bool record_hist = false) {
+    PmpBwStats out;
+    int32_t n_states = IOReportStateGetCount(item);
+    if (n_states <= 0) return out;
+
+    std::string s0 = cfstr_to_std(IOReportStateGetNameForIndex(item, 0));
+    double step = std::atof(s0.c_str());
+    if (step <= 0.0) step = 32.0;
+
+    int64_t total_ticks = 0;
+    double weighted_gbps = 0.0;
+    double peak_gbps = 0.0;
+    std::vector<std::pair<std::string, int64_t>> non_zero_bins;
+
+    for (int32_t i = 0; i < n_states; ++i) {
+        int64_t r = IOReportStateGetResidency(item, i);
+        if (r <= 0) continue;
+        total_ticks += r;
+        // Bin 0 covers [0, step) including idle ticks (~0.125 * step background floor);
+        // active bins i >= 1 cover [i * step, (i + 1) * step) with midpoint (i + 0.5) * step.
+        double bin_center = (i == 0) ? (0.125 * step) : ((double(i) + 0.5) * step);
+        weighted_gbps += bin_center * double(r);
+        double hi_edge = double(i + 1) * step;
+        if (hi_edge > peak_gbps) peak_gbps = hi_edge;
+        if (record_hist) {
+            std::string sn = cfstr_to_std(IOReportStateGetNameForIndex(item, i));
+            // Trim leading spaces in bin label (e.g. " 544GB/s" -> "544GB/s")
+            size_t first = sn.find_first_not_of(' ');
+            if (first != std::string::npos) sn = sn.substr(first);
+            non_zero_bins.emplace_back(sn, r);
+        }
+    }
+
+    if (total_ticks > 0) {
+        out.avg_gbps = weighted_gbps / double(total_ticks);
+        out.peak_bin_gbps = peak_gbps;
+        if (record_hist) {
+            for (const auto& kv : non_zero_bins) {
+                out.hist_pct[kv.first] = double(kv.second) / double(total_ticks) * 100.0;
+            }
+        }
+    }
+    return out;
 }
 
 double scale_to_joules(int64_t raw_val, const std::string& unit) {
@@ -225,6 +319,13 @@ struct TelemetryContext {
     IOReportSubscriptionRef sub = nullptr;
     CFMutableDictionaryRef subbed_channels = nullptr;
     CFDictionaryRef prev_sample = nullptr;
+
+    // Endpoint-only subscription for PMP0 (AMCC DRAM / AFR / SOC-NI ANE+TB5+NVMe) + ANE hardware interrupts.
+    // Sampled strictly at begin() and end() so 20ms background polling incurs 0.0 us PMP0 mailbox overhead.
+    IOReportSubscriptionRef sub_pmp = nullptr;
+    CFMutableDictionaryRef subbed_pmp_channels = nullptr;
+    CFDictionaryRef pmp_start_sample = nullptr;
+
     std::chrono::steady_clock::time_point start_tp;
     std::chrono::steady_clock::time_point last_step_tp;
     std::vector<double> gpu_freqs_mhz;
@@ -248,14 +349,20 @@ struct TelemetryContext {
     double gpu_total_ticks = 0.0;
     double gpu_weighted_mhz = 0.0;
 
+    double fender_active_ticks = 0.0;
+    double fender_total_ticks = 0.0;
+
     double cltm_throttled_ticks = 0.0;
     double cltm_total_ticks = 0.0;
     double afr_active_ticks = 0.0;
     double afr_total_ticks = 0.0;
 
     int64_t gpu_cdm_submissions = 0;
+    int64_t gpu_spill_buffer_hits = 0;
     std::unordered_map<std::string, int64_t> gpu_throttle_events;
     std::unordered_map<std::string, int64_t> gpu_ctx_switch_buckets;
+    std::unordered_map<std::string, int64_t> gpu_lost_perf_ticks;
+    double gpu_lost_perf_total_ticks = 0.0;
     std::unordered_map<std::string, ClusterTicks> cpu_clusters;
 
     std::unordered_map<std::string, double> rail_joules;
@@ -265,11 +372,15 @@ struct TelemetryContext {
     void reset_accumulators() {
         cpu_j = gpu_j = gpu_sram_j = ane_j = dram_j = 0.0;
         gpu_active_ticks = gpu_total_ticks = gpu_weighted_mhz = 0.0;
+        fender_active_ticks = fender_total_ticks = 0.0;
         cltm_throttled_ticks = cltm_total_ticks = 0.0;
         afr_active_ticks = afr_total_ticks = 0.0;
         gpu_cdm_submissions = 0;
+        gpu_spill_buffer_hits = 0;
         gpu_throttle_events.clear();
         gpu_ctx_switch_buckets.clear();
+        gpu_lost_perf_ticks.clear();
+        gpu_lost_perf_total_ticks = 0.0;
         cpu_clusters.clear();
         rail_joules.clear();
         pstate_ticks.clear();
@@ -413,6 +524,35 @@ struct TelemetryContext {
                                 }
                             }
                         }
+                    } else if (fmt == kIOReportFormatState && ch == "FENDER") {
+                        int32_t n_states = IOReportStateGetCount(item);
+                        for (int32_t i = 0; i < n_states; ++i) {
+                            std::string sname = cfstr_to_std(IOReportStateGetNameForIndex(item, i));
+                            int64_t res = IOReportStateGetResidency(item, i);
+                            if (res > 0) {
+                                fender_total_ticks += double(res);
+                                if (sname != "OFF" && sname != "IDLE" && sname != "DOWN") {
+                                    fender_active_ticks += double(res);
+                                }
+                            }
+                        }
+                    } else if (fmt == kIOReportFormatState &&
+                               (ch == "PMU_RC" || subgrp.find("Lost Performance") != std::string::npos)) {
+                        int32_t n_states = IOReportStateGetCount(item);
+                        for (int32_t i = 0; i < n_states; ++i) {
+                            std::string sname = cfstr_to_std(IOReportStateGetNameForIndex(item, i));
+                            int64_t res = IOReportStateGetResidency(item, i);
+                            if (res > 0) {
+                                gpu_lost_perf_ticks[sname] += res;
+                                gpu_lost_perf_total_ticks += double(res);
+                            }
+                        }
+                    } else if (fmt == kIOReportFormatHistogram && ch == "Spill Buffer Usage") {
+                        int32_t nb = IOReportHistogramGetBucketCount(item);
+                        for (int32_t b = 1; b < nb; ++b) {
+                            int64_t hits = IOReportHistogramGetBucketHits(item, b);
+                            if (hits > 0) gpu_spill_buffer_hits += hits;
+                        }
                     } else if (subgrp.find("Context Switch") != std::string::npos ||
                                ch.find("Context Switch") != std::string::npos) {
                         if (fmt == kIOReportFormatState) {
@@ -541,6 +681,122 @@ static int finalize_json_impl(TelemetryContext* ctx, char* out_buf, int buf_cap,
 
     double cltm_pct = (ctx->cltm_total_ticks > 0.0) ? (ctx->cltm_throttled_ticks / ctx->cltm_total_ticks * 100.0) : 0.0;
     double afr_pct = (ctx->afr_total_ticks > 0.0) ? (ctx->afr_active_ticks / ctx->afr_total_ticks * 100.0) : 0.0;
+    double fender_pct = (ctx->fender_total_ticks > 0.0) ? (ctx->fender_active_ticks / ctx->fender_total_ticks * 100.0) : 0.0;
+
+    NSMutableDictionary* lost_perf_dict = [NSMutableDictionary dictionary];
+    if (ctx->gpu_lost_perf_total_ticks > 0.0) {
+        for (const auto& kv : ctx->gpu_lost_perf_ticks) {
+            double pct = double(kv.second) / ctx->gpu_lost_perf_total_ticks * 100.0;
+            if (pct >= 0.01) {
+                NSString* k = [NSString stringWithUTF8String:kv.first.c_str()];
+                if (k) lost_perf_dict[k] = @(pct);
+            }
+        }
+    }
+
+    // Endpoint PMP0 (AMCC DRAM / AFR / SOC-NI ANE+TB5+NVMe) & ANE hardware interrupt delta
+    __block double dram_rd_gbps = 0.0;
+    __block double dram_wr_gbps = 0.0;
+    __block double dram_tot_gbps = 0.0;
+    __block double dram_peak_bin_gbps = 0.0;
+    __block double afr_rd_gbps = 0.0;
+    __block double afr_wr_gbps = 0.0;
+    __block double afr_tot_gbps = 0.0;
+    __block double ane_fabric_gbps = 0.0;
+    __block double tb5_fabric_gbps = 0.0;
+    __block double nvme_fabric_gbps = 0.0;
+    __block int64_t ane_intr_count = 0;
+    __block int64_t ane_intr_matu = 0;
+    NSMutableDictionary* dram_hist_dict = [NSMutableDictionary dictionary];
+
+    if (ctx->sub_pmp && ctx->subbed_pmp_channels && ctx->pmp_start_sample) {
+        CFDictionaryRef pmp_end = IOReportCreateSamples(ctx->sub_pmp, ctx->subbed_pmp_channels, nullptr);
+        if (pmp_end) {
+            CFDictionaryRef pmp_delta = IOReportCreateSamplesDelta(ctx->pmp_start_sample, pmp_end, nullptr);
+            CFRelease(pmp_end);
+            if (pmp_delta) {
+                IOReportIterate(pmp_delta, ^int(CFDictionaryRef item) {
+                    std::string grp = cfstr_to_std(IOReportChannelGetGroup(item));
+                    std::string subgrp = cfstr_to_std(IOReportChannelGetSubGroup(item));
+                    std::string ch = cfstr_to_std(IOReportChannelGetChannelName(item));
+                    int32_t fmt = IOReportChannelGetFormat(item);
+
+                    if (grp == "PMP0" && fmt == kIOReportFormatState) {
+                        if (subgrp == "DCS BW") {
+                            if (ch == "AMCC RD") {
+                                PmpBwStats st = decode_pmp_bw_histogram(item, false);
+                                dram_rd_gbps = st.avg_gbps;
+                                if (st.peak_bin_gbps > dram_peak_bin_gbps) dram_peak_bin_gbps = st.peak_bin_gbps;
+                            } else if (ch == "AMCC WR") {
+                                PmpBwStats st = decode_pmp_bw_histogram(item, false);
+                                dram_wr_gbps = st.avg_gbps;
+                            } else if (ch == "AMCC RD+WR") {
+                                PmpBwStats st = decode_pmp_bw_histogram(item, true);
+                                dram_tot_gbps = st.avg_gbps;
+                                if (st.peak_bin_gbps > dram_peak_bin_gbps) dram_peak_bin_gbps = st.peak_bin_gbps;
+                                for (const auto& kv : st.hist_pct) {
+                                    NSString* k = [NSString stringWithUTF8String:kv.first.c_str()];
+                                    if (k) dram_hist_dict[k] = @(std::round(kv.second * 100.0) / 100.0);
+                                }
+                            }
+                        } else if (subgrp == "AFR BW") {
+                            if (ch == "AMCC RD") {
+                                afr_rd_gbps = decode_pmp_bw_histogram(item, false).avg_gbps;
+                            } else if (ch == "AMCC WR") {
+                                afr_wr_gbps = decode_pmp_bw_histogram(item, false).avg_gbps;
+                            } else if (ch == "AMCC RD+WR") {
+                                afr_tot_gbps = decode_pmp_bw_histogram(item, false).avg_gbps;
+                            }
+                        } else if (subgrp == "SOC-NI Util BW") {
+                            PmpBwStats st = decode_pmp_bw_histogram(item, false);
+                            // Subtract idle bin-0 floor (0.25 GB/s per 2GB/s SOC-NI link) when summing multi-port links
+                            double net = std::max(0.0, st.avg_gbps - 0.25);
+                            if (ch.find("ANE") != std::string::npos) {
+                                ane_fabric_gbps += net;
+                            } else if (ch.find("ATC") != std::string::npos && ch.find("ATCUSS") == std::string::npos) {
+                                tb5_fabric_gbps += net;
+                            } else if (ch.find("ANS") != std::string::npos) {
+                                nvme_fabric_gbps += net;
+                            }
+                        }
+                    } else if (grp == "Interrupt Statistics (by index)") {
+                        if (fmt == kIOReportFormatSimple) {
+                            int64_t val = IOReportSimpleGetIntegerValue(item, 0);
+                            if (val > 0) {
+                                if (ch.find("Count") != std::string::npos) {
+                                    ane_intr_count += val;
+                                } else if (ch.find("Time") != std::string::npos) {
+                                    ane_intr_matu += val;
+                                } else {
+                                    ane_intr_count += val;
+                                }
+                            }
+                        } else if (fmt == kIOReportFormatState) {
+                            int32_t ns = IOReportStateGetCount(item);
+                            for (int32_t si = 0; si < ns; ++si) {
+                                int64_t r = IOReportStateGetResidency(item, si);
+                                if (r <= 0) continue;
+                                std::string sn = cfstr_to_std(IOReportStateGetNameForIndex(item, si));
+                                if (sn.find("Count") != std::string::npos || si == 0) {
+                                    ane_intr_count += r;
+                                } else if (sn.find("Time") != std::string::npos || si == 1) {
+                                    ane_intr_matu += r;
+                                }
+                            }
+                        }
+                    }
+                    return 0;
+                });
+                CFRelease(pmp_delta);
+            }
+        }
+        CFRelease(ctx->pmp_start_sample);
+        ctx->pmp_start_sample = nullptr;
+    }
+    if (dram_tot_gbps <= 0.0 && (dram_rd_gbps > 0.0 || dram_wr_gbps > 0.0)) {
+        dram_tot_gbps = dram_rd_gbps + dram_wr_gbps;
+    }
+    double ane_intr_ms = matu_to_ms(ane_intr_matu);
 
     // Time-series summary stats (min/p10 GPU MHz, max GPU W)
     std::vector<double> active_mhz_vals;
@@ -640,7 +896,26 @@ static int finalize_json_impl(TelemetryContext* ctx, char* out_buf, int buf_cap,
         @"gpu_dvfs_table_mhz": freq_table,
         @"gpu_pstates_pct": pstate_pct,
         @"gpu_thermal_throttled_pct": @(cltm_pct),
+        @"gpu_fender_active_pct": @(fender_pct),
+        @"gpu_spill_buffer_hits": @(ctx->gpu_spill_buffer_hits),
+        @"gpu_lost_perf_reasons_pct": lost_perf_dict,
         @"afr_active_pct": @(afr_pct),
+        @"dram_read_gbps": @(dram_rd_gbps),
+        @"dram_write_gbps": @(dram_wr_gbps),
+        @"dram_total_gbps": @(dram_tot_gbps),
+        @"dram_peak_bin_gbps": @(dram_peak_bin_gbps),
+        @"dram_bytes_read": @(dram_rd_gbps * dt * 1e9),
+        @"dram_bytes_written": @(dram_wr_gbps * dt * 1e9),
+        @"dram_bytes_total": @(dram_tot_gbps * dt * 1e9),
+        @"dram_bw_hist_pct": dram_hist_dict,
+        @"afr_read_gbps": @(afr_rd_gbps),
+        @"afr_write_gbps": @(afr_wr_gbps),
+        @"afr_total_gbps": @(afr_tot_gbps),
+        @"ane_fabric_gbps": @(ane_fabric_gbps),
+        @"tb5_fabric_gbps": @(tb5_fabric_gbps),
+        @"nvme_fabric_gbps": @(nvme_fabric_gbps),
+        @"ane_interrupts_delta": @(ane_intr_count),
+        @"ane_interrupt_time_ms": @(ane_intr_ms),
         @"gpu_throttle_events": throttle_dict,
         @"gpu_throttle_events_total": @(throttle_total),
         @"gpu_cdm_submissions": @(ctx->gpu_cdm_submissions),
@@ -720,7 +995,12 @@ void* silicon_telemetry_create() {
     @autoreleasepool {
         CFDictionaryRef energy_ch = IOReportCopyChannelsInGroup(CFSTR("Energy Model"), nullptr, 0, 0, 0);
         CFDictionaryRef gpu_ch = IOReportCopyChannelsInGroup(CFSTR("GPU Stats"), nullptr, 0, 0, 0);
-        CFDictionaryRef cpu_ch = IOReportCopyChannelsInGroup(CFSTR("CPU Stats"), nullptr, 0, 0, 0);
+        CFDictionaryRef cpu_ch = IOReportCopyChannelsInGroup(
+            CFSTR("CPU Stats"), CFSTR("CPU Complex Performance States"), 0, 0, 0
+        );
+        if (!cpu_ch) {
+            cpu_ch = IOReportCopyChannelsInGroup(CFSTR("CPU Stats"), nullptr, 0, 0, 0);
+        }
         if (!energy_ch) {
             if (gpu_ch) CFRelease(gpu_ch);
             if (cpu_ch) CFRelease(cpu_ch);
@@ -748,6 +1028,61 @@ void* silicon_telemetry_create() {
             delete ctx;
             return nullptr;
         }
+
+        // Build optional zero-runtime-overhead endpoint subscription for PMP0 (AMCC DRAM / AFR / SOC-NI) + ANE interrupts
+        CFMutableDictionaryRef pmp_merged = nullptr;
+        auto merge_filtered = [&](CFDictionaryRef raw_grp, bool (^pred)(const std::string&, const std::string&)) {
+            if (!raw_grp) return;
+            CFDictionaryRef filt = filter_ioreport_channels(raw_grp, pred);
+            CFRelease(raw_grp);
+            if (!filt) return;
+            if (!pmp_merged) {
+                pmp_merged = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, filt);
+            } else {
+                IOReportMergeChannels(pmp_merged, filt, nullptr);
+            }
+            CFRelease(filt);
+        };
+
+        merge_filtered(
+            IOReportCopyChannelsInGroup(CFSTR("PMP0"), CFSTR("DCS BW"), 0, 0, 0),
+            ^bool(const std::string&, const std::string& ch) {
+                return ch.find("AMCC") != std::string::npos;
+            }
+        );
+        merge_filtered(
+            IOReportCopyChannelsInGroup(CFSTR("PMP0"), CFSTR("AFR BW"), 0, 0, 0),
+            ^bool(const std::string&, const std::string& ch) {
+                return ch.find("AMCC") != std::string::npos;
+            }
+        );
+        merge_filtered(
+            IOReportCopyChannelsInGroup(CFSTR("PMP0"), CFSTR("SOC-NI Util BW"), 0, 0, 0),
+            ^bool(const std::string&, const std::string& ch) {
+                return ch.find("ANE") != std::string::npos ||
+                       ch.find("ATC") != std::string::npos ||
+                       ch.find("ANS") != std::string::npos;
+            }
+        );
+        merge_filtered(
+            IOReportCopyChannelsInGroup(CFSTR("Interrupt Statistics (by index)"), nullptr, 0, 0, 0),
+            ^bool(const std::string& sg, const std::string& ch) {
+                return sg.find("ane") != std::string::npos || ch.find("ane") != std::string::npos;
+            }
+        );
+
+        if (pmp_merged) {
+            ctx->sub_pmp = IOReportCreateSubscription(nullptr, pmp_merged, &ctx->subbed_pmp_channels, 0, nullptr);
+            CFRelease(pmp_merged);
+            if (!ctx->sub_pmp || !ctx->subbed_pmp_channels) {
+                if (ctx->subbed_pmp_channels) {
+                    CFRelease(ctx->subbed_pmp_channels);
+                    ctx->subbed_pmp_channels = nullptr;
+                }
+                ctx->sub_pmp = nullptr;
+            }
+        }
+
         return ctx;
     }
 }
@@ -763,6 +1098,10 @@ void silicon_telemetry_begin_ex(void* handle, int target_pid) {
                 CFRelease(ctx->prev_sample);
                 ctx->prev_sample = nullptr;
             }
+            if (ctx->pmp_start_sample) {
+                CFRelease(ctx->pmp_start_sample);
+                ctx->pmp_start_sample = nullptr;
+            }
             ctx->reset_accumulators();
             ctx->target_pid = (target_pid > 0) ? target_pid : getpid();
             ctx->rusage_start_ok = read_rusage_v6(ctx->target_pid, &ctx->rusage_start);
@@ -770,6 +1109,9 @@ void silicon_telemetry_begin_ex(void* handle, int target_pid) {
             ctx->start_tp = std::chrono::steady_clock::now();
             ctx->last_step_tp = ctx->start_tp;
             ctx->prev_sample = IOReportCreateSamples(ctx->sub, ctx->subbed_channels, nullptr);
+            if (ctx->sub_pmp && ctx->subbed_pmp_channels) {
+                ctx->pmp_start_sample = IOReportCreateSamples(ctx->sub_pmp, ctx->subbed_pmp_channels, nullptr);
+            }
         }
         ctx->running.store(true);
         ctx->poller = std::thread([ctx]() {
@@ -835,8 +1177,11 @@ void silicon_telemetry_destroy(void* handle) {
     auto* ctx = static_cast<TelemetryContext*>(handle);
     ctx->stop_poller();
     if (ctx->prev_sample) CFRelease(ctx->prev_sample);
+    if (ctx->pmp_start_sample) CFRelease(ctx->pmp_start_sample);
     if (ctx->subbed_channels) CFRelease(ctx->subbed_channels);
+    if (ctx->subbed_pmp_channels) CFRelease(ctx->subbed_pmp_channels);
     if (ctx->sub) CFRelease((CFTypeRef)ctx->sub);
+    if (ctx->sub_pmp) CFRelease((CFTypeRef)ctx->sub_pmp);
     delete ctx;
 }
 

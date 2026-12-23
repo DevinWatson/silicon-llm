@@ -1186,14 +1186,20 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "version": "5.1-universal", "r
 
 
 def _probe_installed_competitors() -> list[dict[str, Any]]:
-    """Detect optional installed competitors (`ollama`, `llama-bench`) on PATH."""
+    """Detect optional installed competitors (`ollama`, `llama-bench`, `litert-lm`) on PATH or sibling venvs."""
     found: list[dict[str, Any]] = []
-    for name, ver_cmd in (
-        ("ollama", ["ollama", "--version"]),
-        ("llama-bench", ["llama-bench", "--version"]),
-    ):
-        path = shutil.which(name)
-        if path:
+    litert_venv_bin = ROOT.parent / "competitors" / "venvs" / "litert_lm" / "bin" / "litert-lm"
+    probes: list[tuple[str, str | None, list[str]]] = [
+        ("ollama", shutil.which("ollama"), ["ollama", "--version"]),
+        ("llama-bench", shutil.which("llama-bench"), ["llama-bench", "--version"]),
+        (
+            "litert-lm",
+            shutil.which("litert-lm") or (str(litert_venv_bin) if litert_venv_bin.exists() else None),
+            [shutil.which("litert-lm") or str(litert_venv_bin), "--version"],
+        ),
+    ]
+    for name, bin_path, ver_cmd in probes:
+        if bin_path:
             ver = (_run_cmd(ver_cmd, timeout=3.0).splitlines() or ["installed"])[0]
             found.append({"tool": name, "available": True, "version": ver})
     return found

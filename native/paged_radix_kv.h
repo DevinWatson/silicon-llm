@@ -60,6 +60,10 @@ public:
         int32_t filled_tokens{0};
         uint64_t radix_hash{0};
         uint64_t last_access{0};
+        bool has_quest_bounds{false};
+        int32_t quest_head_dim{0};
+        std::array<float, 256> k_min{};
+        std::array<float, 256> k_max{};
 
         PageSlot() = default;
         PageSlot(const PageSlot& other)
@@ -67,7 +71,11 @@ public:
               pin_count(other.pin_count.load(std::memory_order_relaxed)),
               filled_tokens(other.filled_tokens),
               radix_hash(other.radix_hash),
-              last_access(other.last_access) {}
+              last_access(other.last_access),
+              has_quest_bounds(other.has_quest_bounds),
+              quest_head_dim(other.quest_head_dim),
+              k_min(other.k_min),
+              k_max(other.k_max) {}
     };
 
     struct SequenceState {
@@ -446,6 +454,104 @@ public:
         return np;
     }
 
+    // Quest (2024/2026) Page-Level Bounding-Box Metadata Update:
+    // Stores per-channel min/max key bounds `k_min[d], k_max[d]` for `page_id` (up to head_dim <= 256).
+    int32_t update_page_quest_bounds(
+        int32_t page_id,
+        const float* k_min_ptr,
+        const float* k_max_ptr,
+        int32_t head_dim
+    ) {
+        if (page_id < 0 || page_id >= num_pages_ || !k_min_ptr || !k_max_ptr) return -1;
+        if (head_dim <= 0 || head_dim > 256) return -2;
+        std::lock_guard<std::mutex> lk(mu_);
+        PageSlot& slot = pages_[static_cast<size_t>(page_id)];
+        slot.quest_head_dim = head_dim;
+        std::memcpy(slot.k_min.data(), k_min_ptr, static_cast<size_t>(head_dim) * sizeof(float));
+        std::memcpy(slot.k_max.data(), k_max_ptr, static_cast<size_t>(head_dim) * sizeof(float));
+        slot.has_quest_bounds = true;
+        return 0;
+    }
+
+    // Quest Query-Aware Sub-Linear Page Criticality Selector:
+    // Always retains `sink_pages` prefix pages + `recent_pages` tail pages, and scores interior
+    // pages by exact upper-bound inner product `sum_d max(q_d * k_min_d, q_d * k_max_d)` to pick
+    // up to `budget_pages` pages in original causal page order.
+    int32_t quest_select_pages(
+        int32_t seq_id,
+        const float* q_ptr,
+        int32_t head_dim,
+        int32_t sink_pages,
+        int32_t recent_pages,
+        int32_t budget_pages,
+        int32_t* out_page_ids
+    ) const {
+        if (!q_ptr || !out_page_ids || head_dim <= 0 || head_dim > 256 || budget_pages <= 0) return -1;
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = seqs_.find(seq_id);
+        if (it == seqs_.end() || !it->second.active) return -1;
+        const auto& pt = it->second.page_table;
+        const int32_t np = static_cast<int32_t>(pt.size());
+        if (np <= budget_pages) {
+            for (int32_t i = 0; i < np; ++i) out_page_ids[i] = pt[static_cast<size_t>(i)];
+            return np;
+        }
+
+        const int32_t keep_sink = std::clamp(sink_pages, 0, budget_pages);
+        const int32_t keep_recent = std::clamp(recent_pages, 0, budget_pages - keep_sink);
+        const int32_t mid_budget = budget_pages - keep_sink - keep_recent;
+        const int32_t mid_start = keep_sink;
+        const int32_t mid_end = np - keep_recent;
+
+        int32_t out_idx = 0;
+        for (int32_t i = 0; i < keep_sink; ++i) {
+            out_page_ids[out_idx++] = pt[static_cast<size_t>(i)];
+        }
+
+        if (mid_budget > 0 && mid_end > mid_start) {
+            std::vector<std::pair<float, int32_t>> scored;
+            scored.reserve(static_cast<size_t>(mid_end - mid_start));
+            for (int32_t idx = mid_start; idx < mid_end; ++idx) {
+                int32_t pid = pt[static_cast<size_t>(idx)];
+                const PageSlot& slot = pages_[static_cast<size_t>(pid)];
+                float score = 0.0f;
+                if (slot.has_quest_bounds && slot.quest_head_dim >= head_dim) {
+                    const float* kmin = slot.k_min.data();
+                    const float* kmax = slot.k_max.data();
+                    for (int32_t d = 0; d < head_dim; ++d) {
+                        float a = q_ptr[d] * kmin[d];
+                        float b = q_ptr[d] * kmax[d];
+                        score += (a > b) ? a : b;
+                    }
+                } else {
+                    score = 1e6f - static_cast<float>(mid_end - idx);
+                }
+                scored.emplace_back(score, idx);
+            }
+            const int32_t take_mid = std::min(mid_budget, static_cast<int32_t>(scored.size()));
+            std::nth_element(
+                scored.begin(),
+                scored.begin() + take_mid,
+                scored.end(),
+                [](const auto& lhs, const auto& rhs) { return lhs.first > rhs.first; }
+            );
+            std::vector<int32_t> chosen_indices;
+            chosen_indices.reserve(static_cast<size_t>(take_mid));
+            for (int32_t k = 0; k < take_mid; ++k) {
+                chosen_indices.push_back(scored[static_cast<size_t>(k)].second);
+            }
+            std::sort(chosen_indices.begin(), chosen_indices.end());
+            for (int32_t idx : chosen_indices) {
+                out_page_ids[out_idx++] = pt[static_cast<size_t>(idx)];
+            }
+        }
+
+        for (int32_t i = np - keep_recent; i < np; ++i) {
+            out_page_ids[out_idx++] = pt[static_cast<size_t>(i)];
+        }
+        return out_idx;
+    }
+
     // Evict up to `target_pages` unreferenced LRU leaf radix-pinned pages.
     int32_t evict_lru_pages(int32_t target_pages) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -482,6 +588,8 @@ private:
         slot.pin_count.store(0u, std::memory_order_release);
         slot.filled_tokens = 0;
         slot.radix_hash = 0ULL;
+        slot.has_quest_bounds = false;
+        slot.quest_head_dim = 0;
         slot.last_access = ++clock_;
         return pid;
     }
@@ -495,6 +603,8 @@ private:
             slot.pin_count.store(0u, std::memory_order_release);
             slot.filled_tokens = 0;
             slot.radix_hash = 0ULL;
+            slot.has_quest_bounds = false;
+            slot.quest_head_dim = 0;
             free_list_.push_back(pid);
         }
     }

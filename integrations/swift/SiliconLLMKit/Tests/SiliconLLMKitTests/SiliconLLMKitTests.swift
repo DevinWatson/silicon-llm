@@ -217,4 +217,10 @@ final class SiliconLLMKitTests: XCTestCase {
         XCTAssertGreaterThan(proj.threeYearSavingsVsCloudUSD, 300_000.0)
         XCTAssertLessThan(proj.paybackDaysVsCloudAPI, 60)
     }
+
+    func testCoreAIEcoEngineHardwareCapabilitiesProbe() {
+        XCTAssertTrue(CoreAIEcoEngine.isNeuralEngineAvailable)
+        let arch = CoreAIEcoEngine.deviceArchitectureName
+        XCTAssertFalse(arch.isEmpty)
+    }
 }

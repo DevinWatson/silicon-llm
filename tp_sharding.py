@@ -1765,6 +1765,66 @@ class _SessionNGramDrafter:
         return out
 
 
+class _HybridSuffixRecycleDrafter:
+    """Deterministic zero-RAM `SuffixDecoding` (1..32-tok SAM) + `RadixSessionDrafter` + `<=2 MiB` `TokenRecyclingMatrix`."""
+
+    def __init__(self, base_drafter: Any | None = None) -> None:
+        from compiler.sota_spec_2026 import SuffixAutomatonDrafter, TokenRecyclingMatrix
+
+        self.sam = SuffixAutomatonDrafter(max_window=8192)
+        self.recycler = TokenRecyclingMatrix(vocab_size=262144)
+        self.base = base_drafter
+        self._prev_tok = -1
+
+    def append_tokens(self, toks: Sequence[int]) -> None:
+        t_list = [int(t) for t in toks]
+        if not t_list:
+            return
+        self.sam.ingest(t_list)
+        self._prev_tok = t_list[-2] if len(t_list) >= 2 else t_list[-1]
+        if self.base is not None:
+            if hasattr(self.base, "append_tokens"):
+                self.base.append_tokens(t_list)
+            elif hasattr(self.base, "append"):
+                self.base.append(t_list)
+
+    def record_verifier_transitions(self, cand_ids: Sequence[int], pred_ids: Sequence[int]) -> None:
+        self.recycler.update_from_verification(
+            [int(x) for x in cand_ids],
+            [int(x) for x in pred_ids],
+            prev_context_tok=self._prev_tok,
+        )
+
+    def draft(self, cur_tok: int, k: int) -> list[int]:
+        if k <= 0:
+            return []
+        # 1. Longest suffix-automaton match (1..32 tokens, O(1) amortized)
+        chain, _, _ = self.sam.draft(max_k=k, min_match_len=2)
+        # 2. Fall back to RadixSessionDrafter if SAM match shorter than k
+        if len(chain) < k and self.base is not None:
+            seed = chain[-1] if chain else int(cur_tok)
+            rem = k - len(chain)
+            if hasattr(self.base, "draft_primary_chain"):
+                more, _, _ = self.base.draft_primary_chain(seed, max_len=rem)
+            else:
+                more = self.base.draft(seed, rem)
+            chain.extend(more[:rem])
+        # 3. Fill any remaining tail slots from the <=2.00 MiB Verifier Token Recycling Matrix!
+        if len(chain) < k:
+            seed = chain[-1] if chain else int(cur_tok)
+            prev_ctx = chain[-2] if len(chain) >= 2 else (int(cur_tok) if chain else self._prev_tok)
+            rec = self.recycler.draft_chain(seed, prev_tok=prev_ctx, max_k=k - len(chain), min_conf=1)
+            chain.extend(rec)
+        if len(chain) < k:
+            pad = chain[-1] if chain else int(cur_tok)
+            chain.extend([pad] * (k - len(chain)))
+        return chain[:k]
+
+    def close(self) -> None:
+        if self.base is not None and hasattr(self.base, "close"):
+            self.base.close()
+
+
 class AsymTPSpeculativeEngine:
     """Deadlock-free multi-node synchronized speculative decoding for 2N / 4N Asym-TP & Asym-EP.
 
@@ -1820,15 +1880,20 @@ class AsymTPSpeculativeEngine:
 
     @staticmethod
     def _make_engram_drafter() -> tuple[Any, str]:
-        """Instantiate native `RadixSessionDrafter` (<2 us) if available, else `_SessionNGramDrafter`."""
+        """Instantiate deterministic `SuffixDecoding` + `RadixSessionDrafter` + `TokenRecyclingMatrix` (<2 us)."""
+        base: Any = None
         try:
             try:
                 from bitplane_spec import RadixSessionDrafter
             except ImportError:
                 from silicon_llm.bitplane_spec import RadixSessionDrafter
-            return RadixSessionDrafter(), "engram"
+            base = RadixSessionDrafter()
         except Exception:
-            return _SessionNGramDrafter(max_ngram=4), "ngram"
+            base = _SessionNGramDrafter(max_ngram=4)
+        try:
+            return _HybridSuffixRecycleDrafter(base), "suffix_engram_recycle"
+        except Exception:
+            return base, "engram"
 
     def _broadcast_int32(self, arr: np.ndarray, root: int = 0) -> np.ndarray:
         if self.world_size <= 1 or self.mesh_group is None:
@@ -2034,6 +2099,8 @@ class AsymTPSpeculativeEngine:
 
                 # Step B: Single-pass M = step_k + 1 parallel verification on target across all ranks
                 preds = self.verify_step(cand_sync, t_caches)
+                if engram_drafter is not None and hasattr(engram_drafter, "record_verifier_transitions"):
+                    engram_drafter.record_verifier_transitions([int(x) for x in cand_sync], preds)
 
                 # Step C: Exact greedy acceptance walk (identical across all ranks)
                 accepted: list[int] = []

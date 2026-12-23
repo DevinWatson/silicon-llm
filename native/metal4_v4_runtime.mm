@@ -1336,6 +1336,25 @@ static inline void flash_attn_m4_direct_impl(
     cOut.store(sOut);
 }
 
+kernel void m4_flash_attn_d128_64x64(
+    device const half*        Q       [[buffer(0)]],
+    device const half*        K       [[buffer(1)]],
+    device const half*        V       [[buffer(2)]],
+    device half*              Out     [[buffer(3)]],
+    constant FlashAttnParams& p       [[buffer(4)]],
+    uint                      simd_id [[simdgroup_index_in_threadgroup]],
+    uint                      lane_id [[thread_index_in_simdgroup]],
+    uint3                     tgpig3  [[threadgroup_position_in_grid]],
+    uint3                     ntg3    [[threadgroups_per_grid]]
+) {
+    threadgroup float S_f[64u * 64u];
+    threadgroup half  Ps[64u * 64u];
+    threadgroup float alpha_s[64u];
+    threadgroup float l_s[64u];
+    flash_attn_m4_direct_impl<128u, 64u, 64u>(Q, K, V, Out, p, S_f, Ps, alpha_s, l_s,
+                                              simd_id, lane_id, tgpig3.xy, ntg3.xy);
+}
+
 kernel void m4_flash_attn_d128_32x64(
     device const half*        Q       [[buffer(0)]],
     device const half*        K       [[buffer(1)]],
@@ -4596,6 +4615,7 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_qkv_qmm4_sg1_2x = nil;
     id<MTLComputePipelineState> pso_gate_up_sg1_2x = nil;
     id<MTLComputePipelineState> pso_w4a8_sg1_2x = nil;
+    id<MTLComputePipelineState> pso_flash_d128_64x64 = nil;
     id<MTLComputePipelineState> pso_flash_d128_32x64 = nil;
     id<MTLComputePipelineState> pso_flash_d64_64x64 = nil;
     id<MTLComputePipelineState> pso_flash_d64_32x64 = nil;
@@ -4708,6 +4728,7 @@ struct Metal4Context {
             pso_qkv_qmm4_sg1_2x                = make_pso(@"m4_qkv_qmm4_sg1_2x");
             pso_gate_up_sg1_2x                 = make_pso(@"m4_fused_gate_up_silu4_sg1_2x");
             pso_w4a8_sg1_2x                    = make_pso(@"m4_w4a8_int8_nax_qmm_sg1_2x");
+            pso_flash_d128_64x64               = make_pso(@"m4_flash_attn_d128_64x64");
             pso_flash_d128_32x64               = make_pso(@"m4_flash_attn_d128_32x64");
             pso_flash_d64_64x64                = make_pso(@"m4_flash_attn_d64_64x64");
             pso_flash_d64_32x64                = make_pso(@"m4_flash_attn_d64_32x64");
@@ -4730,7 +4751,7 @@ struct Metal4Context {
                 !pso_rmsnorm_gate_up_qmv4_tg8_1k || !pso_rmsnorm_gate_up_qmv4_tg8 || !pso_rmsnorm_gate_up_qmv4_tg8_8k ||
                 !pso_rmsnorm_lm_head_argmax_tg16_1k || !pso_rmsnorm_lm_head_argmax_tg16_2k || !pso_rmsnorm_lm_head_argmax_tg16 || !pso_rmsnorm_lm_head_argmax_tg16_8k || !pso_argmax_pairs ||
                 !pso_qmm4_sg1_2x || !pso_qmm4_sg1_4x || !pso_qkv_qmm4_sg1_2x || !pso_gate_up_sg1_2x ||
-                !pso_w4a8_sg1_2x || !pso_flash_d128_32x64 || !pso_flash_d64_64x64 || !pso_flash_d64_32x64 ||
+                !pso_w4a8_sg1_2x || !pso_flash_d128_64x64 || !pso_flash_d128_32x64 || !pso_flash_d64_64x64 || !pso_flash_d64_32x64 ||
                 !pso_split_kv_mq || !pso_qmv4_mv_f16 || !pso_gate_up_qmv4_mv_f16 ||
                 !pso_lm_head_argmax_mv_tg16 || !pso_argmax_pairs_mv) {
                 return false;
@@ -4772,6 +4793,7 @@ struct Metal4Model {
 
     std::vector<MappedShard> shards;
     id<MTLResidencySet> residency_set = nil;
+    id<MTLResidencySet> runtime_residency_set = nil;
     std::vector<id<MTLAllocation>> residency_allocs;
 
     Q4Weight embed_tokens;
@@ -4812,11 +4834,16 @@ struct Metal4Model {
     ~Metal4Model() {
         @autoreleasepool {
             if (@available(macOS 15.0, *)) {
+                if (runtime_residency_set && ctx && ctx->queue) {
+                    [runtime_residency_set endResidency];
+                    [ctx->queue removeResidencySet:runtime_residency_set];
+                }
                 if (residency_set && ctx && ctx->queue) {
                     [residency_set endResidency];
                     [ctx->queue removeResidencySet:residency_set];
                 }
             }
+            runtime_residency_set = nil;
             residency_set = nil;
             residency_allocs.clear();
             for (auto& sh : shards) {
@@ -4860,6 +4887,39 @@ struct Metal4Model {
         }
     }
 
+    void commit_runtime_residency() {
+        // Pin all dynamic KV cache + scratchpad MTLBuffers in a persistent Metal 4 MTLResidencySet
+        // attached to the command queue so zero per-CB page-table / hazard tracking walks occur!
+        if (@available(macOS 15.0, *)) {
+            if (!ctx || !ctx->device || !ctx->queue) return;
+            if (runtime_residency_set) {
+                [runtime_residency_set endResidency];
+                [ctx->queue removeResidencySet:runtime_residency_set];
+                runtime_residency_set = nil;
+            }
+            std::vector<id<MTLAllocation>> dyn;
+            dyn.reserve(kv_k.size() * 2 + 16);
+            for (id<MTLBuffer> b : kv_k) if (b) dyn.push_back(b);
+            for (id<MTLBuffer> b : kv_v) if (b) dyn.push_back(b);
+            id<MTLBuffer> sbufs[] = {
+                buf_tokens, buf_h, buf_norm, buf_q, buf_k, buf_v, buf_attn, buf_mlp, buf_logits,
+                buf_act_i8, buf_act_sx, buf_act_sum, buf_split_m, buf_split_l, buf_split_o, buf_sum_sq, buf_gen_tokens
+            };
+            for (id<MTLBuffer> b : sbufs) if (b) dyn.push_back(b);
+            if (dyn.empty()) return;
+            MTLResidencySetDescriptor* desc = [[MTLResidencySetDescriptor alloc] init];
+            desc.initialCapacity = std::max<NSUInteger>(dyn.size() + 16, 64);
+            NSError* err = nil;
+            id<MTLResidencySet> rs = [ctx->device newResidencySetWithDescriptor:desc error:&err];
+            if (!rs) return;
+            for (id<MTLAllocation> a : dyn) [rs addAllocation:a];
+            [rs commit];
+            [rs requestResidency];
+            [ctx->queue addResidencySet:rs];
+            runtime_residency_set = rs;
+        }
+    }
+
     void ensure_kv_cache(uint32_t max_seq, uint32_t max_gen) {
         if (max_seq <= kv_max_seq && kv_k.size() == n_layers && buf_gen_tokens != nil && buf_split_o != nil) return;
         kv_max_seq = std::max(max_seq, 2048u);
@@ -4876,6 +4936,7 @@ struct Metal4Model {
         buf_split_l = ctx->alloc_empty(max_sp * sizeof(float));
         buf_split_o = ctx->alloc_empty(max_sp * size_t(head_dim) * sizeof(float));
         buf_sum_sq  = ctx->alloc_empty(size_t(std::max<uint32_t>(2u * n_layers + 8u, 256u)) * sizeof(float));
+        commit_runtime_residency();
     }
 
     void ensure_scratch(uint32_t L) {
@@ -4908,6 +4969,7 @@ struct Metal4Model {
             buf_act_sx  = ctx->alloc_empty(size_t(scratch_max_L) * (max_k / 64u) * 2u);
             buf_act_sum = ctx->alloc_empty(size_t(scratch_max_L) * (max_k / 64u) * sizeof(float));
         }
+        commit_runtime_residency();
     }
 };
 
@@ -5078,11 +5140,27 @@ static inline void encode_flash_attn(
     id<MTLComputePipelineState> pso = nil;
     uint32_t bq = 32u;
     if (head_dim == 128u) {
-        pso = (L >= 64u) ? ctx->pso_flash_d128_32x64 : ctx->pso_flash_d128;
-        bq  = 32u;
+        if (L >= 512u) {
+            pso = ctx->pso_flash_d128_64x64;
+            bq  = 64u;
+        } else if (L >= 64u) {
+            pso = ctx->pso_flash_d128_32x64;
+            bq  = 32u;
+        } else {
+            pso = ctx->pso_flash_d128;
+            bq  = 32u;
+        }
     } else {
-        pso = (L >= 64u) ? ctx->pso_flash_d64_32x64 : ctx->pso_flash_d64;
-        bq  = 32u;
+        if (L >= 512u) {
+            pso = ctx->pso_flash_d64_64x64;
+            bq  = 64u;
+        } else if (L >= 64u) {
+            pso = ctx->pso_flash_d64_32x64;
+            bq  = 32u;
+        } else {
+            pso = ctx->pso_flash_d64;
+            bq  = 32u;
+        }
     }
     [enc setComputePipelineState:pso];
     [enc setBuffer:q offset:0 atIndex:0];

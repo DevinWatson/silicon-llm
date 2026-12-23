@@ -30,7 +30,12 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 import mlx.core as mx
 import mlx.nn as nn
 from mlx_lm import load
-from mlx_lm.models.activations import swiglu
+try:
+    from mlx_lm.models.activations import swiglu
+except ImportError:
+    @mx.compile
+    def swiglu(gate: mx.array, x: mx.array) -> mx.array:
+        return nn.silu(gate) * x
 import numpy as np
 try:
     import psutil  # type: ignore[import-not-found]

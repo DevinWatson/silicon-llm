@@ -900,6 +900,7 @@ struct ICBGraphHandle {
     std::vector<id<MTLBuffer>> buffers;
     std::vector<ICBRecordedOp> ops;
     id<MTLIndirectCommandBuffer> icb = nil;
+    id<MTLResidencySet> residency_set = nil;
     bool icb_encoded = false;
     double last_exec_ms = 0.0;
 };
@@ -932,6 +933,14 @@ void icb_graph_destroy(void* handle) {
     @autoreleasepool {
         if (!handle) return;
         auto* g = reinterpret_cast<ICBGraphHandle*>(handle);
+        if (@available(macOS 15.0, *)) {
+            if (g->residency_set) {
+                auto& ctx = Metal4Context::instance();
+                [g->residency_set endResidency];
+                if (ctx.queue) [ctx.queue removeResidencySet:g->residency_set];
+                g->residency_set = nil;
+            }
+        }
         g->icb = nil;
         g->ops.clear();
         g->buffers.clear();
@@ -1030,6 +1039,30 @@ int icb_graph_encode_icb(void* handle) {
             [cmd concurrentDispatchThreadgroups:op.grid_tg threadsPerThreadgroup:op.tg_size];
         }
         g->icb = icb;
+        if (@available(macOS 15.0, *)) {
+            if (g->residency_set) {
+                [g->residency_set endResidency];
+                if (ctx.queue) [ctx.queue removeResidencySet:g->residency_set];
+                g->residency_set = nil;
+            }
+            MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
+            rdesc.initialCapacity = std::max<NSUInteger>(g->buffers.size() + g->ops.size() + 8, 32);
+            NSError* rerr = nil;
+            id<MTLResidencySet> rs = [ctx.device newResidencySetWithDescriptor:rdesc error:&rerr];
+            if (rs) {
+                for (id<MTLBuffer> b : g->buffers) {
+                    if (b) [rs addAllocation:b];
+                }
+                for (const auto& op : g->ops) {
+                    if (op.params_buf) [rs addAllocation:op.params_buf];
+                }
+                [rs addAllocation:icb];
+                [rs commit];
+                [rs requestResidency];
+                [ctx.queue addResidencySet:rs];
+                g->residency_set = rs;
+            }
+        }
         g->icb_encoded = true;
         return 0;
     }
@@ -1055,12 +1088,14 @@ int icb_graph_execute(void* handle, double* out_ms) {
         id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
-        for (id<MTLBuffer> b : g->buffers) {
-            [enc useResource:b usage:MTLResourceUsageRead | MTLResourceUsageWrite];
-        }
-        for (const auto& op : g->ops) {
-            if (op.params_buf) {
-                [enc useResource:op.params_buf usage:MTLResourceUsageRead];
+        if (!g->residency_set) {
+            for (id<MTLBuffer> b : g->buffers) {
+                [enc useResource:b usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            }
+            for (const auto& op : g->ops) {
+                if (op.params_buf) {
+                    [enc useResource:op.params_buf usage:MTLResourceUsageRead];
+                }
             }
         }
         // Replay each op through MTLIndirectCommandBuffer with strict inter-op buffer barrier

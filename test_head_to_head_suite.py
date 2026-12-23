@@ -42,12 +42,12 @@ class TestHeadToHeadSuite(unittest.TestCase):
         from model_catalog import FLAGSHIP_CROSSCHECK, USER_26_CATALOG
 
         self.assertEqual(len(FLAGSHIP_CROSSCHECK), 5)
-        self.assertEqual(len(USER_26_CATALOG), 40)
+        self.assertEqual(len(USER_26_CATALOG), 41)
         ids = [m["id"] for m in USER_26_CATALOG]
         self.assertEqual(len(ids), len(set(ids)), "Duplicate model IDs in USER_26_CATALOG")
         for req in (
             "inkling2-mini", "inkling2-mini-base", "inkling2-small", "inkling2-small-mxfp8",
-            "qwen38-27b", "gemma4-26b-a4b", "gpt-oss-20b", "gpt-oss-120b",
+            "qwen38-27b", "gemma4-e2b", "gemma4-26b-a4b", "gpt-oss-20b", "gpt-oss-120b",
             "qwen35-122b-a10b", "minimax-m25", "qwen35-397b-a17b",
             "nemochonk-422b-a24b", "qwen3-coder-480b", "kimi-k25",
         ):
@@ -134,6 +134,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
             "uzu",
             "MetalRT",
             "ANEMLL",
+            "LiteRT-LM",
             "thinkingmachines/Inkling-2-Mini",
         ):
             self.assertIn(token, text)
@@ -146,11 +147,23 @@ class TestHeadToHeadSuite(unittest.TestCase):
         data = json.loads(data_raw)
         comp = data.get("competitors", {})
         self.assertGreaterEqual(comp.get("summary", {}).get("total_pass", 0), 270)
-        self.assertGreaterEqual(len(comp.get("single_stream", {}).get("models", [])), 8)
+        self.assertGreaterEqual(len(comp.get("single_stream", {}).get("models", [])), 32)
+        self.assertGreaterEqual(len(comp.get("exotic_exclusives", {}).get("rows", [])), 12)
         self.assertGreaterEqual(len(comp.get("rag_batch", {}).get("groups", [])), 4)
         self.assertGreaterEqual(len(comp.get("multinode", {}).get("groups", [])), 5)
         self.assertGreaterEqual(len(comp.get("catalog_2026", {}).get("rows", [])), 12)
         self.assertGreaterEqual(len(comp.get("energy", {}).get("groups", [])), 3)
+
+        rf = data.get("roofline_audit", {})
+        self.assertGreaterEqual(len(rf.get("models", [])), 5)
+        self.assertGreaterEqual(len(rf.get("sllm_v6", [])), 3)
+        self.assertIn("v56_sota", data.get("hillclimb", {}))
+        self.assertIn("symbiosis_3way", data.get("scorecard", {}).get("modes", {}))
+        self.assertIn("symbiosis_3way", data.get("ane_gpu", {}).get("tiers", {}))
+
+        valid_cats = {"Head-to-Head", "MacBook Neo", "M5 Pro Pod", "Inference", "SiliconNativeLM", "Training", "ANE+GPU"}
+        for row in data.get("explorer", []):
+            self.assertIn(row.get("category"), valid_cats, f"Unmapped explorer category in {row}")
 
         for web_file in ("index.html", "app.js", "styles.css", "build_pages_data.py", "data.json"):
             content = (DOCS_DIR / web_file).read_text(encoding="utf-8")
@@ -165,7 +178,8 @@ class TestHeadToHeadSuite(unittest.TestCase):
         spec.loader.exec_module(mod)
         built = mod.build_data()
         self.assertIn("competitors", built)
-        self.assertEqual(built["meta"]["release"], "v5.3.0")
+        self.assertIn("roofline_audit", built)
+        self.assertEqual(built["meta"]["release"], "v5.7.0")
 
     def test_no_competitor_proxy_relabeling_in_silicon_adapters(self) -> None:
         """Permanent AST + JSON integrity guard: NO `siliconllm_*` adapter may proxy competitor engines."""
@@ -185,6 +199,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
             "run_metalrt",
             "run_uzu",
             "run_anemll",
+            "run_litert_lm",
         }
         forbidden_substrings = ("llama-bench", "llama-cli", "stream_generate")
 
@@ -241,6 +256,25 @@ class TestHeadToHeadSuite(unittest.TestCase):
                         "5.0.0-icb-universal",
                         f"Legacy unbound stream_generate record found in {fname}: {r}",
                     )
+
+    def test_litert_lm_catalog_and_live_records_coverage(self) -> None:
+        from model_catalog import FLAGSHIP_CROSSCHECK, USER_26_CATALOG
+
+        by_id = {m["id"]: m for m in (FLAGSHIP_CROSSCHECK + USER_26_CATALOG)}
+        for mid in ("qwen3-0.6b", "gemma4-e2b", "gemma4-26b-a4b", "gemma4-31b"):
+            self.assertIn("litert", by_id[mid], f"Missing litert spec on {mid}")
+            self.assertIn("litert-community/", by_id[mid]["litert"]["repo"])
+        self.assertIn("litert_npu", by_id["gemma4-e2b"])
+
+        m5max = json.loads((RESULTS_DIR / "head_to_head_1n_m5_max.json").read_text(encoding="utf-8"))
+        litert_pass = [
+            r for r in m5max.get("records", [])
+            if str(r.get("engine", "")).startswith("litert_lm") and r.get("status") == "PASS"
+        ]
+        self.assertGreaterEqual(len(litert_pass), 6, "Expected live PASS records for litert_lm & litert_lm_npu")
+        litert_engines = {r["engine"] for r in litert_pass}
+        self.assertIn("litert_lm", litert_engines)
+        self.assertIn("litert_lm_npu", litert_engines)
 
 
 if __name__ == "__main__":

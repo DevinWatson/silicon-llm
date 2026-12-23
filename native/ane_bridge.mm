@@ -868,10 +868,17 @@ int ane_eco_llama_generate(
 
         auto t_pre0 = std::chrono::steady_clock::now();
 
-        // 1) Prefill [0 .. prompt_len - 2] using batched `prefill` function (B=prefill_batch_size) when available
+        // 1) Prefill [0 .. prompt_len - 1] using batched `prefill` function (B=prefill_batch_size) when available.
+        //    When prompt_len is an exact multiple of B (e.g. 256 = 4 * 64) and `pf_out_arr` has `[1, 1, hidden_size]`
+        //    (last token's post-norm hidden state), all 256 tokens execute in 4 ANE batches with 0 single-step fallbacks!
         int pos = 0;
         const int prefill_limit = prompt_len - 1;
-        if (h_pf && h_pf->model && prefill_batch_size > 1 && prefill_limit >= prefill_batch_size) {
+        bool last_tok_computed_by_pf = false;
+        if (h_pf && h_pf->model && prefill_batch_size > 1 && prompt_len >= prefill_batch_size) {
+            NSDictionary<NSString*, MLFeatureDescription*>* pf_inputs = h_pf->model.modelDescription.inputDescriptionsByName;
+            NSDictionary<NSString*, MLFeatureDescription*>* pf_outputs = h_pf->model.modelDescription.outputDescriptionsByName;
+            BOOL pf_has_upd = (pf_inputs[@"update_mask"] != nil);
+
             MLMultiArray* emb_b_arr = [[MLMultiArray alloc] initWithShape:@[@1, @(prefill_batch_size), @(hidden_size)]
                                                                  dataType:MLMultiArrayDataTypeFloat16
                                                                     error:&err];
@@ -884,27 +891,58 @@ int ane_eco_llama_generate(
             MLMultiArray* msk_b_arr = [[MLMultiArray alloc] initWithShape:@[@1, @1, @(prefill_batch_size), @(context_length)]
                                                                  dataType:MLMultiArrayDataTypeFloat16
                                                                     error:&err];
-            MLMultiArray* pf_out_arr = [[MLMultiArray alloc] initWithShape:@[@1, @(prefill_batch_size), @(hidden_size)]
-                                                                  dataType:MLMultiArrayDataTypeFloat16
-                                                                     error:&err];
-            if (emb_b_arr && pos_b_arr && cur_b_arr && msk_b_arr && pf_out_arr) {
+
+            // Match exact declared output shape of `prefill` (e.g. `[1, 1, 2048]` on ANEMLL vs `[1, B, H]`)!
+            MLMultiArray* pf_out_arr = nil;
+            MLFeatureDescription* pf_out_fd = pf_outputs[@"output_hidden_states"];
+            if (pf_out_fd && pf_out_fd.multiArrayConstraint && pf_out_fd.multiArrayConstraint.shape.count > 0) {
+                pf_out_arr = [[MLMultiArray alloc] initWithShape:pf_out_fd.multiArrayConstraint.shape
+                                                        dataType:MLMultiArrayDataTypeFloat16
+                                                           error:&err];
+            }
+
+            MLMultiArray* pf_upd_arr = nil;
+            uint16_t* pf_upd_ptr = nullptr;
+            if (pf_has_upd) {
+                NSArray<NSNumber*>* upd_shp = pf_inputs[@"update_mask"].multiArrayConstraint.shape;
+                if (!upd_shp || upd_shp.count == 0) upd_shp = @[@1, @1, @(context_length), @(prefill_batch_size)];
+                pf_upd_arr = [[MLMultiArray alloc] initWithShape:upd_shp
+                                                        dataType:MLMultiArrayDataTypeFloat16
+                                                           error:&err];
+                if (pf_upd_arr) {
+                    pf_upd_ptr = reinterpret_cast<uint16_t*>(pf_upd_arr.dataPointer);
+                    std::memset(pf_upd_ptr, 0, static_cast<size_t>(pf_upd_arr.count) * sizeof(uint16_t));
+                }
+            }
+
+            const int max_pf_end = (pf_out_arr != nil && static_cast<int>(pf_out_arr.count) >= hidden_size)
+                ? prompt_len
+                : prefill_limit;
+
+            if (emb_b_arr && pos_b_arr && cur_b_arr && msk_b_arr) {
                 uint16_t* emb_b_ptr = reinterpret_cast<uint16_t*>(emb_b_arr.dataPointer);
                 int32_t* pos_b_ptr  = reinterpret_cast<int32_t*>(pos_b_arr.dataPointer);
                 int32_t* cur_b_ptr  = reinterpret_cast<int32_t*>(cur_b_arr.dataPointer);
                 uint16_t* msk_b_ptr = reinterpret_cast<uint16_t*>(msk_b_arr.dataPointer);
                 const uint16_t* hid1_u16 = reinterpret_cast<const uint16_t*>(hid1_arr.dataPointer);
 
+                NSMutableDictionary* pf_dict = [NSMutableDictionary dictionaryWithDictionary:@{
+                    @"hidden_states": [MLFeatureValue featureValueWithMultiArray:emb_b_arr],
+                    @"position_ids":  [MLFeatureValue featureValueWithMultiArray:pos_b_arr],
+                    @"causal_mask":   [MLFeatureValue featureValueWithMultiArray:msk_b_arr],
+                    @"current_pos":   [MLFeatureValue featureValueWithMultiArray:cur_b_arr],
+                }];
+                if (pf_has_upd && pf_upd_arr) {
+                    pf_dict[@"update_mask"] = [MLFeatureValue featureValueWithMultiArray:pf_upd_arr];
+                }
                 MLDictionaryFeatureProvider* pf_prov = [[MLDictionaryFeatureProvider alloc]
-                    initWithDictionary:@{
-                        @"hidden_states": [MLFeatureValue featureValueWithMultiArray:emb_b_arr],
-                        @"position_ids":  [MLFeatureValue featureValueWithMultiArray:pos_b_arr],
-                        @"causal_mask":   [MLFeatureValue featureValueWithMultiArray:msk_b_arr],
-                        @"current_pos":   [MLFeatureValue featureValueWithMultiArray:cur_b_arr],
-                    } error:&err];
+                    initWithDictionary:pf_dict error:&err];
                 MLPredictionOptions* pf_opts = [[MLPredictionOptions alloc] init];
-                pf_opts.outputBackings = @{@"output_hidden_states": pf_out_arr};
+                if (pf_out_arr) {
+                    pf_opts.outputBackings = @{@"output_hidden_states": pf_out_arr};
+                }
 
-                while (pos + prefill_batch_size <= prefill_limit) {
+                while (pos + prefill_batch_size <= max_pf_end) {
                     // Fill [1, B, H] embeddings via fast 1-token LUT8 embed calls
                     for (int b = 0; b < prefill_batch_size; ++b) {
                         tok1_ptr[0] = prompt_ids[pos + b];
@@ -924,6 +962,12 @@ int ane_eco_llama_generate(
                     if (!pout || err) { err = nil; goto fallback_single_prefill; }
                     for (int b = 0; b < prefill_batch_size; ++b) mask1_ptr[pos + b] = 0x0000;
                     pos += prefill_batch_size;
+                    if (pos == prompt_len && pf_out_arr != nil) {
+                        const uint16_t* pf_src = reinterpret_cast<const uint16_t*>(pf_out_arr.dataPointer);
+                        const size_t last_off = static_cast<size_t>(pf_out_arr.count) - static_cast<size_t>(hidden_size);
+                        std::memcpy(out1_arr.dataPointer, pf_src + last_off, static_cast<size_t>(hidden_size) * sizeof(uint16_t));
+                        last_tok_computed_by_pf = true;
+                    }
                 }
             }
         }
@@ -1001,9 +1045,42 @@ int ane_eco_llama_generate(
 
         // Last prompt token produces first generated token (closes prefill TTFT!)
         int32_t cur_tok = 0;
-        int rc = step_and_argmax(prompt_ids[prompt_len - 1], pos, cur_tok);
-        if (rc != 0) return rc;
-        ++pos;
+        if (last_tok_computed_by_pf) {
+            id<MLFeatureProvider> lout = [h_lm->model predictionFromFeatures:lm_prov options:lm_opts error:&err];
+            if (!lout || err) return -22;
+            float best_val = -1e30f;
+            int32_t best_idx = 0;
+            int32_t base = 0;
+            if (!logit_ptrs.empty() && lm_backings.count == logit_keys.count) {
+                for (size_t k = 0; k < logit_ptrs.size(); ++k) {
+                    const __fp16* p = logit_ptrs[k];
+                    const int n = logit_lens[k];
+                    for (int i = 0; i < n; ++i) {
+                        float v = static_cast<float>(p[i]);
+                        if (v > best_val) { best_val = v; best_idx = base + i; }
+                    }
+                    base += n;
+                }
+            } else {
+                for (NSString* key in logit_keys) {
+                    MLMultiArray* la = [lout featureValueForName:key].multiArrayValue;
+                    if (!la) continue;
+                    const __fp16* p = reinterpret_cast<const __fp16*>(la.dataPointer);
+                    const int n = static_cast<int>(la.count);
+                    for (int i = 0; i < n; ++i) {
+                        float v = static_cast<float>(p[i]);
+                        if (v > best_val) { best_val = v; best_idx = base + i; }
+                    }
+                    base += n;
+                }
+            }
+            cur_tok = best_idx;
+        } else {
+            int rc = step_and_argmax(prompt_ids[prompt_len - 1], pos, cur_tok);
+            if (rc != 0) return rc;
+            ++pos;
+        }
+        int rc = 0;
 
         auto t_first = std::chrono::steady_clock::now();
         out_tokens[0] = cur_tok;

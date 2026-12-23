@@ -86,6 +86,20 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "arch": "gemma4_text",
         "mlx": {"repo": "galinilin/cellgemma-e4b-MLX-8bit", "est_gb": 8.2},
         "gguf": {"repo": "galinilin/cellgemma-e4b-GGUF", "patterns": ["*Q4_K_M.gguf", "*Q8_0.gguf"], "est_gb": 8.6},
+        "mtp": {"repo": "unsloth/gemma-4-E4B-it-qat-GGUF", "patterns": ["MTP/mtp-gemma-4-E4B-it-Q4_0.gguf"], "est_gb": 0.06},
+    },
+    {
+        "id": "gemma4-e2b",
+        "official_id": "google/gemma-4-E2B-it",
+        "access": "public",
+        "tier": "core",
+        "family": "edge_multimodal_2b",
+        "arch": "gemma4",
+        "mlx": {"repo": "mlx-community/gemma-4-e2b-it-4bit", "est_gb": 3.55},
+        "gguf": {"repo": "unsloth/gemma-4-E2B-it-qat-GGUF", "patterns": ["gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"], "est_gb": 2.62},
+        "mtp": {"repo": "unsloth/gemma-4-E2B-it-qat-GGUF", "patterns": ["MTP/mtp-gemma-4-E2B-it-Q4_0.gguf"], "est_gb": 0.06},
+        "litert": {"repo": "litert-community/gemma-4-E2B-it-litert-lm", "patterns": ["gemma-4-E2B-it-gpu.litertlm"], "est_gb": 2.39},
+        "litert_npu": {"repo": "litert-community/gemma-4-E2B-it-litert-lm", "patterns": ["gemma-4-E2B-it_coreai_4k.litertlm"], "est_gb": 3.19},
     },
     {
         "id": "smolswarm-9b",
@@ -157,6 +171,8 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "arch": "gemma4",
         "mlx": {"repo": "lmstudio-community/gemma-4-31B-it-MLX-4bit", "est_gb": 18.4},
         "gguf": {"repo": "unsloth/gemma-4-31B-it-GGUF", "patterns": ["*UD-Q4_K_XL.gguf", "*Q4_K_M.gguf"], "est_gb": 18.3},
+        "mtp": {"repo": "unsloth/gemma-4-31B-it-qat-GGUF", "patterns": ["MTP/mtp-gemma-4-31B-it-Q4_0.gguf"], "est_gb": 0.27},
+        "litert": {"repo": "litert-community/gemma-4-31B-it-litert-lm", "patterns": ["gemma-4-31B-it-gpu.litertlm"], "est_gb": 20.13},
     },
     {
         "id": "minicpm5-15b-a25b",
@@ -261,6 +277,8 @@ USER_26_CATALOG: list[dict[str, Any]] = [
         "arch": "gemma4",
         "mlx": {"repo": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit", "est_gb": 15.7},
         "gguf": None,
+        "mtp": {"repo": "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "patterns": ["MTP/mtp-gemma-4-26B-A4B-it-Q4_0.gguf"], "est_gb": 0.25},
+        "litert": {"repo": "litert-community/gemma-4-26B-A4B-it-litert-lm", "patterns": ["gemma-4-26B-A4B-it-gpu.litertlm"], "est_gb": 16.66},
     },
     {
         "id": "gpt-oss-20b",
@@ -454,6 +472,7 @@ FLAGSHIP_CROSSCHECK: list[dict[str, Any]] = [
         "arch": "qwen3",
         "mlx_local": str(EXISTING_CACHE / "Qwen3-0.6B-4bit"),
         "gguf": {"repo": "unsloth/Qwen3-0.6B-GGUF", "patterns": ["*Q4_K_M.gguf"], "est_gb": 0.4},
+        "litert": {"repo": "litert-community/Qwen3-0.6B", "patterns": ["Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm"], "est_gb": 0.34},
     },
     {
         "id": "llama32-1b",
@@ -623,6 +642,12 @@ def download_tier(
             jobs.append((mid, "gguf", m["gguf"]["repo"], root / "gguf" / mid, m["gguf"].get("patterns"), m["gguf"].get("ignore_patterns")))
         if "mirai" in formats and m.get("mirai") and m["mirai"].get("repo"):
             jobs.append((mid, "mirai", m["mirai"]["repo"], root / "mirai" / mid, None, m["mirai"].get("ignore_patterns")))
+        if "litert" in formats and m.get("litert") and m["litert"].get("repo"):
+            jobs.append((mid, "litert", m["litert"]["repo"], root / "litert" / mid, m["litert"].get("patterns"), m["litert"].get("ignore_patterns")))
+        if "litert" in formats and m.get("litert_npu") and m["litert_npu"].get("repo"):
+            jobs.append((mid, "litert_npu", m["litert_npu"]["repo"], root / "litert" / f"{mid}-npu", m["litert_npu"].get("patterns"), m["litert_npu"].get("ignore_patterns")))
+        if "mtp" in formats and m.get("mtp") and m["mtp"].get("repo"):
+            jobs.append((mid, "mtp", m["mtp"]["repo"], root / "mtp" / mid, m["mtp"].get("patterns"), m["mtp"].get("ignore_patterns")))
 
     print(f"Queued {len(jobs)} downloads into {root} (workers={max_workers})...", flush=True)
     results: list[dict[str, Any]] = []
@@ -654,7 +679,7 @@ def download_tier(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Competitor Head-to-Head Model Catalog & Downloader")
     ap.add_argument("--tiers", nargs="+", default=["flagship", "core"], choices=["flagship", "core", "frontier"])
-    ap.add_argument("--formats", nargs="+", default=["mlx", "gguf", "mirai"], choices=["mlx", "gguf", "mirai"])
+    ap.add_argument("--formats", nargs="+", default=["mlx", "gguf", "mirai", "litert", "mtp"], choices=["mlx", "gguf", "mirai", "litert", "mtp"])
     ap.add_argument("--ids", nargs="*", default=None)
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--dest-root", type=str, default=None, help="Optional override download directory")

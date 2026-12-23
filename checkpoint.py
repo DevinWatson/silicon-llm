@@ -47,6 +47,12 @@ def is_silicon_checkpoint(path_or_repo: str | Path) -> bool:
     return p.is_dir() and (p / SILICON_META_FILE).exists()
 
 
+def is_silicon_v6_checkpoint(path_or_repo: str | Path) -> bool:
+    from compiler.sllm_packager import is_sllm_v6_bundle
+
+    return is_sllm_v6_bundle(path_or_repo)
+
+
 def convert_and_save_checkpoint(
     donor_repo_or_path: str | Path,
     output_dir: str | Path,
@@ -190,6 +196,10 @@ def load_silicon_checkpoint(ckpt_dir: str | Path, *, lazy: bool = False) -> tupl
 
     t0 = time.perf_counter()
     meta = json.loads((p / SILICON_META_FILE).read_text(encoding="utf-8"))
+    if str(meta.get("format", "")) == "silicon_llm_v6":
+        from compiler.sllm_packager import load_sllm_v6_bundle
+
+        return load_sllm_v6_bundle(p)
     cfg = json.loads((p / "config.json").read_text(encoding="utf-8"))
     cfg.pop("quantization", None)
     cfg.pop("quantization_config", None)

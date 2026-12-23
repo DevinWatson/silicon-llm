@@ -99,5 +99,15 @@ clang++ -O3 -std=c++20 -fobjc-arc -shared \
   -framework Foundation -framework Metal \
   nvme_expert_streamer.mm -o libnvme_streamer.dylib
 
-echo "Built all 12 native Apple Silicon v5.1 dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
-ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib libbitplane_spec.dylib libgrammar_spec.dylib libgguf_loader.dylib libicb_graph_runner.dylib libnvme_streamer.dylib
+if xcrun --show-sdk-path 2>/dev/null | xargs -I{} test -d "{}/System/Library/Frameworks/CoreAI.framework"; then
+  xcrun swiftc -O -whole-module-optimization -parse-as-library -emit-library \
+    -Xlinker -install_name -Xlinker @rpath/libcoreai_ane.dylib \
+    -framework Foundation -framework Metal -framework CoreAI \
+    coreai_ane_bridge.swift -o libcoreai_ane.dylib
+  COREAI_BUILT="libcoreai_ane.dylib"
+else
+  COREAI_BUILT=""
+fi
+
+echo "Built native Apple Silicon v5.4 dylibs (${BRAND}, ${MCPU_FLAG}) in $(pwd):"
+ls -lh libfast_gptq.dylib libuma_engram.dylib libsilicon_engine.dylib libioreport_telemetry.dylib libsilicon_rdma.dylib libane_eagle.dylib libmetal4_v4.dylib libbitplane_spec.dylib libgrammar_spec.dylib libgguf_loader.dylib libicb_graph_runner.dylib libnvme_streamer.dylib ${COREAI_BUILT}
