@@ -55,7 +55,7 @@
     "nemochonk-95b-a7b": { name: "NemoChonk 95B", params: 95 },
   };
 
-  // Curated quick-access tabs for Single-Model Speed
+  // Curated quick-access tabs for Single-Model Speed (fits cleanly on 1 row at 1280px)
   const FEATURED_SINGLE_TABS = [
     "qwen38-27b",
     "zaya15-8b-diffusion",
@@ -64,8 +64,6 @@
     "llama31-8b",
     "qwen25-7b",
     "qwen3-30b-a3b",
-    "gpt-oss-20b",
-    "llama33-70b",
   ];
 
   // Clean framework family names (collapses internal sub-variants into 1 bar per framework)
@@ -542,15 +540,20 @@
       const sil = eItems.find((x) => x.fam === "SiliconLLM");
       const bestComp = eItems.find((x) => x.fam !== "SiliconLLM");
       const eCallout = document.getElementById("energy-callout");
+      const fmtMj = (v) => (v < 1 ? `${fmt(v, 1)} mJ` : `${fmt(v, 0)} mJ`);
       if (eCallout && sil && bestComp) {
         if (sil.val <= bestComp.val) {
-          const saved = Math.round((1 - sil.val / bestComp.val) * 100);
-          eCallout.innerHTML = `<span class="callout-multiplier">${saved}% less energy</span><span class="callout-context">${fmt(sil.val, 0)} mJ/tok (${fmt(sil.raw.watts, 1)} W) vs. ${fmt(bestComp.val, 0)} mJ on ${escapeHtml(bestComp.fam)}</span>`;
+          if (sil.val < 1) {
+            eCallout.innerHTML = `<span class="callout-multiplier">Zero GPU power</span><span class="callout-context">Runs entirely on the 16-core Neural Engine (${fmtMj(sil.val)} GPU energy vs. ${fmtMj(bestComp.val)} on ${escapeHtml(bestComp.fam)})</span>`;
+          } else {
+            const saved = Math.round((1 - sil.val / bestComp.val) * 100);
+            eCallout.innerHTML = `<span class="callout-multiplier">${saved}% less energy</span><span class="callout-context">${fmtMj(sil.val)}/tok (${fmt(sil.raw.watts, 1)} W) vs. ${fmtMj(bestComp.val)} on ${escapeHtml(bestComp.fam)}</span>`;
+          }
         } else {
           eCallout.innerHTML = `<span class="callout-multiplier">${escapeHtml(bestComp.fam)} leads</span><span class="callout-context">${fmt(bestComp.val, 1)} mJ/tok on dedicated Neural Engine mode</span>`;
         }
       }
-      document.getElementById("energy-bars").innerHTML = renderBarsHtml(eItems, (v) => `${fmt(v, 0)} mJ`, true);
+      document.getElementById("energy-bars").innerHTML = renderBarsHtml(eItems, fmtMj, true);
     }
   }
 
