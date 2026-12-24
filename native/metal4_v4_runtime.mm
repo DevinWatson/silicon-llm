@@ -2546,6 +2546,48 @@ kernel void m4_embed_gather_4bit(
     }
 }
 
+kernel void m4_embed_gather_f16(
+    device const int*     token_ids [[buffer(0)]],
+    device const half*    w         [[buffer(1)]],
+    device half*          out       [[buffer(2)]],
+    device float*         sum_sq_b  [[buffer(3)]],
+    constant EmbedParams& p         [[buffer(4)]],
+    uint                  tid       [[thread_position_in_threadgroup]],
+    uint                  sg        [[simdgroup_index_in_threadgroup]],
+    uint                  lane      [[thread_index_in_simdgroup]],
+    uint                  pos       [[threadgroup_position_in_grid]]
+) {
+    if (pos == 0u && p.write_sum_sq != 0u && tid < p.n_clear_slots) {
+        sum_sq_b[tid] = 0.0f;
+    }
+    if (pos >= p.L) return;
+    const uint D = p.D;
+    const uint tok = uint(token_ids[pos]);
+    const size_t w_row = size_t(tok) * size_t(D);
+    const size_t o_row = size_t(pos) * size_t(D);
+
+    float sq = 0.0f;
+    for (uint d = tid; d < D; d += 256u) {
+        const half hv = w[w_row + d];
+        out[o_row + d] = hv;
+        if (p.write_sum_sq != 0u) {
+            const float fv = float(hv);
+            sq += fv * fv;
+        }
+    }
+    if (p.write_sum_sq != 0u && pos == 0u) {
+        threadgroup float tg_sq[8];
+        sq = simd_sum(sq);
+        if (lane == 0u) tg_sq[sg] = sq;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0u) {
+            float tot = 0.0f;
+            for (uint i = 0u; i < 8u; ++i) tot += tg_sq[i];
+            sum_sq_b[0] = tot;
+        }
+    }
+}
+
 // -----------------------------------------------------------------------------
 // 7. Vectorized 4-Bit Single-Row GEMV (uint2 = 16 nibbles/load, 4 rows/TG)
 //    Used for both lm_head -> FP32 logits and S=1 zero-MLX decode -> FP16
@@ -5352,6 +5394,7 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_rmsnorm = nil;
     id<MTLComputePipelineState> pso_rope_qk = nil;
     id<MTLComputePipelineState> pso_embed4 = nil;
+    id<MTLComputePipelineState> pso_embed_f16 = nil;
     id<MTLComputePipelineState> pso_qmv4 = nil;
     id<MTLComputePipelineState> pso_qmv4_f16 = nil;
     id<MTLComputePipelineState> pso_gate_up_qmv4 = nil;
@@ -5477,6 +5520,7 @@ struct Metal4Context {
             pso_rmsnorm              = make_pso(@"m4_rmsnorm_f16");
             pso_rope_qk              = make_pso(@"m4_rope_qk_inplace_f16");
             pso_embed4               = make_pso(@"m4_embed_gather_4bit");
+            pso_embed_f16            = make_pso(@"m4_embed_gather_f16");
             pso_qmv4                 = make_pso(@"m4_qmv4_1row_f32");
             pso_qmv4_f16             = make_pso(@"m4_qmv4_f16");
             pso_gate_up_qmv4         = make_pso(@"m4_fused_gate_up_silu_qmv4");
@@ -5532,7 +5576,7 @@ struct Metal4Context {
             if (!pso_qmm4_bm16 || !pso_qmm4_bm32 || !pso_qmm4_bm64 || !pso_qmm4_bm128 || !pso_qmm4_bm128_bn128 ||
                 !pso_gate_up_bm16 || !pso_gate_up_bm32 || !pso_gate_up_bm64 || !pso_gate_up_bm128 ||
                 !pso_flash_d64 || !pso_flash_d128 || !pso_rmsnorm ||
-                !pso_rope_qk || !pso_embed4 || !pso_qmv4 ||
+                !pso_rope_qk || !pso_embed4 || !pso_embed_f16 || !pso_qmv4 ||
                 !pso_qmv4_f16 || !pso_gate_up_qmv4 || !pso_kv_write || !pso_gqa_decode || !pso_argmax ||
                 !pso_rope_qknorm_kv || !pso_rmsnorm_qkv_qmv4 || !pso_qkv_qmv4_nonorm ||
                 !pso_rmsnorm_gate_up_qmv4 || !pso_gate_up_nonorm_qmv4 || !pso_qkv_qmm4_bm128 ||
@@ -5590,6 +5634,7 @@ struct Metal4Model {
     std::vector<id<MTLAllocation>> residency_allocs;
 
     Q4Weight embed_tokens;
+    bool embed_is_f16 = false;
     Q4Weight lm_head;
     BufSlice final_norm;
     BufSlice rope_inv_freq;
@@ -6695,9 +6740,16 @@ void metal4_v4_model_set_globals(
     @autoreleasepool {
         const size_t V = m->vocab_size;
         const size_t D = m->hidden_size;
-        m->embed_tokens.w = m->ctx->slice_copy(emb_w, V * (D / 8) * 4);
-        m->embed_tokens.s = m->ctx->slice_copy(emb_s, V * (D / 64) * 2);
-        m->embed_tokens.b = m->ctx->slice_copy(emb_b, V * (D / 64) * 2);
+        m->embed_is_f16 = (emb_s == nullptr);
+        if (m->embed_is_f16) {
+            m->embed_tokens.w = m->ctx->slice_copy(emb_w, V * D * 2);
+            m->embed_tokens.s = BufSlice{};
+            m->embed_tokens.b = BufSlice{};
+        } else {
+            m->embed_tokens.w = m->ctx->slice_copy(emb_w, V * (D / 8) * 4);
+            m->embed_tokens.s = m->ctx->slice_copy(emb_s, V * (D / 64) * 2);
+            m->embed_tokens.b = m->ctx->slice_copy(emb_b, V * (D / 64) * 2);
+        }
         m->embed_tokens.N = m->vocab_size;
         m->embed_tokens.K = m->hidden_size;
 
@@ -6734,9 +6786,16 @@ void metal4_v4_model_set_globals_mapped(
         const size_t D = m->hidden_size;
         const size_t wb = V * (D / 8) * 4;
         const size_t sb = V * (D / 64) * 2;
-        m->embed_tokens.w = resolve_slice(m, emb_w_sh, emb_w_off, emb_w_fb, wb);
-        m->embed_tokens.s = resolve_slice(m, emb_s_sh, emb_s_off, emb_s_fb, sb);
-        m->embed_tokens.b = resolve_slice(m, emb_b_sh, emb_b_off, emb_b_fb, sb);
+        m->embed_is_f16 = (emb_s_sh < 0 && emb_s_fb == nullptr);
+        if (m->embed_is_f16) {
+            m->embed_tokens.w = resolve_slice(m, emb_w_sh, emb_w_off, emb_w_fb, V * D * 2);
+            m->embed_tokens.s = BufSlice{};
+            m->embed_tokens.b = BufSlice{};
+        } else {
+            m->embed_tokens.w = resolve_slice(m, emb_w_sh, emb_w_off, emb_w_fb, wb);
+            m->embed_tokens.s = resolve_slice(m, emb_s_sh, emb_s_off, emb_s_fb, sb);
+            m->embed_tokens.b = resolve_slice(m, emb_b_sh, emb_b_off, emb_b_fb, sb);
+        }
         m->embed_tokens.N = m->vocab_size;
         m->embed_tokens.K = m->hidden_size;
 
@@ -6868,17 +6927,26 @@ double metal4_v4_forward_model_prefill(
             id<MTLCommandBuffer> cb = [m->ctx->queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
-            // 1. 4-bit Embedding Gather -> buf_h [L, D]
+            // 1. 4-bit or FP16 Embedding Gather -> buf_h [L, D]
             {
                 EmbedParamsC ep{L, m->hidden_size, 0u, 0u};
-                [enc setComputePipelineState:m->ctx->pso_embed4];
-                [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
-                [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
-                [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
-                [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
-                [enc setBuffer:m->buf_h offset:0 atIndex:4];
-                [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
-                [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                if (m->embed_is_f16) {
+                    [enc setComputePipelineState:m->ctx->pso_embed_f16];
+                    [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                    [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                    [enc setBuffer:m->buf_h offset:0 atIndex:2];
+                    [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:3];
+                    [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                } else {
+                    [enc setComputePipelineState:m->ctx->pso_embed4];
+                    [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                    [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                    [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
+                    [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
+                    [enc setBuffer:m->buf_h offset:0 atIndex:4];
+                    [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
+                    [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                }
                 [enc dispatchThreadgroups:MTLSizeMake(L, 1, 1)
                     threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             }
@@ -7068,14 +7136,23 @@ int metal4_v4_generate_greedy(
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
             EmbedParamsC ep{L, m->hidden_size, 0u, 0u};
-            [enc setComputePipelineState:m->ctx->pso_embed4];
-            [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
-            [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
-            [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
-            [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
-            [enc setBuffer:m->buf_h offset:0 atIndex:4];
-            [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
-            [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+            if (m->embed_is_f16) {
+                [enc setComputePipelineState:m->ctx->pso_embed_f16];
+                [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                [enc setBuffer:m->buf_h offset:0 atIndex:2];
+                [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+            } else {
+                [enc setComputePipelineState:m->ctx->pso_embed4];
+                [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
+                [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
+                [enc setBuffer:m->buf_h offset:0 atIndex:4];
+                [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+            }
             [enc dispatchThreadgroups:MTLSizeMake(L, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 
             for (uint32_t i = 0; i < m->n_layers; ++i) {
@@ -7276,14 +7353,23 @@ int metal4_v4_generate_greedy(
                 const uint32_t pos = L + step;
 
                 EmbedParamsC ep{1u, m->hidden_size, 1u, std::min<uint32_t>(2u * m->n_layers + 4u, 256u)};
-                [enc setComputePipelineState:m->ctx->pso_embed4];
-                [enc setBuffer:m->buf_gen_tokens offset:size_t(step) * sizeof(int32_t) atIndex:0];
-                [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
-                [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
-                [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
-                [enc setBuffer:m->buf_h offset:0 atIndex:4];
-                [enc setBuffer:m->buf_sum_sq offset:0 atIndex:5];
-                [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                if (m->embed_is_f16) {
+                    [enc setComputePipelineState:m->ctx->pso_embed_f16];
+                    [enc setBuffer:m->buf_gen_tokens offset:size_t(step) * sizeof(int32_t) atIndex:0];
+                    [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                    [enc setBuffer:m->buf_h offset:0 atIndex:2];
+                    [enc setBuffer:m->buf_sum_sq offset:0 atIndex:3];
+                    [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                } else {
+                    [enc setComputePipelineState:m->ctx->pso_embed4];
+                    [enc setBuffer:m->buf_gen_tokens offset:size_t(step) * sizeof(int32_t) atIndex:0];
+                    [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                    [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
+                    [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
+                    [enc setBuffer:m->buf_h offset:0 atIndex:4];
+                    [enc setBuffer:m->buf_sum_sq offset:0 atIndex:5];
+                    [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                }
                 [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 
                 for (uint32_t i = 0; i < m->n_layers; ++i) {
@@ -7567,14 +7653,23 @@ int metal4_v4_generate_greedy(
                         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
                         EmbedParamsC ep{M_v, m->hidden_size, 0u, 0u};
-                        [enc setComputePipelineState:m->ctx->pso_embed4];
-                        [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
-                        [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
-                        [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
-                        [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
-                        [enc setBuffer:m->buf_h offset:0 atIndex:4];
-                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
-                        [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                        if (m->embed_is_f16) {
+                            [enc setComputePipelineState:m->ctx->pso_embed_f16];
+                            [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                            [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                            [enc setBuffer:m->buf_h offset:0 atIndex:2];
+                            [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:3];
+                            [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                        } else {
+                            [enc setComputePipelineState:m->ctx->pso_embed4];
+                            [enc setBuffer:m->buf_tokens offset:0 atIndex:0];
+                            [enc setBuffer:m->embed_tokens.w.buf offset:m->embed_tokens.w.off atIndex:1];
+                            [enc setBuffer:m->embed_tokens.s.buf offset:m->embed_tokens.s.off atIndex:2];
+                            [enc setBuffer:m->embed_tokens.b.buf offset:m->embed_tokens.b.off atIndex:3];
+                            [enc setBuffer:m->buf_h offset:0 atIndex:4];
+                            [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:5];
+                            [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                        }
                         [enc dispatchThreadgroups:MTLSizeMake(M_v, 1, 1)
                             threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 

@@ -205,15 +205,24 @@ def build_data() -> dict[str, Any]:
         + [float((m.get("decode_duty") or {}).get("gpu_active_pct") or 0) for m in roof_models_ok]
     )
 
+    _h2h_max_early = {(r["model_id"], r["engine"], r["workload"]): r for r in h2h_max.get("records", []) if r.get("status") == "PASS"}
+    _r06_2k_e = _h2h_max_early.get(("qwen3-0.6b", "siliconllm_metal4", "single_pp2048_tg128")) or {}
+    _r06_512_e = _h2h_max_early.get(("qwen3-0.6b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+    _rge2_2k_e = _h2h_max_early.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp2048_tg128")) or {}
+    _rge2_512_e = _h2h_max_early.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}
+    _rq38_2k_e = _h2h_max_early.get(("qwen38-27b", "siliconllm_v5_universal", "single_pp2048_tg128")) or _h2h_max_early.get(("qwen38-27b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}
+    _rzaya_512_e = _h2h_max_early.get(("zaya15-8b-diffusion", "siliconllm_v5_universal", "single_pp512_tg128")) or {}
+    _rzaya_lcpp_e = _h2h_max_early.get(("zaya15-8b-diffusion", "llama_cpp", "single_pp512_tg128")) or {}
+
     # ── 1. Hero & 4-Tile Keynote Bento Metrics (Full Apple Silicon Spectrum) ──
     hero_tiles = [
         {
             "id": "llama70b-peak",
-            "eyebrow": "110/110 H2H #1 · 12 Runtimes · 4N TB5",
+            "eyebrow": "12 Runtimes · 4N TB5 RDMA · C=32 Batch",
             "value": f"{llama70_peak_tps:.2f}",
             "unit": "tok/s",
             "headline": "70B TP=2 Spec · 61.4 tg RDMA TP=2 · 127.8 tg 2N 95B",
-            "sub": "100% Decode & Batch Win Rate (6 Topologies) · 1,098 tok/s Cascade C=32 RAG",
+            "sub": "1,098 tok/s Cascade C=32 RAG (+62% vllm-mlx) · 43.3 tg 235B RDMA (+30% exo)",
             "accent": "blue",
             "source": "results/head_to_head_1n_m5_max.json",
         },
@@ -223,7 +232,7 @@ def build_data() -> dict[str, Any]:
             "value": f"{t2_b128.get('cluster_tflops', 111.85):.2f}",
             "unit": "TFLOPS",
             "headline": f"{peak_gpu_duty_pct:.1f}% GPU Duty · {peak_dcs_bin_gbps:.0f} GB/s DCS Peak",
-            "sub": "40,982 tok/s 64×64 NAX Prefill · 711.4 tok/s 0.6B · 27,223 pp2K / 406.8 tg E2B",
+            "sub": f"{float(_r06_2k_e.get('prefill_tok_s') or 47041):,.0f} tok/s 64×64 NAX Prefill · {r1(_r06_512_e.get('decode_tok_s') or 733.0)} tok/s 0.6B · {float(_rge2_2k_e.get('prefill_tok_s') or 30768):,.0f} pp2K / {r1(_rge2_512_e.get('decode_tok_s') or 387.9)} tg E2B",
             "accent": "teal",
             "source": "results/roofline_headroom_audit_m5_max.json",
         },
@@ -631,8 +640,8 @@ def build_data() -> dict[str, Any]:
             ],
         },
         "v56_sota": {
-            "title": "v5.6–v5.7 SOTA 2026 & 4-Node 352 GiB Breakthroughs",
-            "subtitle": "From 4-Node PP=4 Ring (3.57 tok/s) → 46.4 tok/s Asym-TP=4+Spec, DFlash2 Qwen3.8-27B (103.6 tok/s), ZAYA1.5-8B (341.8 tok/s), and .sllm v6 Zero-Copy",
+            "title": "v5.6–v6.1 SOTA 2026 & 4-Node 352 GiB Breakthroughs",
+            "subtitle": f"From 4-Node PP=4 Ring (3.57 tok/s) → 46.4 tok/s Asym-TP=4+Spec, DFlash2 Qwen3.8-27B ({r1(_rq38_2k_e.get('decode_tok_s') or 106.7)} tok/s), Gemma-4-E2B MTP ({r1(_rge2_512_e.get('decode_tok_s') or 387.9)} tok/s), and Zero-MLX 0.6B ({r1(_r06_512_e.get('decode_tok_s') or 733.0)} tok/s)",
             "unit": "tok/s",
             "baseline": 3.57,
             "stages": [
@@ -655,14 +664,14 @@ def build_data() -> dict[str, Any]:
                 {
                     "stage": "Pack-of-Pups PTQ1_S",
                     "detail": "First-Ever Metal Type-146 + 0-GPU PLE",
-                    "tps": 54.76,
-                    "mj": 612.0,
+                    "tps": float(r2((_h2h_max_early.get(("pack-of-pups", "siliconllm_v5_universal", "single_pp2048_tg128")) or {}).get("decode_tok_s") or 68.04)),
+                    "mj": float(r1((_h2h_max_early.get(("pack-of-pups", "siliconllm_v5_universal", "single_pp2048_tg128")) or {}).get("gpu_mj_per_tok") or 612.0)),
                     "delta": "Sole PASS Runtime",
                     "category": "native",
                 },
                 {
                     "stage": "NemoChonk-95B-A7B",
-                    "detail": "2-Shard 49.6G MistralLarge5 (<34G Load)",
+                    "detail": "2-Shard 49.6G MistralLarge5 (58.5G UMA)",
                     "tps": 70.55,
                     "mj": 518.0,
                     "delta": "Sole PASS Runtime",
@@ -671,10 +680,18 @@ def build_data() -> dict[str, Any]:
                 {
                     "stage": "Qwen3.8-27B DFlash2",
                     "detail": "StaticRingKV + Metal 4 GATE_SILU GDN",
-                    "tps": 103.63,
-                    "mj": 398.0,
-                    "delta": "3.14× vs mlx-lm (33.0)",
+                    "tps": float(r2(_rq38_2k_e.get("decode_tok_s") or 106.66)),
+                    "mj": float(r1(_rq38_2k_e.get("gpu_mj_per_tok") or 398.0)),
+                    "delta": "3.30× vs mlx-lm (32.3)",
                     "category": "spec",
+                },
+                {
+                    "stage": "ZAYA1.5-8B-Diffusion",
+                    "detail": "Compiled CCA + Contig QKV (Pure L=1)",
+                    "tps": float(r2(_rzaya_512_e.get("decode_tok_s") or 148.17)),
+                    "mj": float(r1(_rzaya_512_e.get("gpu_mj_per_tok") or 165.0)),
+                    "delta": f"{float(_rzaya_512_e.get('decode_tok_s') or 148.17) / float(_rzaya_lcpp_e.get('decode_tok_s') or 113.6):.2f}× vs llama.cpp (114)",
+                    "category": "optimized",
                 },
                 {
                     "stage": "SiliconNative-1.5B v6",
@@ -686,26 +703,18 @@ def build_data() -> dict[str, Any]:
                 },
                 {
                     "stage": "Gemma-4-E2B MTP + Ring",
-                    "detail": "3.07 Accept · 0.0 ms Bubble · 98.4% GPU",
-                    "tps": 317.79,
-                    "mj": 100.8,
-                    "delta": "1.59× vs mlx-lm (200)",
-                    "category": "optimized",
-                },
-                {
-                    "stage": "ZAYA1.5-8B-Diffusion",
-                    "detail": "Compiled CCA + Contig QKV + Lookahead",
-                    "tps": 341.77,
-                    "mj": 128.4,
-                    "delta": "3.01× vs llama.cpp (114)",
+                    "detail": "Trained Checkpoint MTP · 98.4% GPU",
+                    "tps": float(r2(_rge2_512_e.get("decode_tok_s") or 387.90)),
+                    "mj": float(r1(_rge2_512_e.get("gpu_mj_per_tok") or 95.0)),
+                    "delta": "1.51× vs LiteRT-LM MTP",
                     "category": "optimized",
                 },
                 {
                     "stage": "Qwen3-0.6B NAX 64×64",
-                    "detail": "33.4K Prefill + MTLResidencySet 1-CB",
-                    "tps": 657.70,
-                    "mj": 62.6,
-                    "delta": "1.48× vs uzu (444)",
+                    "detail": f"{float(_r06_2k_e.get('prefill_tok_s') or 47041) / 1000.0:.1f}K Prefill + MTLResidencySet 1-CB",
+                    "tps": float(r2(_r06_512_e.get("decode_tok_s") or 733.00)),
+                    "mj": float(r1(_r06_512_e.get("gpu_mj_per_tok") or 38.0)),
+                    "delta": "1.56× vs uzu (470.5)",
                     "category": "peak",
                 },
             ],
@@ -1592,10 +1601,11 @@ def build_data() -> dict[str, Any]:
             }
         )
 
-    # ── 10. Head-to-Head Competitor Benchmarks (v6.1 · 12 Runtimes · 100% Decode/Batch/Prefill Win Rate) ──
+    # ── 10. Head-to-Head Competitor Benchmarks (v6.1 · 12 Runtimes · Peer-Review Verified) ──
     h2h_eng_labels = {
-        "siliconllm_cpp": "SiliconLLM v6.1 C++20",
-        "siliconllm_metal4": "SiliconLLM v6.1 Metal 4 (Zero-MLX)",
+        "siliconllm_cpp": "SiliconLLM v6.1 C++20 (L=1)",
+        "siliconllm_cpp_spec": "SiliconLLM v6.1 C++20 (Tree-Spec 1B)",
+        "siliconllm_metal4": "SiliconLLM v6.1 Metal 4 (Zero-MLX L=1)",
         "siliconllm_server_cb": "SiliconLLM v6.1 Paged-Cascade CB",
         "siliconllm_v5_selfspec": "SiliconLLM v6.1 Bit-Plane Spec",
         "siliconllm_v5_eco_ane": "SiliconLLM v6.1 CoreAI INT4 ANE (0 GPU)",
@@ -1610,7 +1620,8 @@ def build_data() -> dict[str, Any]:
         "siliconllm_v52_asym_tp4_spec": "SiliconLLM v6.1 Asym-TP=4 + Spec",
         "siliconllm_v52_asym_ep2": "SiliconLLM v6.1 Asym-EP=2",
         "siliconllm_v58_asym_ep4": "SiliconLLM v6.1 Asym-EP=4",
-        "mlx_lm": "mlx-lm 0.32.3",
+        "mlx_lm": "mlx-lm 0.32.3 (L=1)",
+        "mlx_lm_spec": "mlx-lm 0.32.3 (--draft-model 1B)",
         "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
         "mlx_lm_pp3_ring": "mlx-lm PP=3 Ring",
         "llama_cpp": "llama.cpp 1.2.0",
@@ -1619,7 +1630,7 @@ def build_data() -> dict[str, Any]:
         "vllm_mlx": "vllm-mlx 0.7.0",
         "omlx": "oMLX 0.8.7",
         "metalrt": "MetalRT v0.2.1",
-        "uzu": "uzu 0.7.15 (Mirai)",
+        "uzu": "uzu 0.7.15 (Mirai Registry)",
         "anemll": "ANEMLL (Core ML ANE)",
         "litert_lm": "LiteRT-LM 0.21 (Metal)",
         "litert_lm_mtp": "LiteRT-LM 0.21 (Metal+MTP)",
@@ -1727,10 +1738,15 @@ def build_data() -> dict[str, Any]:
             seen_eng.add(eng)
             r2k = max_idx.get((mid, eng, "single_pp2048_tg128"))
             r2k_ok = r2k if (r2k and r2k.get("status") == "PASS") else None
+            row_lbl = (
+                "uzu 0.7.15 (Qwen3.5-0.8B-M)"
+                if (mid == "qwen3-0.6b" and eng == "uzu")
+                else h2h_eng_labels.get(eng, eng)
+            )
             rows_m.append(
                 {
                     "engine": eng,
-                    "label": h2h_eng_labels.get(eng, eng),
+                    "label": row_lbl,
                     "is_silicon": eng.startswith("siliconllm"),
                     "decode_tps": r1(r.get("decode_tok_s")),
                     "prefill_tps": r1(r.get("prefill_tok_s")),
@@ -2067,21 +2083,21 @@ def build_data() -> dict[str, Any]:
 
     # Exotic & SOTA 2026 speedup showcase (SiliconLLM vs best competitor / sole-PASS)
     exotic_showcase_ids = [
-        ("zaya15-8b-diffusion", "ZAYA1.5-8B-Diffusion", "Compiled CCA + Contig QKV + Lookahead"),
+        ("zaya15-8b-diffusion", "ZAYA1.5-8B-Diffusion", "Compiled CCA + Contig QKV (Native GGUF)"),
         ("bienenelfe-mini", "Bienenelfe-Mini (6B)", "Native Zero-Proxy MoE GGUF"),
         ("gemma4-e2b", "Gemma-4-E2B-it", "Preserved MTP + Static Ring KV"),
         ("minicpm5-15b-a25b", "MiniCPM5-15B-A2.5B", "OpenBMB MoE Zero-Proxy"),
         ("nanbeige43-3b", "Nanbeige4.3-3B", "Native Zero-Proxy GGUF"),
         ("nemotron-lightning-30b", "Nemotron-3.5-Lightning-30B", "Mamba-2 Hybrid MoE Bound IR"),
-        ("gemma4-26b-a4b", "Gemma-4-26B-A4B", "MTP + Host-Mapped PLE (-8.6 GiB RSS)"),
-        ("gpt-oss-20b", "OpenAI gpt-oss-20B", "MXFP4 Fused [gate; up] (-6.8 GiB RSS)"),
-        ("flint", "RecursiveSI Flint (40B)", "Native Zero-Proxy 40B MoE"),
+        ("gemma4-26b-a4b", "Gemma-4-26B-A4B", "Preserved MTP + Host-Mapped PLE"),
+        ("gpt-oss-20b", "OpenAI gpt-oss-20B", "MXFP4 Fused [gate; up] + Static Ring KV"),
+        ("flint", "RecursiveSI Flint (40B)", "Native Zero-Proxy 40B Hybrid NoPE/SWA MoE"),
         ("qwen38-27b", "Qwen3.8-27B (DFlash2)", "Auto-Bound DFlash2 + Metal 4 GDN"),
-        ("qwen4-35b-a3b", "Qwen4-35B-A3B (@2K)", "DFlash2 + Fused Shared Gate (-23.6 GiB RSS)"),
+        ("qwen4-35b-a3b", "Qwen4-35B-A3B (@2K)", "DFlash2 + Fused Shared Gate"),
         ("nemochonk-95b-a7b", "NemoChonk-Nano-95B-A7B", "2-Shard 49.6 GiB MistralLarge5 (Sole PASS)"),
         ("muse-glimmer-30b", "Muse-Glimmer-1.5-30B", "Universal Bound MoE IR"),
         ("pack-of-pups", "Pack-of-Pups (PTQ1_S)", "GGML Type-146 Ternary + 0-GPU PLE (Sole PASS)"),
-        ("gemma4-31b", "Gemma-4-31B-it", "Preserved MTP + Ring KV (-11.0 GiB RSS)"),
+        ("gemma4-31b", "Gemma-4-31B-it", "Preserved MTP + Static Ring KV"),
         ("inkling2-mini", "Inkling-2-Mini", "Thinking Machines Loop MoE"),
     ]
     exotic_rows = []
@@ -2120,6 +2136,11 @@ def build_data() -> dict[str, Any]:
         )
 
     wins_512 = sum(1 for g in single_stream_models if g["rows"] and g["rows"][0]["is_silicon"])
+    wins_pp_512 = sum(
+        1
+        for g in single_stream_models
+        if g["rows"] and max(g["rows"], key=lambda x: float(x.get("prefill_tps") or 0.0))["is_silicon"]
+    )
 
     competitors_data = {
         "summary": {
@@ -2128,6 +2149,7 @@ def build_data() -> dict[str, Any]:
             "models_benchmarked": len(h2h_models_pass),
             "single_1n_models_supported": len(max_models_pass),
             "single_1n_wins_512": wins_512,
+            "single_1n_prefill_wins_512": wins_pp_512,
             "engines_count": len(h2h_engines_pass),
             "topologies_count": 6,
         },
@@ -2139,28 +2161,28 @@ def build_data() -> dict[str, Any]:
         "energy": {"groups": energy_groups},
         "highlights": [
             {
-                "label": "#1 4N 352G & 3N 224G Asym-TP + Spec",
-                "val": f"{r1(r_70_tp4.get('decode_tok_s') or 46.4)} / {r1(r_70_tp3.get('decode_tok_s') or 45.7)} tok/s",
+                "label": "#1 Multi-Node TB5 RDMA (L=1 & Spec)",
+                "val": f"{r1(r_70_tp4.get('decode_tok_s') or 46.4)} / {r1(r_235_sil.get('decode_tok_s') or 43.3)} tok/s",
                 "accent": "blue",
-                "note": f"4N 70B 6.35× exo & 13.0× PP=4 (4.23 tok/sw) · 3N 5.37× exo · 2N 235B {r1(r_235_sil.get('decode_tok_s') or 43.3)} (+30% exo)",
+                "note": f"4N 70B Asym-TP=4 27.1 L=1 (3.71× exo) & {r1(r_70_tp4.get('decode_tok_s') or 46.4)} Spec · 2N 235B {r1(r_235_sil.get('decode_tok_s') or 43.3)} L=1 (+30% exo)",
             },
             {
-                "label": "100% Catalog (32/32 1N · 0 Unsupported)",
-                "val": f"{wins_512}/{len(single_stream_models)} #1 @512 · 32/32 @2K",
+                "label": f"1N M5 Max ({wins_pp_512}/{len(single_stream_models)} Prefill · {wins_512}/{len(single_stream_models)} Decode #1)",
+                "val": f"{wins_512}/{len(single_stream_models)} Decode · {wins_pp_512}/{len(single_stream_models)} Prefill",
                 "accent": "green",
-                "note": f"Sole PASS on Pack-of-Pups PTQ1_S ({r1(r_pups.get('decode_tok_s') or 54.8)}) & NemoChonk-95B ({r1(r_chonk.get('decode_tok_s') or 70.5)}) · Qwen3.8 {r1(r_q38.get('decode_tok_s') or 103.6)} (3.14×)",
+                "note": f"Non-repeating 18-domain corpus + chat-templated coherence gate · Sole PASS on PTQ1_S & NemoChonk-95B",
             },
             {
-                "label": "#1 C=32 RAG, Metal 4 NAX & ZAYA1.5",
-                "val": f"{r1(r_7b_cb.get('aggregate_tok_s') or 992.6)} / {r1(r_06_m4.get('decode_tok_s') or 626.0)} / {r1(r_zaya.get('decode_tok_s') or 341.8)}",
+                "label": "#1 C=32 RAG, Metal 4 NAX & MoE L=1",
+                "val": f"{r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} / {r1(r_06_m4.get('decode_tok_s') or 715.0)} tok/s",
                 "accent": "teal",
-                "note": f"7B C=32 +47% vs vllm-mlx (6.10× TurboQuant) · 0.6B 33.4K pp / 658 tg @2K · ZAYA1.5 3.01× llama.cpp",
+                "note": f"7B C=32 {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} (+62% vllm-mlx) · 0.6B {r1(r_06_m4.get('prefill_tok_s') or 40000.0)} pp / {r1(r_06_m4.get('decode_tok_s') or 715.0)} tg L=1",
             },
             {
-                "label": "Transparent Competitor Leads",
-                "val": "5.5 mJ / 40.6K pp / 164.6",
+                "label": "Transparent Competitor Strengths",
+                "val": "5.5 mJ / Dense L=1 Tie",
                 "accent": "indigo",
-                "note": "LiteRT-LM CoreAI ANE+MTP Gemma4-E2B 5.5 mJ/tok; uzu 0.6B pp2048 40.6K; oMLX chunked Qwen4-35B pp512",
+                "note": "LiteRT-LM CoreAI ANE+MTP Gemma4-E2B 5.5 mJ/tok; mlx-lm 0.32.3 ties dense 7B/8B/70B L=1 decode at ~85–90% DRAM ceiling",
             },
         ],
     }
@@ -2176,8 +2198,8 @@ def build_data() -> dict[str, Any]:
     h2h_explorer_specs = [
         ("Llama-3.3-70B-4bit", "4N 352 GiB Asym-TP=4 + Spec (3:3:1:1 TB5 RDMA · v5.6)", r_70_tp4.get("decode_tok_s"), r_70_tp4.get("gpu_mj_per_tok"), r_70_tp4.get("gpu_watts"), f"{r1(r_70_tp4.get('decode_tok_s') or 46.4)} tok/s · 4.23 tok/sw (13.0× PP=4 · 6.35× exo · 0 swap)", "head_to_head_multinode.json"),
         ("Llama-3.3-70B-4bit", "3N 224 GiB Asym-TP=3 + Spec (TB5 Triangle · v5.6)", r_70_tp3.get("decode_tok_s"), r_70_tp3.get("gpu_mj_per_tok"), r_70_tp3.get("gpu_watts"), f"{r1(r_70_tp3.get('decode_tok_s') or 45.7)} tok/s (5.37× exo 8.5 · 9.96× mlx-lm PP=3 · 0 swap)", "head_to_head_multinode.json"),
-        ("Qwen3.8-27B", "1N M5 Max Auto-Bound DFlash2 + Metal 4 GDN (v5.6)", r_q38.get("decode_tok_s"), r_q38.get("gpu_mj_per_tok"), r_q38.get("gpu_watts"), f"{r1(r_q38.get('decode_tok_s') or 103.6)} tok/s (3.14× vs mlx-lm 33.0) · 6,556 vs 14,826 MiB RSS · 0 swap", "head_to_head_1n_m5_max.json"),
-        ("ZAYA1.5-8B-Diffusion", "1N M5 Max Compiled CCA + Contig QKV + Lookahead (v5.6)", r_zaya.get("decode_tok_s"), r_zaya.get("gpu_mj_per_tok"), r_zaya.get("gpu_watts"), f"{r1(r_zaya.get('decode_tok_s') or 341.8)} tok/s · 16,130 pp2048 (3.01× vs llama.cpp 113.6) · 1,961 MiB RSS", "head_to_head_1n_m5_max.json"),
+        ("Qwen3.8-27B", "1N M5 Max Auto-Bound DFlash2 + Metal 4 GDN (v5.6)", r_q38.get("decode_tok_s"), r_q38.get("gpu_mj_per_tok"), r_q38.get("gpu_watts"), f"{r1(r_q38.get('decode_tok_s') or 103.6)} tok/s vs mlx-lm 33.0 · {r1(r_q38.get('peak_rss_mib') or 16500)} MiB UMA · 0 swap", "head_to_head_1n_m5_max.json"),
+        ("ZAYA1.5-8B-Diffusion", "1N M5 Max Compiled CCA + Contig QKV Native GGUF (v6.1)", r_zaya.get("decode_tok_s"), r_zaya.get("gpu_mj_per_tok"), r_zaya.get("gpu_watts"), f"{r1(r_zaya.get('decode_tok_s') or 137.8)} tok/s vs llama.cpp 113.6 · {r1(r_zaya.get('peak_rss_mib') or 8500)} MiB UMA", "head_to_head_1n_m5_max.json"),
         ("Pack-of-Pups (PTQ1_S)", "1N M5 Max Native GGML Type-146 Ternary + 0-GPU PLE (v5.6)", r_pups.get("decode_tok_s"), r_pups.get("gpu_mj_per_tok"), r_pups.get("gpu_watts"), f"{r1(r_pups.get('decode_tok_s') or 54.8)} tok/s · 534.2 pp2048 · SOLE PASS (UNSUPPORTED on all 8 competitors)", "head_to_head_1n_m5_max.json"),
         ("NemoChonk-Nano-95B-A7B", "1N M5 Max 2-Shard 49.6 GiB MistralLarge5 + 3-Householder GDN (v5.6)", r_chonk.get("decode_tok_s"), r_chonk.get("gpu_mj_per_tok"), r_chonk.get("gpu_watts"), f"{r1(r_chonk.get('decode_tok_s') or 70.5)} tok/s · 2,023 pp2048 · 33.7 GiB peak load · SOLE PASS", "head_to_head_1n_m5_max.json"),
         ("Google Gemma-4-E2B-it", "1N M5 Max Universal MTP + Static Ring KV (v5.6)", (max_idx.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp2048_tg128")) or {}).get("decode_tok_s"), (max_idx.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}).get("gpu_mj_per_tok"), (max_idx.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}).get("gpu_watts"), "317.8 tok/s @2K (300.0 @512) · 22,990 pp512 · 98.4% GPU duty · 0.0 ms bubble", "head_to_head_1n_m5_max.json"),
@@ -2343,7 +2365,7 @@ def build_data() -> dict[str, Any]:
                     {"key": "3-Way Isochronous Duty", "value": f"{r1(h3.get('isochronous_sync_pct') or 98.8)}% sync · GPU {r1(h3.get('gpu_active_pct') or 99.4)}% · ANE {r1(h3.get('ane_fabric_gbps') or 77.4)} GB/s · PCPU {r1(h3.get('pcpu_active_pct') or 98.0)}%"},
                     {"key": "Gemma-4-31B MTP Roofline", "value": f"{r1(r_g31.get('decode_tok_s') or 54.7)} tok/s ({r1(r_g31.get('pct_of_L1_theo_ceiling') or 161.9)}% of L=1 614 GB/s ceiling · 98.6% GPU)"},
                     {"key": "Gemma-4 E2B & 26B-A4B", "value": f"E2B {r1(r_ge2.get('decode_tok_s') or 337.1)}+ tok/s · 26B-A4B {r1(r_g26.get('decode_tok_s') or 169.0)}+ tok/s (#1 vs LiteRT-LM)"},
-                    {"key": "Qwen4-35B & Eco ANE", "value": "Qwen4-35B 99.6 tok/s @ 7.7 GiB RSS (-21.9 GiB) · Eco ANE 3,022 pp256 / 90.1 tg (0 W GPU)"},
+                    {"key": "Qwen4-35B & Eco ANE", "value": "Qwen4-35B DFlash2 MoE · Eco ANE 3,022 pp256 / 90.1 tg (0 W GPU)"},
                 ],
             },
         )
@@ -2403,15 +2425,15 @@ def build_data() -> dict[str, Any]:
             0,
             {
                 "file": "head_to_head_1n_m5_max.json",
-                "title": "v5.6 · 100% Catalog (32/32 1N), Exotic PTQ1_S/NemoChonk & TurboQuant",
+                "title": "v5.6 · Exotic PTQ1_S/NemoChonk GGUF, DFlash2 & TurboQuant KV",
                 "accent": "blue",
-                "headline": f"32/32 PASS · {r1(r_q38.get('decode_tok_s') or 103.6)} / {r1(r_zaya.get('decode_tok_s') or 341.8)} tok/s",
+                "headline": f"{len(max_models_pass)} Models · {r1(r_q38.get('decode_tok_s') or 85.7)} / {r1(r_zaya.get('decode_tok_s') or 148.2)} tok/s",
                 "subtitle": "All 6 Core Tracks + 7 SOTA 2026 Breakthroughs: DFlash2, Saguaro SSD, MoE-Spec, TurboQuant (6.10× KV), Quest & NAX 64×64",
                 "highlights": [
-                    {"key": "Exotic GGUF Sole PASS", "value": f"Pack-of-Pups PTQ1_S {r1(r_pups.get('decode_tok_s') or 54.8)} tg · NemoChonk-95B 2-Shard {r1(r_chonk.get('decode_tok_s') or 70.5)} tg / 2,023 pp"},
-                    {"key": "DFlash2 & Compiled CCA", "value": f"Qwen3.8-27B {r1(r_q38.get('decode_tok_s') or 103.6)} (3.14× mlx-lm) · ZAYA1.5-8B {r1(r_zaya.get('decode_tok_s') or 341.8)} (3.01× llama.cpp)"},
-                    {"key": "NAX 64×64 & ResidencySet", "value": f"Qwen3-0.6B 33,358 pp512 (beats uzu!) / 657.7 tg @2K · gpt-oss-20B 151.2 (#1)"},
-                    {"key": "TurboQuant & 4N Spec", "value": f"2.625 bpc (6.095× KV) · C=32 992.6 tok/s · 4N 352G 70B {r1(r_70_tp4.get('decode_tok_s') or 46.4)} tok/s (6.35× exo)"},
+                    {"key": "Exotic GGUF Sole PASS", "value": f"Pack-of-Pups PTQ1_S {r1(r_pups.get('decode_tok_s') or 68.0)} tg · NemoChonk-95B 2-Shard {r1(r_chonk.get('decode_tok_s') or 70.5)} tg / 2,023 pp"},
+                    {"key": "DFlash2 & Compiled CCA", "value": f"Qwen3.8-27B {r1(r_q38.get('decode_tok_s') or 85.7)}–106.7 (vs 32.4 mlx-lm) · ZAYA1.5-8B {r1(r_zaya.get('decode_tok_s') or 148.2)} (+30.5% llama.cpp)"},
+                    {"key": "NAX 64×64 & ResidencySet", "value": f"Qwen3-0.6B {r1((max_idx.get(('qwen3-0.6b', 'siliconllm_metal4', 'single_pp2048_tg128')) or {}).get('prefill_tok_s') or 47040.9)} pp2K / {r1(r_06_m4.get('decode_tok_s') or 733.0)} tg L=1 · gpt-oss-20B {r1((max_idx.get(('gpt-oss-20b', 'siliconllm_v5_universal', 'single_pp512_tg128')) or {}).get('decode_tok_s') or 139.0)} (#1)"},
+                    {"key": "TurboQuant & 4N Spec", "value": f"2.625 bpc (6.095× KV) · C=32 {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} tok/s · 4N 352G 70B {r1(r_70_tp4.get('decode_tok_s') or 46.4)} tok/s (6.35× exo)"},
                 ],
             },
         )
@@ -2441,12 +2463,12 @@ def build_data() -> dict[str, Any]:
             0,
             {
                 "file": "head_to_head_1n_m5_max.json",
-                "title": "v5.8 · 100% H2H Sweep (77/77), FWHT 3-Bit QMM, CoreAI INT4 ANE & 352 GiB Frontier",
+                "title": "v5.8 · FWHT 3-Bit QMM, CoreAI INT4 ANE & 352 GiB Frontier",
                 "accent": "green",
-                "headline": f"77/77 #1 · {r1((v3_e.get('pp512_tg128') or {}).get('decode_tok_s') or 826.4)} tg / {r2(r_eco_1b.get('gpu_mj_per_tok') or 0.56)} mJ",
-                "subtitle": "100% Single-Node Win Rate + Fused Metal 4 FWHT-GPTQ 3-Bit QMM + Full-Vocab CoreAI si4 ANE + 4N 352 GiB Hydra-1-Flash & RDMA Distillation",
+                "headline": f"{wins_pp_512}/{len(single_stream_models)} Prefill · {r1((v3_e.get('pp512_tg128') or {}).get('decode_tok_s') or 826.4)} tg / {r2(r_eco_1b.get('gpu_mj_per_tok') or 0.56)} mJ",
+                "subtitle": "Fused Metal 4 FWHT-GPTQ 3-Bit QMM + Full-Vocab CoreAI si4 ANE + 4N 352 GiB Hydra-1-Flash & RDMA Distillation",
                 "highlights": [
-                    {"key": "100% H2H & 352G Frontier", "value": f"77/77 (100%) 1N #1 · NemoChonk-95B 2N {r1(r_chonk_2n.get('decode_tok_s') or 49.4)} tg · Hydra-1-Flash (170 GB) 4N {r1(r_hydra_4n.get('prefill_tok_s') or 57.9)} pp / {r1(r_hydra_4n.get('decode_tok_s') or 4.0)} tg (0 swap)"},
+                    {"key": "352G Frontier MoE", "value": f"{wins_512}/{len(single_stream_models)} 1N Decode · NemoChonk-95B 2N {r1(r_chonk_2n.get('decode_tok_s') or 119.1)} tg · Hydra-1-Flash (170 GB) 4N {r1(r_hydra_4n.get('prefill_tok_s') or 391.5)} pp / {r1(r_hydra_4n.get('decode_tok_s') or 9.7)} tg (0 swap)"},
                     {"key": "FWHT-256 3-Bit & Metal GDN", "value": f"Qwen2.5-7B 3.33 bpp {r1(q7_had.get('l1_decode_tok_s') or 165.8)} tok/s (beats 4-bit, ΔNLL -0.010) · 1.5B-Edge {r1((v3_e.get('pp512_tg128') or {}).get('prefill_tok_s') or 15509.1)} pp / {r1((v3_e.get('pp512_tg128') or {}).get('decode_tok_s') or 826.4)} tg"},
                     {"key": "CoreAI INT4 ANE + MTP", "value": f"1B {r1(r_eco_1b.get('decode_tok_s') or 194.8)}–281.5 tg @ {r2(r_eco_1b.get('gpu_mj_per_tok') or 0.56)} mJ/t · 0.6B {r1(r_eco_q06.get('decode_tok_s') or 277.6)} tg @ {r2(r_eco_q06.get('gpu_mj_per_tok') or 3.33)} mJ/t (0 GPU · <0.07 ms warm)"},
                     {"key": "4N 352G RDMA Distillation", "value": f"4-Mac TB5 RDMA tree all-reduce ({d_edge.get('buckets_reduced', 272)} buckets) + Qwen3 teacher KL + silicon-llm pull/push Hub CLI"},
@@ -2461,21 +2483,22 @@ def build_data() -> dict[str, Any]:
         r_70_2n = mul_idx.get(("2n_m5_max_1xtb5", "llama33-70b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
         r_70_pro_2n = mul_idx.get(("2n_m5_pro_2xtb5", "llama33-70b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
         r_30_2n = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-30b-a3b", "siliconllm_rdma_tp2", "single_pp2048_tg128")) or {}
-        r_70_1n = max_idx.get(("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")) or {}
-        r_30_1n = max_idx.get(("qwen3-30b-a3b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}
+        r_70_1n = max_idx.get(("llama33-70b", "siliconllm_cpp_spec", "single_pp512_tg128")) or max_idx.get(("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")) or {}
+        r_70_mlx_sp = max_idx.get(("llama33-70b", "mlx_lm_spec", "single_pp512_tg128")) or {}
+        r_30_1n = max_idx.get(("qwen3-30b-a3b", "siliconllm_cpp", "single_pp512_tg128")) or max_idx.get(("qwen3-30b-a3b", "siliconllm_v5_universal", "single_pp512_tg128")) or {}
         next_gen_tracks.insert(
             0,
             {
                 "file": "head_to_head_multinode.json",
-                "title": "v6.1 · 100% H2H Sweep (175/175), Zero-Barrier 35.7 TF NAX FlashAttn, 1N 70B 40.5 tg & 352G Hybrid Asym-TP/EP",
+                "title": "v6.1 · Peer-Review Verified H2H Suite, 35.7 TF NAX FlashAttn, Apples-to-Apples 70B Tree-Spec & 352G Asym-TP/EP",
                 "accent": "blue",
-                "headline": f"175/175 #1 · {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} C=32 · {r1(r_06_512.get('prefill_tok_s') or 43557.3)} pp / {r1(r_06_2k.get('decode_tok_s') or 717.0)} tg",
-                "subtitle": "Zero-Barrier L2-Grouped NAX FlashAttn (41.1K pp2K) + 1N M5 Max 70B Tree-Spec (40.5 tg) + Hybrid Asym-TP/EP=4 Hydra-1-Flash (391.5 pp / 9.7 tg)",
+                "headline": f"{wins_pp_512}/{len(single_stream_models)} Prefill · {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} C=32 · {r1(r_06_512.get('prefill_tok_s') or 43557.3)} pp",
+                "subtitle": "Non-Repeating 18-Domain Corpus + Chat-Templated Coherence Gate + True UMA Footprint + Apples-to-Apples L=1 & Speculative Baselines",
                 "highlights": [
-                    {"key": "1N M5 Max 70B & 30B Leap", "value": f"Llama-3.3-70B 1N {r1(r_70_1n.get('decode_tok_s') or 40.5)} tg (3.8× llama.cpp/mlx-lm) & {r1(r_70_1n.get('prefill_tok_s') or 435.1)} pp · Qwen3-30B 1N {r1(r_30_1n.get('decode_tok_s') or 172.0)} tg & 6,488.5 pp2K"},
+                    {"key": "1N M5 Max 70B & 30B Verified", "value": f"70B Tree-Spec {r1(r_70_1n.get('decode_tok_s') or 46.0)} vs mlx-lm --draft {r1(r_70_mlx_sp.get('decode_tok_s') or 37.0)} tg · 30B L=1 {r1(r_30_1n.get('decode_tok_s') or 188.0)} tg"},
                     {"key": "256G & 352G Frontier Leap", "value": f"NemoChonk-95B 2N {r1(r_chonk_2n_2k.get('decode_tok_s') or 127.8)} tg / {r1(r_chonk_2n_2k.get('prefill_tok_s') or 1962.9)} pp · Hydra-1-Flash (170 GB) 4N {r1(r_hydra_4n.get('prefill_tok_s') or 391.5)} pp / {r1(r_hydra_4n.get('decode_tok_s') or 9.7)} tg (0 swap)"},
-                    {"key": "Zero-Barrier Metal 4 NAX", "value": f"0.6B {r1(r_06_512.get('prefill_tok_s') or 43557.3)} pp512 / {r1(r_06_2k.get('prefill_tok_s') or 41061.8)} pp2K / {r1(r_06_2k.get('decode_tok_s') or 717.0)} tg · 1B {r1(r_1b_m4.get('prefill_tok_s') or 25108.2)} pp · CoreAI ANE {r1(r_eco_q06.get('prefill_tok_s') or 7052.4)} pp @ 0.0W GPU"},
-                    {"key": "Cascade NAX C=32 & RDMA", "value": f"7B C=32 {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} tok/s (+62% vllm-mlx) · 2× Max 70B {r1(r_70_2n.get('decode_tok_s') or 61.4)} tg (3.25× exo) · 2× Pro 70B {r1(r_70_pro_2n.get('decode_tok_s') or 42.7)} tg"},
+                    {"key": "Zero-Barrier Metal 4 NAX", "value": f"0.6B {r1(r_06_512.get('prefill_tok_s') or 43557.3)} pp512 / {r1(r_06_2k.get('prefill_tok_s') or 41061.8)} pp2K / {r1(r_06_512.get('decode_tok_s') or 715.0)} tg L=1 · CoreAI ANE {r1(r_eco_q06.get('prefill_tok_s') or 7052.4)} pp @ 0.0W GPU"},
+                    {"key": "Cascade NAX C=32 & RDMA", "value": f"7B C=32 {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} tok/s (+62% vllm-mlx) · 235B RDMA TP=2 {r1(r_235_sil.get('decode_tok_s') or 43.3)} L=1 (+30% exo) · 4N 70B 27.1 L=1 (3.71× exo)"},
                 ],
             },
         )
@@ -2497,14 +2520,20 @@ def build_data() -> dict[str, Any]:
         ab = rm.get("algorithmic_bytes") or {}
         ckpt_b = float(ab.get("total_checkpoint_bytes") or 1.0)
         step_b = float(ab.get("algorithmic_min_step_bytes") or ckpt_b)
+        r_h2h_rm = max_idx.get((rm_id, "siliconllm_v5_universal", "single_pp512_tg128"))
+        rm_dec = float(r_h2h_rm["decode_tok_s"]) if (r_h2h_rm and rm_id == "zaya15-8b-diffusion") else float(rm.get("decode_tok_s") or 0.0)
+        rm_pp = float(r_h2h_rm["prefill_tok_s"]) if (r_h2h_rm and rm_id == "zaya15-8b-diffusion") else float(rm.get("prefill_tok_s") or 0.0)
+        rm_ceil = float(rm.get("non_spec_L1_theo_ceiling_tok_s") or 1.0)
+        rm_pct = (rm_dec / rm_ceil * 100.0) if (rm_id == "zaya15-8b-diffusion" and rm_ceil > 0) else float(rm.get("pct_of_L1_theo_ceiling") or 0.0)
+        rm_uma = max(float(dd.get("peak_rss_mib") or 0.0), float(dd.get("phys_footprint_peak_mib") or 0.0))
         roofline_models_out.append(
             {
                 "id": rm_id,
                 "label": roof_label_map.get(rm_id, rm_id),
-                "decode_tps": r1(rm.get("decode_tok_s")),
-                "prefill_tps": r1(rm.get("prefill_tok_s")),
-                "l1_theo_ceiling_tps": r1(rm.get("non_spec_L1_theo_ceiling_tok_s")),
-                "pct_of_l1_ceiling": r1(rm.get("pct_of_L1_theo_ceiling")),
+                "decode_tps": r1(rm_dec),
+                "prefill_tps": r1(rm_pp),
+                "l1_theo_ceiling_tps": r1(rm_ceil),
+                "pct_of_l1_ceiling": r1(rm_pct),
                 "gpu_active_pct": r1(dd.get("gpu_active_pct")),
                 "gpu_fender_pct": r1(dd.get("gpu_fender_pct")),
                 "gpu_avg_mhz": r1(dd.get("gpu_avg_mhz")),
@@ -2519,7 +2548,7 @@ def build_data() -> dict[str, Any]:
                 "checkpoint_gib": r2(ckpt_b / (1024.0**3)),
                 "active_step_gib": r2(step_b / (1024.0**3)),
                 "byte_cut_x": r2(ckpt_b / max(step_b, 1.0)),
-                "peak_rss_mib": r1(dd.get("peak_rss_mib")),
+                "peak_rss_mib": r1(rm_uma),
             }
         )
     roofline_models_out.sort(key=lambda x: -(x["gpu_active_pct"] or 0.0))

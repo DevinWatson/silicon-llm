@@ -27,9 +27,11 @@ from engine_adapters import (
     run_llama_cpp,
     run_metalrt,
     run_mlx_lm,
+    run_mlx_lm_spec,
     run_ollama,
     run_siliconllm_bitplane_spec,
     run_siliconllm_cpp,
+    run_siliconllm_cpp_spec,
     run_siliconllm_eco_ane,
     run_siliconllm_metal4,
     run_siliconllm_universal,
@@ -328,6 +330,12 @@ def _run_selected_sweep(
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)
 
+            if mid == "llama33-70b" and "siliconllm_cpp_spec" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "siliconllm_cpp_spec", single_wks)):
+                recs = run_siliconllm_cpp_spec(args.config, m, mlx_dir, args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
             if "siliconllm_metal4" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "siliconllm_metal4", single_wks)):
                 recs = run_siliconllm_metal4(args.config, m, mlx_dir, args.prompt_lens, args.max_new)
                 _print_recs(recs)
@@ -342,6 +350,13 @@ def _run_selected_sweep(
 
             if "mlx_lm" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "mlx_lm", single_wks)):
                 recs = run_mlx_lm(args.config, m, mlx_dir, args.prompt_lens, args.max_new)
+                _print_recs(recs)
+                _upsert_records(rep, recs)
+                _save_report(out_path, rep)
+
+            draft_1b = EXISTING_CACHE / "Llama-3.2-1B-Instruct-4bit"
+            if mid == "llama33-70b" and draft_1b.exists() and "mlx_lm_spec" in engines_set and not (args.resume and _has_done(rep, args.config, mid, "mlx_lm_spec", single_wks)):
+                recs = run_mlx_lm_spec(args.config, m, mlx_dir, draft_1b, args.prompt_lens, args.max_new)
                 _print_recs(recs)
                 _upsert_records(rep, recs)
                 _save_report(out_path, rep)

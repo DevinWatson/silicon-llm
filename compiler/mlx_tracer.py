@@ -1248,6 +1248,8 @@ class SiliconUniversalCompiler:
             expert_weights_scale = float(insp.kv_f64(f"{arch}.expert_weights_scale", 1.0))
             if expert_weights_scale == 0.0:
                 expert_weights_scale = 1.0
+            sliding_window_val = int(insp.kv_i64(f"{arch}.attention.sliding_window", 0) or 0)
+            chat_tmpl_raw = insp.kv_str("tokenizer.chat_template", "") or ""
             ssm_conv_kernel = int(insp.kv_i64(f"{arch}.ssm.conv_kernel", 4))
             ssm_state_size = int(insp.kv_i64(f"{arch}.ssm.state_size", 128))
             ssm_group_count = int(insp.kv_i64(f"{arch}.ssm.group_count", 16))
@@ -1282,6 +1284,7 @@ class SiliconUniversalCompiler:
                     model_type=tok_model_str,
                     bos_token_id=use_bos,
                     eos_token_id=eos_id_v if eos_id_v >= 0 else None,
+                    chat_template=chat_tmpl_raw or None,
                 )
                 bind_stats = self.compile_and_bind(model, ir)
                 bind_stats["gguf_load_backend"] = str(exo_meta.get("loader", "libgguf_loader_exotic"))
@@ -1295,19 +1298,23 @@ class SiliconUniversalCompiler:
             # fall back to mx.load only if an exotic ggml_type isn't implemented in C++.
             mlx_weights: dict[str, mx.array] | None = None
             load_backend = "libgguf_loader_neon"
+            use_bf16_act = arch.lower() in ("flint", "bienenelfe1") or any("attn_sinks" in t for t in t_names)
+            act_dtype = mx.bfloat16 if use_bf16_act else mx.float16
 
             def _get_tensor(name: str, *, as_f32: bool = False) -> mx.array:
                 nonlocal mlx_weights, load_backend
                 try:
                     np_f16 = insp.load_tensor_f16(name)
                     arr = mx.array(np_f16)
-                    return arr.astype(mx.float32) if as_f32 else arr
+                    if as_f32:
+                        return arr.astype(mx.float32)
+                    return arr.astype(act_dtype) if arr.dtype != act_dtype else arr
                 except Exception:
                     if mlx_weights is None:
                         mlx_weights, _ = mx.load(str(p), return_metadata=True)
                         load_backend = "mlx_load_gguf_fallback"
                     arr = mlx_weights.pop(name)
-                    return arr.astype(mx.float32) if as_f32 else arr.astype(mx.float16)
+                    return arr.astype(mx.float32) if as_f32 else arr.astype(act_dtype)
 
             if arch.lower() == "zaya1" and quantize_bits == 4 and group_size == 64:
                 # Align affine sub-blocks 1:1 with Q4_K's 32-element sub-blocks for CCA stability
@@ -1478,9 +1485,13 @@ class SiliconUniversalCompiler:
                     model.lm_head = None
                     model.tie_word_embeddings = True
             else:
-                # Determine per-layer mixer kind (`ssm_gdn` vs `attn`) and FFN kind (`moe` vs `dense`)
+                # Determine per-layer mixer kind (`ssm_gdn` vs `attn`), FFN kind (`moe` vs `dense`), and optional sliding/RoPE patterns
                 layer_is_ssm = [f"blk.{i}.ssm_a" in t_names for i in range(L)]
                 layer_is_moe = [f"blk.{i}.ffn_gate_exps.weight" in t_names for i in range(L)]
+                layer_use_sliding = _read_gguf_bool_array(p, f"{arch}.attention.sliding_window_pattern", L)
+                layer_use_rope = _read_gguf_bool_array(p, f"{arch}.attention.rope_pattern", L)
+                if layer_use_rope is None and arch.lower() == "bienenelfe1" and layer_use_sliding is not None:
+                    layer_use_rope = list(layer_use_sliding)
 
                 # Build native SiliconLLM GGUF Transformer
                 model = _SiliconGGUFTransformer(
@@ -1497,6 +1508,9 @@ class SiliconUniversalCompiler:
                     arch=arch,
                     layer_is_ssm=layer_is_ssm,
                     layer_is_moe=layer_is_moe,
+                    sliding_window=sliding_window_val,
+                    layer_use_sliding=layer_use_sliding,
+                    layer_use_rope=layer_use_rope,
                     num_experts=n_experts,
                     num_experts_used=n_experts_used,
                     moe_intermediate_size=moe_inter_dim,
@@ -1631,6 +1645,7 @@ class SiliconUniversalCompiler:
                     model_type=tok_model,
                     bos_token_id=bos_id if bos_id >= 0 else None,
                     eos_token_id=eos_id if eos_id >= 0 else None,
+                    chat_template=chat_tmpl_raw or None,
                 )
         finally:
             insp.close()
@@ -2047,6 +2062,7 @@ class SiliconUniversalCompiler:
         max_new_tokens: int = 128,
         eos_token_ids: set[int] | None = None,
         prefill_chunk_size: int = 4096,
+        no_spec: bool = False,
     ) -> dict[str, Any]:
         """Native SiliconLLM double-buffered `mx.async_eval` greedy decode over a bound model."""
         import time
@@ -2056,6 +2072,8 @@ class SiliconUniversalCompiler:
         if not hasattr(model, "_silicon_bind_stats"):
             raise RuntimeError("Model must be bound via SiliconUniversalCompiler.compile_and_bind(model, ir) before execution")
 
+        force_no_spec = bool(no_spec) or (os.environ.get("SILICON_UNIV_NO_SPEC", "0") == "1")
+        no_ngram_spec = force_no_spec or (os.environ.get("SILICON_NO_NGRAM_SPEC", "0") == "1")
         eos = set(eos_token_ids or ())
         cache = model.make_cache() if hasattr(model, "make_cache") else make_prompt_cache(model)
 
@@ -2070,8 +2088,8 @@ class SiliconUniversalCompiler:
         prefill_passes = 0
 
         with self._silicon_wired_stream_context():
-            dflash_drafter = getattr(model, "_silicon_dflash2_drafter", None)
-            dflash_verify = getattr(model, "_silicon_dflash2_verify", None)
+            dflash_drafter = None if force_no_spec else getattr(model, "_silicon_dflash2_drafter", None)
+            dflash_verify = None if force_no_spec else getattr(model, "_silicon_dflash2_verify", None)
             use_dflash = (
                 max_new_tokens > 1
                 and dflash_drafter is not None
@@ -2385,7 +2403,7 @@ class SiliconUniversalCompiler:
                     ssd_stats_df = df_saguaro.stats()
                     df_saguaro.close()
 
-            mtp_drafter = getattr(model, "_silicon_mtp_drafter", None)
+            mtp_drafter = None if force_no_spec else getattr(model, "_silicon_mtp_drafter", None)
             if (
                 max_new_tokens > 1
                 and first_tok not in eos
@@ -2589,7 +2607,7 @@ class SiliconUniversalCompiler:
                     and max_new_tokens >= 16
                     and _cache_list_supports_hybrid_snapshot(cache)
                 )
-                can_lookahead = pure_o1_trim or hybrid_recurrent
+                can_lookahead = (not no_ngram_spec) and (pure_o1_trim or hybrid_recurrent)
 
                 sam_drafter: SuffixAutomatonDrafter | None = None
                 tok_recycler: TokenRecyclingMatrix | None = None
@@ -2618,8 +2636,11 @@ class SiliconUniversalCompiler:
                         rem_budget = max_new_tokens - len(gen_ids)
                         drafts: list[int] = []
                         if can_lookahead and in_flight_next is None and rem_budget >= 2 and sam_drafter is not None:
-                            if la_backoff > 0:
-                                la_backoff -= 1
+                            # Anti-degenerate repetition guard: never trigger n-gram speculation on collapsed loops
+                            is_degen_tail = len(gen_ids) >= 6 and len(set(gen_ids[-6:])) <= 2
+                            if la_backoff > 0 or is_degen_tail:
+                                if la_backoff > 0:
+                                    la_backoff -= 1
                             else:
                                 max_k = min(5, rem_budget - 1)
                                 # 1) O(1) Saguaro SSD pre-computed fan-out hit
@@ -6816,13 +6837,20 @@ class GGUFTokenizer:
         model_type: str = "gpt2",
         bos_token_id: int | None = None,
         eos_token_id: int | None = None,
+        chat_template: str | None = None,
     ) -> None:
+        import re as _re
+
         self.tokens = list(tokens)
         self.vocab: dict[str, int] = {tok: i for i, tok in enumerate(self.tokens)}
         self.model_type = str(model_type)
         self.bos_token_id = bos_token_id
         self.eos_token_id = eos_token_id
         self.eos_token_ids = {eos_token_id} if eos_token_id is not None else set()
+        for _stop_tok in ("<|im_end|>", "<|end_of_text|>", "<|eot_id|>", "<end_of_turn>", "<|endoftext|>"):
+            if _stop_tok in self.vocab:
+                self.eos_token_ids.add(int(self.vocab[_stop_tok]))
+        self.chat_template = chat_template
         has_spm_piece = ("▁the" in self.vocab) or ("▁a" in self.vocab) or ("▁" in self.vocab and "Ġthe" not in self.vocab)
         self._space_marker = (
             "▁" if ("llama" in self.model_type or "spm" in self.model_type or "gemma" in self.model_type or has_spm_piece) else "Ġ"
@@ -6834,18 +6862,63 @@ class GGUFTokenizer:
             if len(parts) == 2:
                 self._merges[(parts[0], parts[1])] = rank
         self._max_tok_len = max((len(t) for t in self.tokens if len(t) <= 32), default=1)
+        special_cands = [
+            t
+            for t in self.vocab
+            if len(t) >= 3
+            and (
+                (t.startswith("<|") and t.endswith("|>") and not t.startswith("<|reserved_"))
+                or t in ("<s>", "</s>", "<think>", "</think>", "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>")
+            )
+        ]
+        special_cands.sort(key=len, reverse=True)
+        self._special_re = _re.compile("(" + "|".join(_re.escape(t) for t in special_cands) + ")") if special_cands else None
 
-    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
-        ids: list[int] = []
-        if add_special_tokens and self.bos_token_id is not None:
-            ids.append(int(self.bos_token_id))
-        if not text:
-            return ids
-        norm = text.replace(" ", self._space_marker).replace("\n", "Ċ" if self._space_marker == "Ġ" else "\n")
-        if self._prepend_space and self._space_marker == "▁" and not norm.startswith("▁"):
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, Any]],
+        tokenize: bool = False,
+        add_generation_prompt: bool = True,
+        **kwargs: Any,
+    ) -> str | list[int]:
+        rendered: str | None = None
+        bos_s = self.tokens[self.bos_token_id] if (self.bos_token_id is not None and 0 <= self.bos_token_id < len(self.tokens)) else ""
+        eos_s = self.tokens[self.eos_token_id] if (self.eos_token_id is not None and 0 <= self.eos_token_id < len(self.tokens)) else ""
+        if self.chat_template:
+            try:
+                import jinja2
+
+                env = jinja2.Environment()
+                env.filters["tojson"] = lambda v, **kw: json.dumps(v, ensure_ascii=kw.get("ensure_ascii", True))
+                tmpl = env.from_string(self.chat_template)
+                rendered = tmpl.render(
+                    messages=messages,
+                    add_generation_prompt=add_generation_prompt,
+                    bos_token=bos_s,
+                    eos_token=eos_s,
+                    enable_thinking=kwargs.get("enable_thinking", False),
+                )
+            except Exception:
+                rendered = None
+        if not rendered:
+            user_txt = "\n".join(str(m.get("content", "")) for m in messages)
+            if "<|im_start|>" in self.vocab:
+                rendered = f"{bos_s}<|im_start|>user\n{user_txt}<|im_end|>\n" + ("<|im_start|>assistant\n" if add_generation_prompt else "")
+            elif "<|user|>" in self.vocab and "<|assistant|>" in self.vocab:
+                rendered = f"{bos_s}<|user|>{user_txt}<|assistant|>\n"
+            elif "<start_of_turn>" in self.vocab:
+                rendered = f"{bos_s}<start_of_turn>user\n{user_txt}<end_of_turn>\n" + ("<start_of_turn>model\n" if add_generation_prompt else "")
+            else:
+                rendered = user_txt
+        return self.encode(rendered) if tokenize else rendered
+
+    def _encode_plain_segment(self, seg: str, is_first_seg: bool) -> list[int]:
+        if not seg:
+            return []
+        norm = seg.replace(" ", self._space_marker).replace("\n", "Ċ" if self._space_marker == "Ġ" else "\n")
+        if is_first_seg and self._prepend_space and self._space_marker == "▁" and not norm.startswith("▁"):
             norm = "▁" + norm
-
-        # Greedy longest-match over GGUF vocab (fast O(N) & guaranteed valid GGUF token IDs)
+        out_ids: list[int] = []
         i = 0
         n = len(norm)
         while i < n:
@@ -6859,22 +6932,61 @@ class GGUFTokenizer:
                     i = end
                     break
             if matched_id is not None:
-                ids.append(matched_id)
+                out_ids.append(matched_id)
             else:
-                # Byte fallback (<0xXX>) or skip
                 b = norm[i].encode("utf-8")
                 for byte_val in b:
                     btok = f"<0x{byte_val:02X}>"
-                    ids.append(self.vocab.get(btok, 0))
+                    out_ids.append(self.vocab.get(btok, 0))
                 i += 1
+        return out_ids
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        ids: list[int] = []
+        bos_str = (
+            self.tokens[int(self.bos_token_id)]
+            if (self.bos_token_id is not None and 0 <= int(self.bos_token_id) < len(self.tokens))
+            else None
+        )
+        if add_special_tokens and self.bos_token_id is not None and (not bos_str or not text.startswith(bos_str)):
+            ids.append(int(self.bos_token_id))
+        if not text:
+            return ids
+        if self._special_re is None:
+            ids.extend(self._encode_plain_segment(text, True))
+            return ids
+        parts = self._special_re.split(text)
+        for p_idx, part in enumerate(parts):
+            if not part:
+                continue
+            sp_id = self.vocab.get(part)
+            if sp_id is not None and self._special_re.fullmatch(part):
+                ids.append(int(sp_id))
+            else:
+                ids.extend(self._encode_plain_segment(part, p_idx == 0))
         return ids
 
     def decode(self, ids: list[int]) -> str:
-        pieces: list[str] = []
+        out_chunks: list[str] = []
+        byte_buf = bytearray()
         for tid in ids:
-            if 0 <= int(tid) < len(self.tokens):
-                pieces.append(self.tokens[int(tid)])
-        s = "".join(pieces)
+            idx = int(tid)
+            if not (0 <= idx < len(self.tokens)):
+                continue
+            tok = self.tokens[idx]
+            if len(tok) == 6 and tok.startswith("<0x") and tok.endswith(">"):
+                try:
+                    byte_buf.append(int(tok[3:5], 16))
+                    continue
+                except ValueError:
+                    pass
+            if byte_buf:
+                out_chunks.append(byte_buf.decode("utf-8", errors="replace"))
+                byte_buf.clear()
+            out_chunks.append(tok)
+        if byte_buf:
+            out_chunks.append(byte_buf.decode("utf-8", errors="replace"))
+        s = "".join(out_chunks)
         s = s.replace("Ġ", " ").replace("▁", " ").replace("Ċ", "\n")
         return s
 
@@ -7022,20 +7134,19 @@ class _SiliconBienenelfe1Attention(nn.Module):
         self.o_proj: nn.Module = nn.Linear(self.num_heads * self.head_dim, D, bias=False)
         self.q_norm = nn.RMSNorm(self.head_dim, eps=eps)
         self.k_norm = nn.RMSNorm(self.head_dim, eps=eps)
-        self.rope = nn.RoPE(self.head_dim, traditional=False, base=theta)
+        self.rope = nn.RoPE(self.head_dim, traditional=False, base=theta) if is_sliding else None
 
     def __call__(self, x: mx.array, mask: Any = None, cache: Any = None) -> mx.array:
         B, L, _ = x.shape
         q = self.q_norm(self.q_proj(x).reshape(B, L, self.num_heads, self.head_dim)).transpose(0, 2, 1, 3)
         k = self.k_norm(self.k_proj(x).reshape(B, L, self.num_kv_heads, self.head_dim)).transpose(0, 2, 1, 3)
         v = self.v_proj(x).reshape(B, L, self.num_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+        if self.rope is not None:
+            offset = cache.offset if cache is not None else 0
+            q = self.rope(q, offset=offset)
+            k = self.rope(k, offset=offset)
         if cache is not None:
-            q = self.rope(q, offset=cache.offset)
-            k = self.rope(k, offset=cache.offset)
             k, v = cache.update_and_fetch(k, v)
-        else:
-            q = self.rope(q)
-            k = self.rope(k)
         out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, self.num_heads * self.head_dim)
         return self.o_proj(out)
@@ -7395,6 +7506,37 @@ def _load_custom_mlx_checkpoint(
     return model
 
 
+def _read_gguf_bool_array(gguf_path: Path, key: str, expected_len: int) -> list[bool] | None:
+    """Read a GGUF header BOOL/UINT32 per-layer pattern array (e.g. Flint sliding_window_pattern / rope_pattern)."""
+    import struct
+
+    try:
+        key_b = key.encode("utf-8")
+        with gguf_path.open("rb") as fh:
+            hdr = fh.read(min(262144, gguf_path.stat().st_size))
+        pos = hdr.find(key_b)
+        if pos < 8:
+            return None
+        # Verify GGUF uint64 string length prefix right before key_b
+        klen = struct.unpack_from("<Q", hdr, pos - 8)[0]
+        if klen != len(key_b):
+            return None
+        idx = pos + len(key_b)
+        vtype = struct.unpack_from("<I", hdr, idx)[0]
+        if vtype != 9:  # GGUF_TYPE_ARRAY
+            return None
+        etype, n = struct.unpack_from("<IQ", hdr, idx + 4)
+        if n != expected_len:
+            return None
+        if etype in (0, 1, 7):  # uint8 / int8 / bool
+            return [bool(b) for b in hdr[idx + 16 : idx + 16 + n]]
+        if etype in (4, 5):  # uint32 / int32
+            return [bool(v) for v in struct.unpack_from(f"<{n}I", hdr, idx + 16)]
+    except Exception:
+        return None
+    return None
+
+
 class _SiliconGGUFAttention(nn.Module):
     def __init__(
         self,
@@ -7405,6 +7547,7 @@ class _SiliconGGUFAttention(nn.Module):
         rope_theta: float,
         rope_traditional: bool = False,
         rope_dim: int | None = None,
+        use_rope: bool = True,
     ) -> None:
         super().__init__()
         self.num_heads = num_heads
@@ -7420,7 +7563,7 @@ class _SiliconGGUFAttention(nn.Module):
         self.q_norm: nn.RMSNorm | None = None
         self.k_norm: nn.RMSNorm | None = None
         rdim = int(rope_dim) if rope_dim and 0 < int(rope_dim) <= head_dim else head_dim
-        self.rope = nn.RoPE(rdim, traditional=rope_traditional, base=rope_theta)
+        self.rope = nn.RoPE(rdim, traditional=rope_traditional, base=rope_theta) if use_rope else None
 
     def __call__(self, x: mx.array, mask: Any = None, cache: Any = None) -> mx.array:
         B, L, _ = x.shape
@@ -7441,15 +7584,19 @@ class _SiliconGGUFAttention(nn.Module):
         q = q.transpose(0, 2, 1, 3)
         k = k.transpose(0, 2, 1, 3)
         v = v.transpose(0, 2, 1, 3)
+        if self.rope is not None:
+            offset = cache.offset if cache is not None else 0
+            q = self.rope(q, offset=offset)
+            k = self.rope(k, offset=offset)
         if cache is not None:
-            q = self.rope(q, offset=cache.offset)
-            k = self.rope(k, offset=cache.offset)
             k, v = cache.update_and_fetch(k, v)
-        else:
-            q = self.rope(q)
-            k = self.rope(k)
         if self.sinks is not None:
-            out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask, sinks=self.sinks)
+            try:
+                from mlx_lm.layers.attention import scaled_dot_product_attention as _mlx_sdpa
+
+                out = _mlx_sdpa(q, k, v, cache=cache, scale=self.scale, mask=mask, sinks=self.sinks)
+            except Exception:
+                out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask, sinks=self.sinks)
         else:
             out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, self.num_heads * self.head_dim)
@@ -7636,6 +7783,8 @@ class _SiliconGGUFBlock(nn.Module):
         rms_norm_eps: float,
         rope_traditional: bool = False,
         rope_dim: int | None = None,
+        use_sliding: bool = False,
+        use_rope: bool = True,
         is_ssm: bool = False,
         is_moe: bool = False,
         num_experts: int = 0,
@@ -7652,6 +7801,7 @@ class _SiliconGGUFBlock(nn.Module):
     ) -> None:
         super().__init__()
         self.is_ssm = bool(is_ssm)
+        self.use_sliding = bool(use_sliding)
         self.input_layernorm = nn.RMSNorm(hidden_size, eps=rms_norm_eps)
         if self.is_ssm:
             self.linear_attn = _SiliconGGUFGatedDeltaNet(
@@ -7672,6 +7822,7 @@ class _SiliconGGUFBlock(nn.Module):
                 rope_theta,
                 rope_traditional=rope_traditional,
                 rope_dim=rope_dim,
+                use_rope=use_rope,
             )
         self.post_attention_layernorm = nn.RMSNorm(hidden_size, eps=rms_norm_eps)
         if is_moe:
@@ -7712,6 +7863,9 @@ class _SiliconGGUFInnerModel(nn.Module):
         rope_dim: int | None = None,
         layer_is_ssm: list[bool] | None = None,
         layer_is_moe: list[bool] | None = None,
+        sliding_window: int = 0,
+        layer_use_sliding: list[bool] | None = None,
+        layer_use_rope: list[bool] | None = None,
         num_experts: int = 0,
         num_experts_used: int = 0,
         moe_intermediate_size: int = 0,
@@ -7726,8 +7880,11 @@ class _SiliconGGUFInnerModel(nn.Module):
     ) -> None:
         super().__init__()
         self.embed_tokens: nn.Module = nn.Embedding(vocab_size, hidden_size)
+        self.sliding_window = int(sliding_window or 0)
         ssm_flags = layer_is_ssm or [False] * num_layers
         moe_flags = layer_is_moe or [False] * num_layers
+        sw_flags = layer_use_sliding if (layer_use_sliding and len(layer_use_sliding) == num_layers) else [False] * num_layers
+        rope_flags = layer_use_rope if (layer_use_rope and len(layer_use_rope) == num_layers) else [True] * num_layers
         self.layers = [
             _SiliconGGUFBlock(
                 hidden_size,
@@ -7739,6 +7896,8 @@ class _SiliconGGUFInnerModel(nn.Module):
                 rms_norm_eps,
                 rope_traditional=rope_traditional,
                 rope_dim=rope_dim,
+                use_sliding=sw_flags[i],
+                use_rope=rope_flags[i],
                 is_ssm=ssm_flags[i],
                 is_moe=moe_flags[i],
                 num_experts=num_experts,
@@ -7761,6 +7920,24 @@ class _SiliconGGUFInnerModel(nn.Module):
         h = self.embed_tokens(inputs)
         if cache is None:
             cache = [None] * len(self.layers)
+        if self.sliding_window > 0 and any(getattr(ly, "use_sliding", False) for ly in self.layers):
+            try:
+                from mlx_lm.layers.attention import create_attention_mask
+
+                fa_idx = next((i for i, ly in enumerate(self.layers) if not ly.is_ssm and not ly.use_sliding), None)
+                sw_idx = next((i for i, ly in enumerate(self.layers) if not ly.is_ssm and ly.use_sliding), None)
+                fa_mask = create_attention_mask(h, cache[fa_idx]) if fa_idx is not None else ("causal" if h.shape[1] > 1 else None)
+                sw_mask = (
+                    create_attention_mask(h, cache[sw_idx], window_size=self.sliding_window)
+                    if sw_idx is not None
+                    else fa_mask
+                )
+                for ly, c in zip(self.layers, cache):
+                    ly_mask = sw_mask if getattr(ly, "use_sliding", False) else fa_mask
+                    h = ly(h, mask=ly_mask, cache=c)
+                return self.norm(h)
+            except Exception:
+                pass
         mask = "causal" if h.shape[1] > 1 else None
         for ly, c in zip(self.layers, cache):
             h = ly(h, mask=mask, cache=c)
@@ -7786,6 +7963,9 @@ class _SiliconGGUFTransformer(nn.Module):
         rope_dim: int | None = None,
         layer_is_ssm: list[bool] | None = None,
         layer_is_moe: list[bool] | None = None,
+        sliding_window: int = 0,
+        layer_use_sliding: list[bool] | None = None,
+        layer_use_rope: list[bool] | None = None,
         num_experts: int = 0,
         num_experts_used: int = 0,
         moe_intermediate_size: int = 0,
@@ -7817,6 +7997,9 @@ class _SiliconGGUFTransformer(nn.Module):
             rope_dim=rope_dim,
             layer_is_ssm=layer_is_ssm,
             layer_is_moe=layer_is_moe,
+            sliding_window=sliding_window,
+            layer_use_sliding=layer_use_sliding,
+            layer_use_rope=layer_use_rope,
             num_experts=num_experts,
             num_experts_used=num_experts_used,
             moe_intermediate_size=moe_intermediate_size,
@@ -7836,9 +8019,15 @@ class _SiliconGGUFTransformer(nn.Module):
         return self.model.layers
 
     def make_cache(self):
-        from mlx_lm.models.cache import ArraysCache, KVCache
+        from mlx_lm.models.cache import ArraysCache, KVCache, RotatingKVCache
 
-        return [ArraysCache(size=2) if getattr(ly, "is_ssm", False) else KVCache() for ly in self.model.layers]
+        sw = int(getattr(self.model, "sliding_window", 0) or 0)
+        return [
+            ArraysCache(size=2)
+            if getattr(ly, "is_ssm", False)
+            else (RotatingKVCache(max_size=sw) if (sw > 0 and getattr(ly, "use_sliding", False)) else KVCache())
+            for ly in self.model.layers
+        ]
 
     def __call__(self, inputs: mx.array, cache: Any = None) -> mx.array:
         h = self.model(inputs, cache=cache)

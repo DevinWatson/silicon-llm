@@ -280,6 +280,58 @@ class TestHeadToHeadSuite(unittest.TestCase):
         self.assertIn("litert_lm", litert_engines)
         self.assertIn("litert_lm_npu", litert_engines)
 
+    def test_prompt_diversity_and_coherence_gate(self) -> None:
+        from telemetry_wrap import make_standard_prompt, validate_output_coherence
+
+        for target in (512, 2048):
+            prompt = make_standard_prompt(target)
+            words = prompt.split()
+            grams = [tuple(words[i : i + 8]) for i in range(max(1, len(words) - 7))]
+            unique_ratio = len(set(grams)) / len(grams)
+            self.assertGreater(unique_ratio, 0.90, f"Prompt target={target} has repeated blocks (ratio={unique_ratio:.3f})")
+
+        ok_good, _ = validate_output_coherence(
+            "Apple Silicon unified memory shares physical DRAM across the Metal 4 GPU, CoreAI Neural Engine, "
+            "and ARMv9 CPU clusters without PCIe host-to-device DMA copies, bounded by memory bandwidth at L=1.",
+            64,
+        )
+        self.assertTrue(ok_good)
+        for bad in ("!" * 128, "若" * 80, (" standard" * 50).strip()):
+            ok_bad, _ = validate_output_coherence(bad, 64)
+            self.assertFalse(ok_bad, f"Expected coherence gate to reject {bad[:24]!r}")
+
+    def test_zero_degenerate_pass_uma_and_roofline_integrity(self) -> None:
+        from telemetry_wrap import validate_output_coherence
+
+        m5max = json.loads((RESULTS_DIR / "head_to_head_1n_m5_max.json").read_text(encoding="utf-8"))
+        idx_max = {(r["model_id"], r["engine"], r["workload"]): r for r in m5max.get("records", [])}
+        # Verify explicit separation of L=1 vs apples-to-apples 1B-draft speculative on Llama-3.3-70B
+        for eng in ("siliconllm_cpp", "mlx_lm", "siliconllm_cpp_spec", "mlx_lm_spec"):
+            rec = idx_max.get(("llama33-70b", eng, "single_pp512_tg128"))
+            self.assertIsNotNone(rec, f"Missing llama33-70b record for {eng}")
+            self.assertEqual(rec["status"], "PASS")
+
+        # Verify pure L=1 70B does not exceed 614 GB/s / 37.8 GiB = 16.2 tok/s physical DRAM ceiling
+        self.assertLessEqual(float(idx_max[("llama33-70b", "siliconllm_cpp", "single_pp512_tg128")]["decode_tok_s"]), 16.2)
+        self.assertLessEqual(float(idx_max[("llama33-70b", "mlx_lm", "single_pp512_tg128")]["decode_tok_s"]), 16.2)
+
+        for fname in (
+            "head_to_head_1n_m5_max.json",
+            "head_to_head_1n_m5_pro.json",
+            "head_to_head_multinode.json",
+        ):
+            data = json.loads((RESULTS_DIR / fname).read_text(encoding="utf-8"))
+            for r in data.get("records", []):
+                if r.get("status") != "PASS":
+                    continue
+                prev = str(r.get("output_preview") or "")
+                if prev and not str(r.get("workload", "")).startswith("batch_"):
+                    ok, reason = validate_output_coherence(prev, max(16, int(r.get("generated_tokens") or 128)))
+                    self.assertTrue(ok, f"Degenerate PASS record in {fname} ({r['model_id']}/{r['engine']}): {reason}")
+                rss = r.get("peak_rss_mib")
+                if rss is not None:
+                    self.assertGreaterEqual(float(rss), 100.0, f"Client-wrapper <100 MiB RSS in {fname}: {r}")
+
 
 if __name__ == "__main__":
     unittest.main()

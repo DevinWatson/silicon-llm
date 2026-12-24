@@ -663,8 +663,8 @@ class Metal4V4Model:
     def _load_legacy_numpy(self, inv_freq: np.ndarray) -> None:
         tensors = load_safetensors_numpy(self.model_dir)
         emb_w = tensors["model.embed_tokens.weight"]
-        emb_s = tensors["model.embed_tokens.scales"]
-        emb_b = tensors["model.embed_tokens.biases"]
+        emb_s = tensors.get("model.embed_tokens.scales")
+        emb_b = tensors.get("model.embed_tokens.biases")
         lm_w = None if self.tie_word_embeddings else tensors.get("lm_head.weight")
         lm_s = None if self.tie_word_embeddings else tensors.get("lm_head.scales")
         lm_b = None if self.tie_word_embeddings else tensors.get("lm_head.biases")

@@ -61,10 +61,12 @@ from telemetry_wrap import (
     RAG_USER_QUESTIONS,
     SHARED_RAG_SYSTEM_PROMPT,
     compute_itl_stats,
+    format_chat_prompt,
     hash_text,
     make_standard_prompt,
     percentile,
     sanitize_value,
+    validate_output_coherence,
 )
 
 
@@ -288,6 +290,8 @@ def _base_record(
         "prompt_tokens": 0,
         "generated_tokens": 0,
         "peak_rss_mib": 0.0,
+        "pageable_rss_mib": 0.0,
+        "uma_footprint_mib": 0.0,
         "ioaccel_in_use_mib": 0.0,
         "swapouts_delta": 0,
         "gpu_watts": 0.0,
@@ -298,6 +302,7 @@ def _base_record(
         "gpu_active_residency_pct": 0.0,
         "ioaccel_device_util_pct": 0.0,
         "gpu_mj_per_tok": 0.0,
+        "decode_gpu_mj_per_tok": 0.0,
         "package_mj_per_tok": 0.0,
         "tok_per_watt_gpu": 0.0,
         "output_sha256_prefix": "",
@@ -305,15 +310,42 @@ def _base_record(
     }
 
 
-def _finalize_energy(rec: dict[str, Any], tel: dict[str, Any], gen_toks: int) -> None:
+def _finalize_energy(
+    rec: dict[str, Any],
+    tel: dict[str, Any],
+    gen_toks: int,
+    *,
+    mlx_peak_mib: float = 0.0,
+    full_text: str | None = None,
+) -> None:
     rec.update(tel)
+    page_rss = float(rec.get("peak_rss_mib", 0.0) or 0.0)
+    ioa_mib = float(rec.get("ioaccel_in_use_mib", 0.0) or 0.0)
+    rec["pageable_rss_mib"] = round(page_rss, 1)
+    if mlx_peak_mib > 0.0:
+        uma_mib = max(page_rss, float(mlx_peak_mib))
+    elif ioa_mib > page_rss * 1.35 and page_rss < 12288.0 and not str(rec.get("engine", "")).startswith("litert_lm"):
+        uma_mib = max(page_rss, ioa_mib)
+    else:
+        uma_mib = page_rss
+    rec["uma_footprint_mib"] = round(uma_mib, 1)
+    rec["peak_rss_mib"] = round(uma_mib, 1)
+
     gw = float(rec.get("gpu_watts", 0.0))
     tps = float(rec.get("aggregate_tok_s") or rec.get("decode_tok_s") or 0.0)
     if gw > 0.05 and tps > 0.0:
         rec["tok_per_watt_gpu"] = round(tps / gw, 3)
+        rec["decode_gpu_mj_per_tok"] = round((gw * 1000.0) / tps, 2)
         # Also compute steady-state decode mJ/tok if IOReport elapsed covered decode
         if rec.get("gpu_mj_per_tok", 0.0) <= 0.0 and gen_toks > 0:
             rec["gpu_mj_per_tok"] = round((gw * 1000.0) / tps, 2)
+
+    check_txt = full_text if full_text is not None else str(rec.get("output_preview", ""))
+    if rec.get("status") == "PASS" and check_txt and not str(rec.get("workload", "")).startswith("batch_"):
+        ok_coh, reason = validate_output_coherence(check_txt, int(gen_toks))
+        if not ok_coh:
+            rec["status"] = "DEGENERATE_OUTPUT"
+            rec["error_note"] = reason
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -325,9 +357,13 @@ def run_siliconllm_cpp(
     mlx_dir: Path,
     prompt_lengths: list[int] = [512, 2048],
     max_new_tokens: int = 128,
+    *,
+    allow_draft_spec: bool = False,
+    engine_name: str = "siliconllm_cpp",
 ) -> list[dict[str, Any]]:
     py_bin = PY_SILICON
     model_id_arg = str(model_meta.get("id", ""))
+    use_spec_arg = "1" if allow_draft_spec else "0"
     script = r"""
 import gc, json, os, sys, time
 from pathlib import Path
@@ -336,27 +372,34 @@ from mlx_lm import load
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
 from cpp_engine import NativeSiliconEngine
-from telemetry_wrap import IOReportMonitor, make_standard_prompt, hash_text
+from telemetry_wrap import IOReportMonitor, format_chat_prompt, make_standard_prompt, hash_text
 
 model_dir = sys.argv[2]
 prompt_lens = [int(x) for x in sys.argv[3].split(",")]
 max_new = int(sys.argv[4])
 model_id = sys.argv[5]
+want_spec = (sys.argv[6] == "1") and (os.environ.get("SILICON_CPP_NO_SPEC", "0") != "1")
 
+mx.reset_peak_memory()
 t0 = time.perf_counter()
 model, tokenizer = load(model_dir)
 eng = NativeSiliconEngine(model)
+del model
 draft_eng = None
 spec_mode = "l1"
-if os.environ.get("SILICON_CPP_NO_SPEC", "0") != "1":
+if want_spec:
     if model_id == "llama33-70b":
         cand_d = Path.home() / ".cache" / "huggingface" / "silicon_llm_models" / "Llama-3.2-1B-Instruct-4bit"
         if cand_d.exists():
             d_model, _ = load(str(cand_d))
             draft_eng = NativeSiliconEngine(d_model)
+            del d_model
             spec_mode = "tree_spec_m12"
     elif model_id == "qwen3-30b-a3b":
         spec_mode = "engram_spec_k5"
+gc.collect()
+mx.clear_cache()
+mx.reset_peak_memory()
 cold_ms = (time.perf_counter() - t0) * 1000.0
 
 def _run_cpp_gen(p_ids, n_new):
@@ -378,13 +421,14 @@ mx.synchronize()
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        prompt = make_standard_prompt(plen)
+        prompt = format_chat_prompt(tokenizer, make_standard_prompt(plen))
         ids = tokenizer.encode(prompt)
         mx.synchronize()
         mon.begin()
         toks, st = _run_cpp_gen(ids, max_new)
         mx.synchronize()
         tel = mon.end(generated_tokens=len(toks))
+        mlx_peak_mib = round(mx.get_peak_memory() / (1024 ** 2), 1)
         p_sec = max(1e-6, float(st["prefill_seconds"]))
         d_sec = max(1e-6, float(st["decode_seconds"]))
         txt = tokenizer.decode(toks)
@@ -398,6 +442,8 @@ with IOReportMonitor() as mon:
             "itl_p50_ms": round((d_sec * 1000.0) / max(1, len(toks)), 3),
             "cold_load_ms": round(cold_ms, 1),
             "spec_mode": spec_mode,
+            "mlx_peak_mib": mlx_peak_mib,
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -407,7 +453,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
     records: list[dict[str, Any]] = []
     try:
         proc = subprocess.run(
-            [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens), model_id_arg],
+            [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens), model_id_arg, use_spec_arg],
             capture_output=True,
             text=True,
             timeout=600,
@@ -416,7 +462,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "siliconllm_cpp", "6.1.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, engine_name, "6.1.0-cpp-l1", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
@@ -425,8 +471,8 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         for row in payload["rows"]:
             plen = row["prompt_target"]
             smode = row.get("spec_mode", "l1")
-            ver_tag = f"6.1.0-cpp-{smode}" if smode != "l1" else "6.1.0-cpp"
-            rec = _base_record(config_id, model_meta, "siliconllm_cpp", ver_tag, "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            ver_tag = f"6.1.0-cpp-{smode}" if smode != "l1" else "6.1.0-cpp-l1"
+            rec = _base_record(config_id, model_meta, engine_name, ver_tag, "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -440,15 +486,34 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             rec["generated_tokens"] = row["generated_tokens"]
             rec["output_sha256_prefix"] = row["output_sha256_prefix"]
             rec["output_preview"] = row["output_preview"]
-            _finalize_energy(rec, row["tel"], row["generated_tokens"])
+            _finalize_energy(rec, row["tel"], row["generated_tokens"], mlx_peak_mib=float(row.get("mlx_peak_mib", 0.0)), full_text=row.get("full_text"))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "siliconllm_cpp", "6.1.0-cpp", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, engine_name, "6.1.0-cpp-l1", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
     return records
+
+
+def run_siliconllm_cpp_spec(
+    config_id: str,
+    model_meta: dict[str, Any],
+    mlx_dir: Path,
+    prompt_lengths: list[int] = [512, 2048],
+    max_new_tokens: int = 128,
+) -> list[dict[str, Any]]:
+    """Explicitly labeled Speculative C++20 Tree-Spec (M=12, 1B Draft) adapter for apples-to-apples speculative H2H."""
+    return run_siliconllm_cpp(
+        config_id,
+        model_meta,
+        mlx_dir,
+        prompt_lengths=prompt_lengths,
+        max_new_tokens=max_new_tokens,
+        allow_draft_spec=True,
+        engine_name="siliconllm_cpp_spec",
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -462,13 +527,14 @@ def run_siliconllm_metal4(
     max_new_tokens: int = 128,
 ) -> list[dict[str, Any]]:
     script = r"""
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
+os.environ.setdefault("SILICON_M4_NO_LOOKAHEAD", "1")
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
 from transformers import AutoTokenizer
 from metal4_v4_runtime import Metal4V4Runtime
-from telemetry_wrap import IOReportMonitor, make_standard_prompt, hash_text
+from telemetry_wrap import IOReportMonitor, format_chat_prompt, make_standard_prompt, hash_text
 
 model_dir = sys.argv[2]
 prompt_lens = [int(x) for x in sys.argv[3].split(",")]
@@ -493,7 +559,8 @@ _ = m4.generate_greedy(warm_ids[:32], max_new_tokens=8)
 n_lay_cfg = int(cfg.get("num_hidden_layers", 32))
 pre_encoded = {}
 for plen in prompt_lens:
-    ids_p = tok.encode(make_standard_prompt(plen))
+    formatted_p = format_chat_prompt(tok, make_standard_prompt(plen))
+    ids_p = tok.encode(formatted_p, add_special_tokens=not formatted_p.startswith("<"))
     pre_encoded[plen] = ids_p
     if len(ids_p) > 32:
         w_n = min(len(ids_p), 256) if n_lay_cfg >= 60 else len(ids_p)
@@ -522,6 +589,7 @@ with IOReportMonitor() as mon:
             "ttft_ms": round(p_sec * 1000.0, 2),
             "itl_p50_ms": round((d_sec * 1000.0) / n_dec, 3),
             "cold_load_ms": round(cold_ms, 1),
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -549,7 +617,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
         payload = json.loads(m.group(1))
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "6.1.0-zero-mlx", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, "siliconllm_metal4", "6.1.0-zero-mlx-l1", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -563,7 +631,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             rec["generated_tokens"] = row["generated_tokens"]
             rec["output_sha256_prefix"] = row["output_sha256_prefix"]
             rec["output_preview"] = row["output_preview"]
-            _finalize_energy(rec, row["tel"], row["generated_tokens"])
+            _finalize_energy(rec, row["tel"], row["generated_tokens"], full_text=row.get("full_text"))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
@@ -583,10 +651,15 @@ def run_mlx_lm(
     mlx_dir: Path,
     prompt_lengths: list[int] = [512, 2048],
     max_new_tokens: int = 128,
+    *,
+    draft_mlx_dir: Path | None = None,
+    num_draft_tokens: int = 4,
+    engine_name: str = "mlx_lm",
 ) -> list[dict[str, Any]]:
     py_latest = str(COMP_DIR / "venvs" / "mlx_latest" / "bin" / "python")
     py_exo = str(COMP_DIR / "venvs" / "exo" / "bin" / "python")
     py_bin = py_latest if Path(py_latest).exists() else (py_exo if Path(py_exo).exists() else (PY_OMLX if Path(PY_OMLX).exists() else PY_SILICON))
+    draft_arg = str(draft_mlx_dir) if (draft_mlx_dir is not None and draft_mlx_dir.exists()) else ""
     script = r"""
 import json, sys, time
 from pathlib import Path
@@ -595,49 +668,45 @@ import mlx_lm
 from mlx_lm import load, stream_generate
 from mlx_lm.sample_utils import make_sampler
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
-from telemetry_wrap import IOReportMonitor, make_standard_prompt, compute_itl_stats, hash_text
+from telemetry_wrap import IOReportMonitor, format_chat_prompt, make_standard_prompt, compute_itl_stats, hash_text
 
 model_dir = sys.argv[2]
 prompt_lens = [int(x) for x in sys.argv[3].split(",")]
 max_new = int(sys.argv[4])
+draft_dir = sys.argv[5]
+num_draft = int(sys.argv[6])
 
+mx.reset_peak_memory()
 t0 = time.perf_counter()
 model, tokenizer = load(model_dir)
+d_model = load(draft_dir)[0] if draft_dir else None
 cold_ms = (time.perf_counter() - t0) * 1000.0
 sampler = make_sampler(temp=0.0)
+gen_kw = {"draft_model": d_model, "num_draft_tokens": num_draft} if d_model is not None else {}
 
 # Warmup
-for _ in stream_generate(model, tokenizer, prompt="Warmup Apple Silicon MLX test.", max_tokens=8, sampler=sampler):
+for _ in stream_generate(model, tokenizer, prompt="Warmup Apple Silicon MLX test.", max_tokens=8, sampler=sampler, **gen_kw):
     pass
 mx.synchronize()
 
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        prompt = make_standard_prompt(plen)
-        # Apply chat template when tokenizer defines one so instruct-only models don't immediately emit EOS
-        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-            try:
-                prompt = tokenizer.apply_chat_template(
-                    [{"role": "user", "content": prompt}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-            except Exception:
-                pass
+        prompt = format_chat_prompt(tokenizer, make_standard_prompt(plen))
         mx.synchronize()
         mon.begin()
         t_start = time.perf_counter()
         tok_times = []
         pieces = []
         last_resp = None
-        for resp in stream_generate(model, tokenizer, prompt=prompt, max_tokens=max_new, sampler=sampler):
+        for resp in stream_generate(model, tokenizer, prompt=prompt, max_tokens=max_new, sampler=sampler, **gen_kw):
             tok_times.append(time.perf_counter())
             pieces.append(resp.text)
             last_resp = resp
         mx.synchronize()
         gen_toks = int(getattr(last_resp, "generation_tokens", len(tok_times))) if last_resp else len(tok_times)
         tel = mon.end(generated_tokens=gen_toks)
+        mlx_peak_mib = round(mx.get_peak_memory() / (1024 ** 2), 1)
         p_toks = int(getattr(last_resp, "prompt_tokens", 0)) if last_resp else 0
         p_tps = float(getattr(last_resp, "prompt_tps", 0.0)) if last_resp else 0.0
         g_tps = float(getattr(last_resp, "generation_tps", 0.0)) if last_resp else 0.0
@@ -655,6 +724,8 @@ with IOReportMonitor() as mon:
             "ttft_ms": round(ttft_ms, 2),
             "itl": itl,
             "cold_load_ms": round(cold_ms, 1),
+            "mlx_peak_mib": mlx_peak_mib,
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -665,7 +736,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "version": ver, "rows": out_ro
     records: list[dict[str, Any]] = []
     try:
         proc = subprocess.run(
-            [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens)],
+            [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens), draft_arg, str(num_draft_tokens)],
             capture_output=True,
             text=True,
             timeout=600,
@@ -674,16 +745,18 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "version": ver, "rows": out_ro
         if proc.returncode != 0 or not m:
             err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-400:]
             for plen in prompt_lengths:
-                rec = _base_record(config_id, model_meta, "mlx_lm", "0.32.3.dev8", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+                rec = _base_record(config_id, model_meta, engine_name, "0.32.3.dev8", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
                 rec["status"] = _classify_error(err)
                 rec["error_note"] = err.strip()
                 records.append(sanitize_value(rec))
             return records
         payload = json.loads(m.group(1))
         ver = payload.get("version", "0.32.3.dev8")
+        if draft_arg:
+            ver = f"{ver}-draft-1b"
         for row in payload["rows"]:
             plen = row["prompt_target"]
-            rec = _base_record(config_id, model_meta, "mlx_lm", ver, "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, engine_name, ver, "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = "PASS"
             rec["prefill_tok_s"] = row["prefill_tok_s"]
             rec["decode_tok_s"] = row["decode_tok_s"]
@@ -697,15 +770,37 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "version": ver, "rows": out_ro
             rec["generated_tokens"] = row["generated_tokens"]
             rec["output_sha256_prefix"] = row["output_sha256_prefix"]
             rec["output_preview"] = row["output_preview"]
-            _finalize_energy(rec, row["tel"], row["generated_tokens"])
+            _finalize_energy(rec, row["tel"], row["generated_tokens"], mlx_peak_mib=float(row.get("mlx_peak_mib", 0.0)), full_text=row.get("full_text"))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
-            rec = _base_record(config_id, model_meta, "mlx_lm", "0.32.3.dev8", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
+            rec = _base_record(config_id, model_meta, engine_name, "0.32.3.dev8", "mlx_4bit", f"single_pp{plen}_tg{max_new_tokens}")
             rec["status"] = _classify_error(str(e))
             rec["error_note"] = str(e)[:400]
             records.append(sanitize_value(rec))
     return records
+
+
+def run_mlx_lm_spec(
+    config_id: str,
+    model_meta: dict[str, Any],
+    mlx_dir: Path,
+    draft_mlx_dir: Path,
+    prompt_lengths: list[int] = [512, 2048],
+    max_new_tokens: int = 128,
+    num_draft_tokens: int = 4,
+) -> list[dict[str, Any]]:
+    """Apples-to-apples stock `mlx-lm --draft-model` speculative decoding baseline."""
+    return run_mlx_lm(
+        config_id,
+        model_meta,
+        mlx_dir,
+        prompt_lengths=prompt_lengths,
+        max_new_tokens=max_new_tokens,
+        draft_mlx_dir=draft_mlx_dir,
+        num_draft_tokens=num_draft_tokens,
+        engine_name="mlx_lm_spec",
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1610,12 +1705,13 @@ sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
 from bitplane_spec import BitPlaneSelfSpecEngine
 from compiler.mlx_tracer import SiliconUniversalCompiler
-from telemetry_wrap import IOReportMonitor, make_standard_prompt, hash_text
+from telemetry_wrap import IOReportMonitor, format_chat_prompt, make_standard_prompt, hash_text
 
 model_dir = sys.argv[2]
 prompt_lens = [int(x) for x in sys.argv[3].split(",")]
 max_new = int(sys.argv[4])
 
+mx.reset_peak_memory()
 t0 = time.perf_counter()
 comp = SiliconUniversalCompiler()
 model, tokenizer, _ = comp.load_checkpoint_text_only(model_dir)
@@ -1631,13 +1727,14 @@ mx.synchronize()
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        prompt = make_standard_prompt(plen)
+        prompt = format_chat_prompt(tokenizer, make_standard_prompt(plen))
         ids = tokenizer.encode(prompt)
         mx.synchronize()
         mon.begin()
         res = eng.generate_greedy(ids, max_new_tokens=max_new)
         mx.synchronize()
         tel = mon.end(generated_tokens=len(res.tokens))
+        mlx_peak_mib = round(mx.get_peak_memory() / (1024 ** 2), 1)
         p_sec = max(1e-6, float(res.prefill_sec))
         d_sec = max(1e-6, float(res.decode_sec))
         txt = tokenizer.decode(res.tokens)
@@ -1653,6 +1750,8 @@ with IOReportMonitor() as mon:
             "mean_accept_len": round(float(res.mean_accept_len), 3),
             "extra_weight_bytes": int(res.extra_weight_bytes),
             "spec_backend": str(getattr(res, "backend", "mlx_bitplane")),
+            "mlx_peak_mib": mlx_peak_mib,
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -1696,7 +1795,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "rows": out_rows}))
             rec["mean_accept_len"] = row["mean_accept_len"]
             rec["extra_weight_bytes"] = row["extra_weight_bytes"]
             rec["spec_backend"] = row.get("spec_backend", "")
-            _finalize_energy(rec, row["tel"], row["generated_tokens"])
+            _finalize_energy(rec, row["tel"], row["generated_tokens"], mlx_peak_mib=float(row.get("mlx_peak_mib", 0.0)), full_text=row.get("full_text"))
             records.append(sanitize_value(rec))
     except Exception as e:
         for plen in prompt_lengths:
@@ -1953,6 +2052,7 @@ with IOReportMonitor() as mon:
             res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=set())
             tel = mon.end(generated_tokens=res["generated_tokens"])
         txt = tokenizer.decode(res["generated_ids"])
+        mlx_peak_mib = round(mx.get_peak_memory() / (1024 ** 2), 1)
         itl = compute_itl_stats(res["tok_times"])
         if res.get("mtp_attempts", 0) > 0 and itl.get("itl_p50_ms", 0.0) < 0.5 and res["decode_tok_s"] > 0:
             itl["itl_p50_ms"] = round(1000.0 / float(res["decode_tok_s"]), 2)
@@ -1967,6 +2067,8 @@ with IOReportMonitor() as mon:
             "mtp_attempts": res.get("mtp_attempts", 0),
             "mean_accept_len": res.get("mean_accept_len", 1.0),
             "cold_load_ms": round(cold_ms, 1),
+            "mlx_peak_mib": mlx_peak_mib,
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -1975,7 +2077,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
 """
         err_note = ""
         try:
-            sub_env = {**os.environ, "MLX_METAL_FAST_SYNCH": "1"}
+            sub_env = {**os.environ, "MLX_METAL_FAST_SYNCH": "1", "SILICON_NO_NGRAM_SPEC": "1"}
             proc = subprocess.run(
                 [py_bin, "-c", script, str(ROOT), str(mlx_dir), ",".join(map(str, prompt_lengths)), str(max_new_tokens)],
                 capture_output=True,
@@ -1987,13 +2089,20 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
             if proc.returncode == 0 and m:
                 payload = json.loads(m.group(1))
                 records: list[dict[str, Any]] = []
+                bs_obj = payload.get("bind_stats", {}) or {}
+                if bs_obj.get("gemma4_mtp_drafter_bound"):
+                    u_ver = "6.1.0-universal-mtp"
+                elif bs_obj.get("dflash2_drafter_bound"):
+                    u_ver = "6.1.0-universal-dflash2"
+                else:
+                    u_ver = "6.1.0-universal-l1"
                 for row in payload["rows"]:
                     plen = row["prompt_target"]
                     rec = _base_record(
                         config_id,
                         model_meta,
                         "siliconllm_v5_universal",
-                        "6.1.0-universal-bound",
+                        u_ver,
                         "mlx_4bit",
                         f"single_pp{plen}_tg{max_new_tokens}",
                     )
@@ -2015,7 +2124,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir_summary, "bin
                     rec["compiler_ir_nodes"] = payload["ir_summary"].get("num_nodes", 0)
                     rec["silicon_bound_ops"] = payload.get("bind_stats", {})
                     rec["loader_backend"] = payload.get("load_meta", {}).get("loader_backend", "")
-                    _finalize_energy(rec, row["tel"], row["generated_tokens"])
+                    _finalize_energy(rec, row["tel"], row["generated_tokens"], mlx_peak_mib=float(row.get("mlx_peak_mib", 0.0)), full_text=row.get("full_text"))
                     records.append(sanitize_value(rec))
                 return records
             err_note = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()[-240:]
@@ -2062,12 +2171,13 @@ import mlx.core as mx
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
 from compiler.mlx_tracer import GGUFInspector, SiliconUniversalCompiler
-from telemetry_wrap import IOReportMonitor, make_standard_prompt, compute_itl_stats, hash_text
+from telemetry_wrap import IOReportMonitor, format_chat_prompt, make_standard_prompt, compute_itl_stats, hash_text
 
 gguf_path = sys.argv[2]
 prompt_lens = [int(x) for x in sys.argv[3].split(",")]
 max_new = int(sys.argv[4])
 
+mx.reset_peak_memory()
 insp = GGUFInspector(gguf_path)
 try:
     info = insp.inspect()
@@ -2100,29 +2210,22 @@ warm_256 = (warm_ids * ((256 // max(1, len(warm_ids))) + 2))[:256]
 _ = comp.generate_greedy(model, warm_256, max_new_tokens=12, eos_token_ids=eos_ids)
 mx.synchronize()
 
-def _encode_gguf_prompt(plen: int, use_chat: bool = False) -> list[int]:
+def _encode_gguf_prompt(plen: int, use_chat: bool = True) -> list[int]:
     prompt = make_standard_prompt(plen)
-    if use_chat and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-        try:
-            prompt = tokenizer.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-        except Exception:
-            pass
+    if use_chat:
+        prompt = format_chat_prompt(tokenizer, prompt)
     return list(tokenizer.encode(prompt))
 
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        p_ids = _encode_gguf_prompt(plen, use_chat=False)
+        p_ids = _encode_gguf_prompt(plen, use_chat=True)
         mx.synchronize()
         mon.begin()
         res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
         tel = mon.end(generated_tokens=res["generated_tokens"])
         if res["generated_tokens"] < 16:
-            p_ids = _encode_gguf_prompt(plen, use_chat=True)
+            p_ids = _encode_gguf_prompt(plen, use_chat=False)
             mx.synchronize()
             mon.begin()
             res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
@@ -2133,6 +2236,7 @@ with IOReportMonitor() as mon:
             res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=set())
             tel = mon.end(generated_tokens=res["generated_tokens"])
         txt = tokenizer.decode(res["generated_ids"])
+        mlx_peak_mib = round(mx.get_peak_memory() / (1024 ** 2), 1)
         itl = compute_itl_stats(res["tok_times"])
         if res.get("mtp_attempts", 0) > 0 and itl.get("itl_p50_ms", 0.0) < 0.5 and res["decode_tok_s"] > 0:
             itl["itl_p50_ms"] = round(1000.0 / float(res["decode_tok_s"]), 2)
@@ -2147,6 +2251,8 @@ with IOReportMonitor() as mon:
             "mtp_attempts": res.get("mtp_attempts", 0),
             "mean_accept_len": res.get("mean_accept_len", 1.0),
             "cold_load_ms": round(cold_ms, 1),
+            "mlx_peak_mib": mlx_peak_mib,
+            "full_text": txt,
             "output_sha256_prefix": hash_text(txt),
             "output_preview": txt[:96].replace("\n", " "),
             "tel": tel,
@@ -2159,6 +2265,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir.summary(), "b
                     capture_output=True,
                     text=True,
                     timeout=900,
+                    env={**os.environ, "MLX_METAL_FAST_SYNCH": "1", "SILICON_NO_NGRAM_SPEC": "1"},
                 )
                 mg = re.search(r"__JSON_RESULT__(\{.*\})", proc_g.stdout)
                 if proc_g.returncode == 0 and mg:
@@ -2191,7 +2298,7 @@ print("__JSON_RESULT__" + json.dumps({"ok": True, "ir_summary": ir.summary(), "b
                         rec["output_preview"] = row["output_preview"]
                         rec["compiler_ir_nodes"] = payload_g["ir_summary"].get("num_nodes", ir_nodes)
                         rec["silicon_bound_ops"] = payload_g.get("bind_stats", {})
-                        _finalize_energy(rec, row["tel"], row["generated_tokens"])
+                        _finalize_energy(rec, row["tel"], row["generated_tokens"], mlx_peak_mib=float(row.get("mlx_peak_mib", 0.0)), full_text=row.get("full_text"))
                         g_records.append(sanitize_value(rec))
                     return g_records
             except Exception:

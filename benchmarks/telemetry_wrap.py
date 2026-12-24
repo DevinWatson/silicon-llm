@@ -30,41 +30,98 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DYLIB = ROOT / "native" / "libioreport_telemetry.dylib"
 
-# Deterministic technical prose corpus used to construct ~512-tok and ~2048-tok prompts
-_PROSE_BLOCK = (
-    "Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers "
-    "by placing the high-performance CPU cluster, Metal 4 GPU cores with Neural Accelerators, "
-    "and the 16-core Apple Neural Engine on a single coherent physical memory fabric. "
-    "During single-stream autoregressive decoding at batch size one, transformer throughput is "
-    "bounded primarily by memory bandwidth while reading quantized weight tensors and KV cache pages "
-    "from unified DRAM through the System Level Cache into threadgroup registers. "
-    "During prompt prefill and batched decoding at concurrency eight through thirty-two, compute "
-    "utilization climbs rapidly as matrix-matrix operations saturate the Neural Accelerator tiles, "
-    "amortizing weight loads across concurrent sequences and lowering millijoules per token. "
-    "Accurate head-to-head benchmarking across runtimes requires identical greedy decoding parameters, "
-    "warmed memory allocations, direct hardware energy counters via IOReport, peak resident memory "
-    "tracking, swapout verification, and tail inter-token latency percentiles.\n"
+# Non-repeating multi-domain technical engineering sections (~115-130 tokens each) for clean pp512 & pp2048 evaluation.
+# Zero repeated sentences or paragraphs across sections so heuristic n-gram / prompt-copying lookahead cannot inflate decode.
+_DIVERSE_ENGINEERING_SECTIONS: tuple[str, ...] = (
+    "Modern log-structured merge-tree storage engines decouple random write amplification from read tail latency by buffering mutations inside an append-only write-ahead log and an in-memory skip-list memtable. Background compaction workers periodically merge sorted string tables across exponentially sized tiers while maintaining partitioned Bloom filters and fence-pointer indexes in pinned cache pages so point lookups avoid unnecessary NVMe read operations.",
+    "Multi-version concurrency control in distributed relational databases assigns monotonically ordered hybrid logical timestamps to transactions without requiring global atomic clock hardware. Readers observe a consistent snapshot by traversing version chains older than their read watermark, while optimistic commit validation detects write-write conflicts across shard replicas using consensus-backed two-phase prepare records.",
+    "Superscalar out-of-order processors sustain high instruction throughput by renaming architectural registers onto a large physical register file and dispatching micro-operations into reservation stations. Speculative branch predictors steer instruction fetch across basic-block boundaries while a circular reorder buffer retires instructions sequentially so precise exceptions and memory consistency invariants remain intact.",
+    "Transport-layer congestion control algorithms such as BBR estimate path bottleneck bandwidth and minimum propagation delay independently rather than treating packet loss as the sole congestion signal. By pacing outgoing segments near the bandwidth-delay product operating point, senders prevent standing queues inside shallow-buffer top-of-rack switches while preserving fairness across competing flows.",
+    "Optimizing compilers lower source programs into static single-assignment intermediate representations where each variable is defined exactly once and control-flow joins use explicit phi nodes. Global value numbering, loop-invariant code motion, polyhedral tile scheduling, and graph-coloring register allocation cooperate to minimize memory spills and expose vector SIMD parallelism.",
+    "Authenticated encryption with associated data combines stream encryption with polynomial message authentication tags over finite fields to guarantee both confidentiality and ciphertext integrity. Ephemeral elliptic-curve Diffie-Hellman key exchanges during TLS handshakes provide forward secrecy so compromising long-term server certificates never exposes previously recorded session traffic.",
+    "Iterative Krylov subspace solvers such as preconditioned conjugate gradient approximate solutions to sparse symmetric positive-definite linear systems without materializing dense Cholesky factors. Incomplete factorization preconditioners cluster eigenvalues away from the origin, dramatically reducing the iteration count required for residual norms to converge within double-precision tolerances.",
+    "Coplanar orbital transfer maneuvers between circular planetary orbits minimize propellant expenditure by firing impulsive tangential burns at periapsis and apoapsis along an elliptical trajectory. Atmospheric re-entry vehicles manage stagnation-point convective and radiative heat flux through ablative pyrolysis shields whose peak thermal load scales inversely with the square root of nose curvature radius.",
+    "Reed-Solomon erasure coding protects petabyte-scale object stores against correlated drive failures with significantly lower storage overhead than three-way replication. Striping data chunks across failure domains and computing parity syndromes via Galois-field Vandermonde matrices using vectorized shuffle tables allows high-bandwidth reconstruction when racks go offline.",
+    "Virtual memory subsystems translate process virtual addresses into physical page frames using multi-level radix page tables cached inside translation lookaside buffers. Address-space identifiers and huge-page coalescing reduce page-walk latency under memory-intensive workloads, while copy-on-write page faults defer physical duplication after process fork.",
+    "Lock-free ring buffers coordinate single-producer single-consumer inter-thread pipelines using cache-line-padded head and tail indices updated with acquire-release atomic memory ordering. Eliminating kernel mutex syscalls and false sharing across adjacent L1 coherence lines keeps p99 message handoff latency below a few dozen nanoseconds.",
+    "Finite-element structural solvers discretize partial differential equations over unstructured tetrahedral meshes using piecewise polynomial basis functions. Adaptive h-refinement subdivides elements exhibiting high a-posteriori stress-gradient error estimators while algebraic multigrid cycles damp both high-frequency and smooth error modes in linear time.",
+    "Wideband acoustic phased-array beamformers align fractional sample delays across microphone channels using windowed sinc interpolation filters before applying minimum-variance distortionless response weights. Adaptive covariance estimation tracks moving interference sources in reverberant rooms without attenuating the target steering direction.",
+    "Lithium-ion battery management controllers estimate state of charge and internal impedance online by fusing coulomb counting with extended Kalman filter voltage models. Active cell balancing and temperature-derated charging current profiles suppress lithium plating on graphite anodes during cold fast-charging cycles.",
+    "Coherent optical datacenter interconnects modulate amplitude and phase across dual-polarization quadrature constellations using high-speed digital-to-analog converters. Receiver digital signal processors compensate chromatic dispersion and polarization-mode rotation before soft-decision low-density parity-check decoders correct bit errors near the Shannon limit.",
+    "Tile-based deferred graphics and compute pipelines partition framebuffers and matrix workspaces into on-chip static RAM tiles so intermediate blending, depth testing, and accumulator reductions complete without round-tripping through external DRAM channels, substantially improving energy efficiency under bandwidth-constrained workloads.",
+    "Hierarchical Navigable Small World graph indexes accelerate approximate nearest-neighbor vector retrieval by linking high-dimensional embeddings across sparse long-range upper layers and dense local lower layers. Quantized product-codebook distance estimators prune candidate queues before exact rescoring on raw vectors.",
+    "Deterministic discrete-event network simulators advance virtual time across priority heaps of scheduled packet arrivals while partitioning link topologies across worker threads via conservative lookahead windows, enabling reproducible evaluation of routing convergence under synthetic fiber-cut failures.",
 )
+
+_APPLE_SILICON_RAG_SECTIONS: tuple[str, ...] = (
+    "Apple Silicon Unified Memory Architecture places the high-performance CPU cores, Metal 4 GPU cores with Neural Accelerators, and the 16-core Apple Neural Engine on one coherent physical memory fabric without discrete PCIe copy transfers, allowing zero-copy heterogeneous scheduling across compute units.",
+    "Single-stream autoregressive decoding at batch size one is primarily memory-bandwidth-bound as quantized 4-bit or ternary 1.58-bit weights and KV cache pages stream from unified DRAM through the System Level Cache into registers, whereas Mixture-of-Experts models activate only a small parameter subset per token.",
+    "During prompt prefill and continuous batching at concurrency eight through thirty-two, matrix-matrix tiles saturate Metal 4 Neural Accelerators, amortizing weight reads across concurrent user requests, lowering millijoules per token, and pairing with radix prefix caching and KV quantization to protect p99 inter-token latency.",
+    "Fair local and multi-node Thunderbolt 5 RDMA runtime benchmarks fix greedy temperature-zero decoding, warm allocations, direct libIOReport wattage and DVFS frequency telemetry, swapout counters, cold-load separation, greedy SHA parity, and disaggregated or tensor-parallel cluster sharding.",
+)
+_PROSE_BLOCK = _APPLE_SILICON_RAG_SECTIONS[0] + "\n"
 
 
 def make_standard_prompt(target_tokens: int = 512) -> str:
-    """Build a deterministic prompt of approximately `target_tokens` (~128 tokens per block)."""
-    reps = max(1, round(target_tokens / 128))
-    header = f"Technical Architecture Analysis Context (Target Length ~{target_tokens} tokens):\n\n"
-    body = "".join(f"[Section {i + 1}] {_PROSE_BLOCK}" for i in range(reps))
+    """Build a deterministic, non-repeating multi-domain technical prompt of ~`target_tokens`."""
+    n_sec = max(1, min(len(_DIVERSE_ENGINEERING_SECTIONS), round(target_tokens / 118)))
+    header = f"Systems Engineering Reference Dossier (Target Context ~{target_tokens} tokens):\n\n"
+    body = "\n\n".join(
+        f"[Topic {i + 1}] {_DIVERSE_ENGINEERING_SECTIONS[i]}" for i in range(n_sec)
+    )
     footer = (
-        "\nBased strictly on the passage above, provide a clear, step-by-step engineering explanation "
-        "of how unified memory bandwidth, Neural Accelerator tiles, and continuous batching interact "
-        "to determine single-stream latency, batched throughput, and energy efficiency:"
+        "\n\nDrawing on the distinct engineering topics above without repeating sentences verbatim, "
+        "compare three concrete mechanisms used to trade memory footprint, tail latency, and hardware "
+        "throughput across storage, networking, and compute pipelines, and explain when each trade-off fails:"
     )
     return header + body + footer
+
+
+def format_chat_prompt(tokenizer: Any, prompt: str) -> str:
+    """Consistently apply the model's chat template when defined so all engines evaluate identical turns."""
+    if hasattr(tokenizer, "apply_chat_template") and (
+        getattr(tokenizer, "chat_template", None) or type(tokenizer).__name__ == "GGUFTokenizer"
+    ):
+        try:
+            rendered = tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            if isinstance(rendered, str) and rendered.strip():
+                return rendered
+        except Exception:
+            pass
+    return prompt
+
+
+def validate_output_coherence(text: str, generated_tokens: int) -> tuple[bool, str]:
+    """Detect NaN token-0 collapses ('!!!!...') and degenerate greedy repetition loops."""
+    if generated_tokens < 16:
+        return False, f"early EOS ({generated_tokens} tokens)"
+    stripped = "".join(ch for ch in (text or "") if not ch.isspace())
+    if len(stripped) < 16:
+        return False, "whitespace-only or empty decoded text"
+    from collections import Counter
+
+    top_char, top_cnt = Counter(stripped).most_common(1)[0]
+    if top_cnt / len(stripped) > 0.55:
+        return False, f"degenerate single-char collapse ({top_char!r} {top_cnt}/{len(stripped)})"
+    if re.search(r"\b(\w{2,})(?:\s+\1){5,}\b", text or "", flags=re.IGNORECASE):
+        return False, "degenerate consecutive word repetition loop"
+    if len(stripped) >= 64:
+        shingles = [stripped[i : i + 8] for i in range(len(stripped) - 7)]
+        uniq_ratio = len(set(shingles)) / max(1, len(shingles))
+        if uniq_ratio < 0.14:
+            return False, f"degenerate cyclic repetition loop (unique_8gram_ratio={uniq_ratio:.3f})"
+    return True, ""
 
 
 SHARED_RAG_SYSTEM_PROMPT = (
     "You are an Apple Silicon systems architect answering technical questions strictly from the brief.\n\n"
     "=== ARCHITECTURE BRIEF ===\n"
-    + "".join(f"{i + 1}. {_PROSE_BLOCK}" for i in range(4))
-    + "=== END BRIEF ===\n"
+    + "\n".join(f"{i + 1}. {sec}" for i, sec in enumerate(_APPLE_SILICON_RAG_SECTIONS))
+    + "\n=== END BRIEF ===\n"
     "Answer concisely in 2-3 factual sentences."
 )
 

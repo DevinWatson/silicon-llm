@@ -1,7 +1,7 @@
 {
   "meta": {
     "created_utc": "2026-12-20T18:39:43Z",
-    "updated_utc": "2026-12-24T08:41:48Z",
+    "updated_utc": "2026-12-24T16:51:06Z",
     "topologies": {
       "2n_m5_pro_2xtb5": "2x Mac mini M5 Pro (96 GiB UMA, 40 GPU cores, 2x 80 Gbps TB5 RDMA)",
       "2n_m5_max_1xtb5": "2x Mac Studio M5 Max (256 GiB UMA, 80 GPU cores, 1x 80 Gbps TB5 RDMA)",
@@ -37,7 +37,10 @@
       "gpu_mj_per_tok": 1834.18,
       "tok_per_watt_gpu": 0.545,
       "output_sha256_prefix": "9de343e6f737a544",
-      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture is de"
+      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture is de",
+      "pageable_rss_mib": 3550.7,
+      "uma_footprint_mib": 3550.7,
+      "decode_gpu_mj_per_tok": 1834.35
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -66,7 +69,10 @@
       "gpu_mj_per_tok": 3256.28,
       "tok_per_watt_gpu": 0.307,
       "output_sha256_prefix": "9482105f1f444d72",
-      "output_preview": "   ## Step 1: Understanding Unified Memory Architecture The Apple Silicon Unified Memory Archite"
+      "output_preview": "   ## Step 1: Understanding Unified Memory Architecture The Apple Silicon Unified Memory Archite",
+      "pageable_rss_mib": 3826.7,
+      "uma_footprint_mib": 3826.7,
+      "decode_gpu_mj_per_tok": 3255.75
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -95,7 +101,10 @@
       "gpu_mj_per_tok": 254.91,
       "tok_per_watt_gpu": 3.923,
       "output_sha256_prefix": "941a1a97c57b6f5a",
-      "output_preview": "   1. Unified Memory Bandwidth and KV Cache Access 2. Neural Accelerator Tile Utilization and Ma"
+      "output_preview": "   1. Unified Memory Bandwidth and KV Cache Access 2. Neural Accelerator Tile Utilization and Ma",
+      "pageable_rss_mib": 1254.0,
+      "uma_footprint_mib": 1254.0,
+      "decode_gpu_mj_per_tok": 254.9
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -124,7 +133,10 @@
       "gpu_mj_per_tok": 349.38,
       "tok_per_watt_gpu": 2.862,
       "output_sha256_prefix": "c3beb4b20cb1cc63",
-      "output_preview": "   1. Unified Memory Bandwidth:  2. Neural Accelerator Tiles:  3. Continuous Batching:   For eac"
+      "output_preview": "   1. Unified Memory Bandwidth:  2. Neural Accelerator Tiles:  3. Continuous Batching:   For eac",
+      "pageable_rss_mib": 1758.4,
+      "uma_footprint_mib": 1758.4,
+      "decode_gpu_mj_per_tok": 349.37
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -153,7 +165,10 @@
       "gpu_mj_per_tok": 273.55,
       "tok_per_watt_gpu": 3.656,
       "output_sha256_prefix": "7200bcc11773b8e2",
-      "output_preview": "  1. Single-stream latency (batch size one) is determined by memory bandwidth limitations during"
+      "output_preview": "  1. Single-stream latency (batch size one) is determined by memory bandwidth limitations during",
+      "pageable_rss_mib": 1606.9,
+      "uma_footprint_mib": 1606.9,
+      "decode_gpu_mj_per_tok": 273.55
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -182,7 +197,10 @@
       "gpu_mj_per_tok": 420.81,
       "tok_per_watt_gpu": 2.376,
       "output_sha256_prefix": "d61c73a823dd827a",
-      "output_preview": "  1. **Unified Memory Bandwidth**: Explain how memory bandwidth limitations affect single-stream"
+      "output_preview": "  1. **Unified Memory Bandwidth**: Explain how memory bandwidth limitations affect single-stream",
+      "pageable_rss_mib": 1479.9,
+      "uma_footprint_mib": 1479.9,
+      "decode_gpu_mj_per_tok": 420.8
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -211,7 +229,10 @@
       "gpu_mj_per_tok": 2898.31,
       "tok_per_watt_gpu": 0.345,
       "output_sha256_prefix": "1402af1a09012309",
-      "output_preview": "  **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archite"
+      "output_preview": "  **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archite",
+      "pageable_rss_mib": 3707.2,
+      "uma_footprint_mib": 3707.2,
+      "decode_gpu_mj_per_tok": 2897.77
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -240,7 +261,10 @@
       "gpu_mj_per_tok": 2883.08,
       "tok_per_watt_gpu": 0.347,
       "output_sha256_prefix": "87c60e2debdf9aaa",
-      "output_preview": "  ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integr"
+      "output_preview": "  ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integr",
+      "pageable_rss_mib": 3809.7,
+      "uma_footprint_mib": 3809.7,
+      "decode_gpu_mj_per_tok": 2882.46
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -269,7 +293,10 @@
       "gpu_mj_per_tok": 2130.95,
       "tok_per_watt_gpu": 0.469,
       "output_sha256_prefix": "04b2b3aed9115262",
-      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit"
+      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit",
+      "pageable_rss_mib": 3869.9,
+      "uma_footprint_mib": 3869.9,
+      "decode_gpu_mj_per_tok": 2130.98
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -298,7 +325,10 @@
       "gpu_mj_per_tok": 3418.81,
       "tok_per_watt_gpu": 0.292,
       "output_sha256_prefix": "20842d9ad12a07c4",
-      "output_preview": "   **Step 1: Understanding the Architecture** The Apple Silicon Unified Memory Architecture is d"
+      "output_preview": "   **Step 1: Understanding the Architecture** The Apple Silicon Unified Memory Architecture is d",
+      "pageable_rss_mib": 4963.5,
+      "uma_footprint_mib": 4963.5,
+      "decode_gpu_mj_per_tok": 3419.12
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -327,7 +357,10 @@
       "gpu_mj_per_tok": 3655.81,
       "tok_per_watt_gpu": 0.274,
       "output_sha256_prefix": "1402af1a09012309",
-      "output_preview": "  **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archite"
+      "output_preview": "  **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archite",
+      "pageable_rss_mib": 3857.4,
+      "uma_footprint_mib": 3857.4,
+      "decode_gpu_mj_per_tok": 3655.4
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -356,7 +389,10 @@
       "gpu_mj_per_tok": 5662.32,
       "tok_per_watt_gpu": 0.177,
       "output_sha256_prefix": "87c60e2debdf9aaa",
-      "output_preview": "  ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integr"
+      "output_preview": "  ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integr",
+      "pageable_rss_mib": 3960.1,
+      "uma_footprint_mib": 3960.1,
+      "decode_gpu_mj_per_tok": 5663.12
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -385,7 +421,10 @@
       "gpu_mj_per_tok": 1140.33,
       "tok_per_watt_gpu": 0.877,
       "output_sha256_prefix": "f14c297cab39bdab",
-      "output_preview": " (Target Length ~512 tokens)  Step-by-Step Engineering Explanation:  The Apple Silicon Unified M"
+      "output_preview": " (Target Length ~512 tokens)  Step-by-Step Engineering Explanation:  The Apple Silicon Unified M",
+      "pageable_rss_mib": 128669.6,
+      "uma_footprint_mib": 128669.6,
+      "decode_gpu_mj_per_tok": 1140.25
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -414,7 +453,10 @@
       "gpu_mj_per_tok": 1960.74,
       "tok_per_watt_gpu": 0.51,
       "output_sha256_prefix": "ed7e9234aa3d8715",
-      "output_preview": "   Step 1: Unified Memory Bandwidth as Latency Bottleneck - At batch size one, each autoregressi"
+      "output_preview": "   Step 1: Unified Memory Bandwidth as Latency Bottleneck - At batch size one, each autoregressi",
+      "pageable_rss_mib": 128814.5,
+      "uma_footprint_mib": 128814.5,
+      "decode_gpu_mj_per_tok": 1960.95
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -443,7 +485,10 @@
       "gpu_mj_per_tok": 2135.9,
       "tok_per_watt_gpu": 0.468,
       "output_sha256_prefix": "281746aa878b2565",
-      "output_preview": "(Target Length ~512 tokens)  The Apple Silicon Unified Memory Architecture integrates CPU, GPU, "
+      "output_preview": "(Target Length ~512 tokens)  The Apple Silicon Unified Memory Architecture integrates CPU, GPU, ",
+      "pageable_rss_mib": 2206.4,
+      "uma_footprint_mib": 2206.4,
+      "decode_gpu_mj_per_tok": 2135.65
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -472,7 +517,10 @@
       "gpu_mj_per_tok": 2912.4,
       "tok_per_watt_gpu": 0.343,
       "output_sha256_prefix": "656f686177d97a54",
-      "output_preview": "(Target Length ~2048 tokens)  ### Step-by-Step Engineering Explanation  #### 1. Unified Memory A"
+      "output_preview": "(Target Length ~2048 tokens)  ### Step-by-Step Engineering Explanation  #### 1. Unified Memory A",
+      "pageable_rss_mib": 2285.0,
+      "uma_footprint_mib": 2285.0,
+      "decode_gpu_mj_per_tok": 2912.21
     },
     {
       "config_id": "3n_triangle_224g",
@@ -501,7 +549,10 @@
       "gpu_mj_per_tok": 6031.41,
       "tok_per_watt_gpu": 0.166,
       "output_sha256_prefix": "04b2b3aed9115262",
-      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit"
+      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit",
+      "pageable_rss_mib": 39017.7,
+      "uma_footprint_mib": 39017.7,
+      "decode_gpu_mj_per_tok": 6037.25
     },
     {
       "config_id": "3n_triangle_224g",
@@ -530,7 +581,10 @@
       "gpu_mj_per_tok": 7123.3,
       "tok_per_watt_gpu": 0.14,
       "output_sha256_prefix": "c49b2b14ec2d3149",
-      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ"
+      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ",
+      "pageable_rss_mib": 39164.2,
+      "uma_footprint_mib": 39164.2,
+      "decode_gpu_mj_per_tok": 7124.4
     },
     {
       "config_id": "4n_mega_352g",
@@ -559,7 +613,10 @@
       "gpu_mj_per_tok": 7038.12,
       "tok_per_watt_gpu": 0.142,
       "output_sha256_prefix": "04b2b3aed9115262",
-      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit"
+      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit",
+      "pageable_rss_mib": 39371.9,
+      "uma_footprint_mib": 39371.9,
+      "decode_gpu_mj_per_tok": 7038.1
     },
     {
       "config_id": "4n_mega_352g",
@@ -588,7 +645,10 @@
       "gpu_mj_per_tok": 8111.87,
       "tok_per_watt_gpu": 0.123,
       "output_sha256_prefix": "c49b2b14ec2d3149",
-      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ"
+      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ",
+      "pageable_rss_mib": 39567.2,
+      "uma_footprint_mib": 39567.2,
+      "decode_gpu_mj_per_tok": 8109.03
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -630,7 +690,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 1944.3,
+      "uma_footprint_mib": 1944.3,
+      "decode_gpu_mj_per_tok": 3546.19
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -672,7 +735,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 1944.1,
+      "uma_footprint_mib": 1944.1,
+      "decode_gpu_mj_per_tok": 5959.82
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -714,7 +780,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 1331.5,
+      "uma_footprint_mib": 1331.5,
+      "decode_gpu_mj_per_tok": 4113.86
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -756,7 +825,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 1542.4,
+      "uma_footprint_mib": 1542.4,
+      "decode_gpu_mj_per_tok": 2969.41
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -798,7 +870,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 1063.5,
+      "uma_footprint_mib": 1063.5,
+      "decode_gpu_mj_per_tok": 497.25
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -840,7 +915,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 986.5,
+      "uma_footprint_mib": 986.5,
+      "decode_gpu_mj_per_tok": 624.05
     },
     {
       "config_id": "3n_triangle_224g",
@@ -882,7 +960,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 22880.8,
+      "uma_footprint_mib": 22880.8,
+      "decode_gpu_mj_per_tok": 7761.62
     },
     {
       "config_id": "3n_triangle_224g",
@@ -924,7 +1005,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 22930.5,
+      "uma_footprint_mib": 22930.5,
+      "decode_gpu_mj_per_tok": 11360.51
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -946,7 +1030,7 @@
       "cold_load_ms": 4973.5,
       "prompt_tokens": 822,
       "generated_tokens": 128,
-      "peak_rss_mib": 3.8,
+      "peak_rss_mib": null,
       "swapouts_delta": 0,
       "gpu_watts": 34.932,
       "package_watts": 34.932,
@@ -966,7 +1050,11 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 3.8,
+      "client_launcher_rss_mib": 3.8,
+      "uma_footprint_mib": null,
+      "decode_gpu_mj_per_tok": 304.98
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -988,7 +1076,7 @@
       "cold_load_ms": 4973.5,
       "prompt_tokens": 3098,
       "generated_tokens": 128,
-      "peak_rss_mib": 3.8,
+      "peak_rss_mib": null,
       "swapouts_delta": 0,
       "gpu_watts": 56.676,
       "package_watts": 56.676,
@@ -1008,7 +1096,11 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 3.8,
+      "client_launcher_rss_mib": 3.8,
+      "uma_footprint_mib": null,
+      "decode_gpu_mj_per_tok": 531.57
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -1030,7 +1122,7 @@
       "cold_load_ms": 7376.1,
       "prompt_tokens": 843,
       "generated_tokens": 128,
-      "peak_rss_mib": 3.8,
+      "peak_rss_mib": null,
       "swapouts_delta": 0,
       "gpu_watts": 113.59,
       "package_watts": 113.59,
@@ -1050,7 +1142,11 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 3.8,
+      "client_launcher_rss_mib": 3.8,
+      "uma_footprint_mib": null,
+      "decode_gpu_mj_per_tok": 8618.36
     },
     {
       "config_id": "2n_m5_pro_2xtb5",
@@ -1072,7 +1168,7 @@
       "cold_load_ms": 7376.1,
       "prompt_tokens": 3100,
       "generated_tokens": 128,
-      "peak_rss_mib": 3.8,
+      "peak_rss_mib": null,
       "swapouts_delta": 0,
       "gpu_watts": 81.036,
       "package_watts": 81.036,
@@ -1092,7 +1188,11 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 3.8,
+      "client_launcher_rss_mib": 3.8,
+      "uma_footprint_mib": null,
+      "decode_gpu_mj_per_tok": 6306.3
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1121,7 +1221,10 @@
       "gpu_mj_per_tok": 247.9,
       "tok_per_watt_gpu": 4.034,
       "output_sha256_prefix": "84bc8e5e583ba28c",
-      "output_preview": "   1. Unified Memory Bandwidth: How does the shared memory fabric affect data transfer rates bet"
+      "output_preview": "   1. Unified Memory Bandwidth: How does the shared memory fabric affect data transfer rates bet",
+      "pageable_rss_mib": 1244.1,
+      "uma_footprint_mib": 1244.1,
+      "decode_gpu_mj_per_tok": 247.9
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1150,7 +1253,10 @@
       "gpu_mj_per_tok": 385.12,
       "tok_per_watt_gpu": 2.597,
       "output_sha256_prefix": "40b81bf864f82356",
-      "output_preview": "   1. Unified Memory Bandwidth 2. Neural Accelerator Tiles 3. Continuous Batching  For each of t"
+      "output_preview": "   1. Unified Memory Bandwidth 2. Neural Accelerator Tiles 3. Continuous Batching  For each of t",
+      "pageable_rss_mib": 1734.3,
+      "uma_footprint_mib": 1734.3,
+      "decode_gpu_mj_per_tok": 385.12
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1179,7 +1285,10 @@
       "gpu_mj_per_tok": 433.1,
       "tok_per_watt_gpu": 2.309,
       "output_sha256_prefix": "2492c8c6983f8a53",
-      "output_preview": "  1. Unified Memory Bandwidth: How does the shared memory fabric affect data transfer rates betw"
+      "output_preview": "  1. Unified Memory Bandwidth: How does the shared memory fabric affect data transfer rates betw",
+      "pageable_rss_mib": 1607.5,
+      "uma_footprint_mib": 1607.5,
+      "decode_gpu_mj_per_tok": 433.1
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1208,7 +1317,10 @@
       "gpu_mj_per_tok": 666.28,
       "tok_per_watt_gpu": 1.501,
       "output_sha256_prefix": "8aec98354fbbb478",
-      "output_preview": "  1. Unified Memory Bandwidth 2. Neural Accelerator Tiles 3. Continuous Batching 4. Interaction "
+      "output_preview": "  1. Unified Memory Bandwidth 2. Neural Accelerator Tiles 3. Continuous Batching 4. Interaction ",
+      "pageable_rss_mib": 1508.4,
+      "uma_footprint_mib": 1508.4,
+      "decode_gpu_mj_per_tok": 666.24
     },
     {
       "config_id": "4n_mega_352g",
@@ -1250,7 +1362,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 14177.7,
+      "uma_footprint_mib": 14177.7,
+      "decode_gpu_mj_per_tok": 12048.15
     },
     {
       "config_id": "4n_mega_352g",
@@ -1292,7 +1407,10 @@
         "generation_energy_joules": 0.0,
         "prefill_avg_sys_power_watts": 0.0,
         "generation_avg_sys_power_watts": 0.0
-      }
+      },
+      "pageable_rss_mib": 14251.1,
+      "uma_footprint_mib": 14251.1,
+      "decode_gpu_mj_per_tok": 11610.81
     },
     {
       "config_id": "4n_mega_352g",
@@ -1321,7 +1439,10 @@
       "gpu_mj_per_tok": 3189.05,
       "tok_per_watt_gpu": 0.314,
       "output_sha256_prefix": "04b2b3aed9115262",
-      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit"
+      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit",
+      "pageable_rss_mib": 5415.3,
+      "uma_footprint_mib": 5415.3,
+      "decode_gpu_mj_per_tok": 3188.87
     },
     {
       "config_id": "4n_mega_352g",
@@ -1350,7 +1471,10 @@
       "gpu_mj_per_tok": 3798.76,
       "tok_per_watt_gpu": 0.263,
       "output_sha256_prefix": "c49b2b14ec2d3149",
-      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ"
+      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ",
+      "pageable_rss_mib": 6878.3,
+      "uma_footprint_mib": 6878.3,
+      "decode_gpu_mj_per_tok": 3798.29
     },
     {
       "config_id": "4n_mega_352g",
@@ -1383,7 +1507,10 @@
       "tokens_per_sweep": 4.233,
       "draft_mode": "cpp20_tree_draft_lm",
       "final_draft_k": 5,
-      "rdma_barrier_amortization_x": 4.233
+      "rdma_barrier_amortization_x": 4.233,
+      "pageable_rss_mib": 8758.5,
+      "uma_footprint_mib": 8758.5,
+      "decode_gpu_mj_per_tok": 2114.75
     },
     {
       "config_id": "4n_mega_352g",
@@ -1416,7 +1543,10 @@
       "tokens_per_sweep": 3.848,
       "draft_mode": "cpp20_tree_draft_lm",
       "final_draft_k": 5,
-      "rdma_barrier_amortization_x": 3.848
+      "rdma_barrier_amortization_x": 3.848,
+      "pageable_rss_mib": 10401.2,
+      "uma_footprint_mib": 10401.2,
+      "decode_gpu_mj_per_tok": 3010.45
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1446,7 +1576,9 @@
       "gpu_mj_per_tok": 0.0,
       "tok_per_watt_gpu": 0.0,
       "output_sha256_prefix": "",
-      "output_preview": ""
+      "output_preview": "",
+      "pageable_rss_mib": 0.0,
+      "uma_footprint_mib": null
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1476,7 +1608,9 @@
       "gpu_mj_per_tok": 0.0,
       "tok_per_watt_gpu": 0.0,
       "output_sha256_prefix": "",
-      "output_preview": ""
+      "output_preview": "",
+      "pageable_rss_mib": 0.0,
+      "uma_footprint_mib": null
     },
     {
       "config_id": "3n_triangle_224g",
@@ -1505,7 +1639,10 @@
       "gpu_mj_per_tok": 3447.15,
       "tok_per_watt_gpu": 0.29,
       "output_sha256_prefix": "04b2b3aed9115262",
-      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit"
+      "output_preview": "   **Step 1: Understanding Unified Memory Architecture** The Apple Silicon Unified Memory Archit",
+      "pageable_rss_mib": 4009.2,
+      "uma_footprint_mib": 4009.2,
+      "decode_gpu_mj_per_tok": 3446.48
     },
     {
       "config_id": "3n_triangle_224g",
@@ -1534,7 +1671,10 @@
       "gpu_mj_per_tok": 4598.39,
       "tok_per_watt_gpu": 0.217,
       "output_sha256_prefix": "c49b2b14ec2d3149",
-      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ"
+      "output_preview": "   ## Step 1: Understanding the Architecture The Apple Silicon Unified Memory Architecture integ",
+      "pageable_rss_mib": 4945.2,
+      "uma_footprint_mib": 4945.2,
+      "decode_gpu_mj_per_tok": 4597.5
     },
     {
       "config_id": "3n_triangle_224g",
@@ -1567,7 +1707,10 @@
       "tokens_per_sweep": 4.233,
       "draft_mode": "cpp20_tree_draft_lm",
       "final_draft_k": 5,
-      "rdma_barrier_amortization_x": 4.233
+      "rdma_barrier_amortization_x": 4.233,
+      "pageable_rss_mib": 6444.7,
+      "uma_footprint_mib": 6444.7,
+      "decode_gpu_mj_per_tok": 2189.13
     },
     {
       "config_id": "3n_triangle_224g",
@@ -1600,7 +1743,10 @@
       "tokens_per_sweep": 3.848,
       "draft_mode": "cpp20_tree_draft_lm",
       "final_draft_k": 5,
-      "rdma_barrier_amortization_x": 3.848
+      "rdma_barrier_amortization_x": 3.848,
+      "pageable_rss_mib": 7296.6,
+      "uma_footprint_mib": 7296.6,
+      "decode_gpu_mj_per_tok": 3361.82
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1629,7 +1775,10 @@
       "gpu_mj_per_tok": 536.27,
       "tok_per_watt_gpu": 1.865,
       "output_sha256_prefix": "b5d02406cfe7e78a",
-      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers "
+      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers ",
+      "pageable_rss_mib": 5332.9,
+      "uma_footprint_mib": 5332.9,
+      "decode_gpu_mj_per_tok": 536.28
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1658,7 +1807,10 @@
       "gpu_mj_per_tok": 640.13,
       "tok_per_watt_gpu": 1.562,
       "output_sha256_prefix": "f1ab05f4831c9b6c",
-      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers "
+      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers ",
+      "pageable_rss_mib": 5349.5,
+      "uma_footprint_mib": 5349.5,
+      "decode_gpu_mj_per_tok": 640.13
     },
     {
       "config_id": "4n_mega_352g",
@@ -1687,7 +1839,10 @@
       "gpu_mj_per_tok": 974.42,
       "tok_per_watt_gpu": 1.026,
       "output_sha256_prefix": "b5d02406cfe7e78a",
-      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers "
+      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers ",
+      "pageable_rss_mib": 53677.2,
+      "uma_footprint_mib": 53677.2,
+      "decode_gpu_mj_per_tok": 974.35
     },
     {
       "config_id": "4n_mega_352g",
@@ -1716,7 +1871,10 @@
       "gpu_mj_per_tok": 1129.69,
       "tok_per_watt_gpu": 0.885,
       "output_sha256_prefix": "f1ab05f4831c9b6c",
-      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers "
+      "output_preview": "</s>Apple Silicon Unified Memory Architecture eliminates discrete PCIe host-to-device transfers ",
+      "pageable_rss_mib": 53706.9,
+      "uma_footprint_mib": 53706.9,
+      "decode_gpu_mj_per_tok": 1129.7
     },
     {
       "config_id": "4n_mega_352g",
@@ -1748,7 +1906,10 @@
       "overlapped_collectives": 0,
       "onesided_rdma_writes": 0,
       "output_sha256_prefix": "ea50d3e4e37f36de",
-      "output_preview": " How does the Apple Silicon Unified Memory Architecture eliminate discrete PCIe host-to-device t"
+      "output_preview": " How does the Apple Silicon Unified Memory Architecture eliminate discrete PCIe host-to-device t",
+      "pageable_rss_mib": 39924.9,
+      "uma_footprint_mib": 39924.9,
+      "decode_gpu_mj_per_tok": 4208.78
     },
     {
       "config_id": "4n_mega_352g",
@@ -1780,7 +1941,10 @@
       "overlapped_collectives": 0,
       "onesided_rdma_writes": 0,
       "output_sha256_prefix": "b6cd6defbb2d7674",
-      "output_preview": " (1) Why is autoregressive decoding at batch size one memory-bandwidth-bound rather than compute"
+      "output_preview": " (1) Why is autoregressive decoding at batch size one memory-bandwidth-bound rather than compute",
+      "pageable_rss_mib": 40412.9,
+      "uma_footprint_mib": 40412.9,
+      "decode_gpu_mj_per_tok": 5008.21
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1809,7 +1973,10 @@
       "gpu_mj_per_tok": 3025.24,
       "tok_per_watt_gpu": 0.331,
       "output_sha256_prefix": "1b8cba948ba0cf88",
-      "output_preview": " how unified memory bandwidth, Neural Accelerator tiles, and continuous batching interact to det"
+      "output_preview": " how unified memory bandwidth, Neural Accelerator tiles, and continuous batching interact to det",
+      "pageable_rss_mib": 104948.5,
+      "uma_footprint_mib": 104948.5,
+      "decode_gpu_mj_per_tok": 3023.5
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1838,7 +2005,10 @@
       "gpu_mj_per_tok": 4068.78,
       "tok_per_watt_gpu": 0.246,
       "output_sha256_prefix": "861faf580a2eb5dc",
-      "output_preview": " (1) why single-stream decoding is bandwidth-bound while batched decoding becomes compute-bound,"
+      "output_preview": " (1) why single-stream decoding is bandwidth-bound while batched decoding becomes compute-bound,",
+      "pageable_rss_mib": 104978.9,
+      "uma_footprint_mib": 104978.9,
+      "decode_gpu_mj_per_tok": 4063.22
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1867,7 +2037,10 @@
       "gpu_mj_per_tok": 2025.46,
       "tok_per_watt_gpu": 0.494,
       "output_sha256_prefix": "d33d157c0f2c9a2e",
-      "output_preview": " millijoules per token. Use precise technical terms and avoid vague language. Assume the reader "
+      "output_preview": " millijoules per token. Use precise technical terms and avoid vague language. Assume the reader ",
+      "pageable_rss_mib": 2172.4,
+      "uma_footprint_mib": 2172.4,
+      "decode_gpu_mj_per_tok": 2025.31
     },
     {
       "config_id": "2n_m5_max_1xtb5",
@@ -1896,7 +2069,10 @@
       "gpu_mj_per_tok": 2630.97,
       "tok_per_watt_gpu": 0.38,
       "output_sha256_prefix": "31acb69575654086",
-      "output_preview": " (Target Length ~2048 tokens)  Step 1: Unified Memory Architecture Fundamentals Apple Silicon's "
+      "output_preview": " (Target Length ~2048 tokens)  Step 1: Unified Memory Architecture Fundamentals Apple Silicon's ",
+      "pageable_rss_mib": 2290.9,
+      "uma_footprint_mib": 2290.9,
+      "decode_gpu_mj_per_tok": 2630.36
     }
   ]
 }
