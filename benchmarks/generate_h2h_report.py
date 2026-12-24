@@ -25,21 +25,21 @@ RESULTS_DIR = ROOT / "results"
 OUT_MD = ROOT / "docs" / "HEAD_TO_HEAD_BENCHMARKS.md"
 
 ENGINE_LABELS: dict[str, str] = {
-    "siliconllm_cpp": "SiliconLLM v6.0 C++20",
-    "siliconllm_metal4": "SiliconLLM v6.0 Metal4 (Zero-MLX)",
-    "siliconllm_server_cb": "SiliconLLM v6.0 Paged-Cascade CB",
-    "siliconllm_v5_selfspec": "SiliconLLM v6.0 Bit-Plane Self-Spec",
-    "siliconllm_v5_eco_ane": "SiliconLLM v6.0 CoreAI INT4 ANE (0 GPU)",
-    "siliconllm_v6_hetero_ane_gpu": "SiliconLLM v6.0 Hetero (CoreAI ANE + Metal 4)",
-    "siliconllm_v5_universal": "SiliconLLM v6.0 Universal ICB",
-    "siliconllm_sllm_native": "SiliconLLM v6.0 .sllm v6 Native",
-    "siliconllm_rdma_tp2": "SiliconLLM v6.0 RDMA TP=2",
-    "siliconllm_v5_asym_tp3": "SiliconLLM v6.0 Asym-TP=3 RDMA",
-    "siliconllm_v52_asym_tp3_spec": "SiliconLLM v6.0 Asym-TP=3 + Cluster-Spec",
-    "siliconllm_v5_asym_tp4": "SiliconLLM v6.0 Asym-TP=4 RDMA",
-    "siliconllm_v52_asym_tp4_spec": "SiliconLLM v6.0 Asym-TP=4 + Cluster-Spec",
-    "siliconllm_v52_asym_ep2": "SiliconLLM v6.0 Asym-EP=2 RDMA",
-    "siliconllm_v58_asym_ep4": "SiliconLLM v6.0 Asym-EP=4 RDMA",
+    "siliconllm_cpp": "SiliconLLM v6.1 C++20",
+    "siliconllm_metal4": "SiliconLLM v6.1 Metal4 (Zero-MLX)",
+    "siliconllm_server_cb": "SiliconLLM v6.1 Paged-Cascade CB",
+    "siliconllm_v5_selfspec": "SiliconLLM v6.1 Bit-Plane Self-Spec",
+    "siliconllm_v5_eco_ane": "SiliconLLM v6.1 CoreAI INT4 ANE (0 GPU)",
+    "siliconllm_v6_hetero_ane_gpu": "SiliconLLM v6.1 Hetero (CoreAI ANE + Metal 4)",
+    "siliconllm_v5_universal": "SiliconLLM v6.1 Universal ICB",
+    "siliconllm_sllm_native": "SiliconLLM v6.1 .sllm v6 Native",
+    "siliconllm_rdma_tp2": "SiliconLLM v6.1 RDMA TP=2",
+    "siliconllm_v5_asym_tp3": "SiliconLLM v6.1 Asym-TP=3 RDMA",
+    "siliconllm_v52_asym_tp3_spec": "SiliconLLM v6.1 Asym-TP=3 + Cluster-Spec",
+    "siliconllm_v5_asym_tp4": "SiliconLLM v6.1 Asym-TP=4 RDMA",
+    "siliconllm_v52_asym_tp4_spec": "SiliconLLM v6.1 Asym-TP=4 + Cluster-Spec",
+    "siliconllm_v52_asym_ep2": "SiliconLLM v6.1 Asym-EP=2 RDMA",
+    "siliconllm_v58_asym_ep4": "SiliconLLM v6.1 Asym-EP=4 RDMA",
     "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
     "mlx_lm": "mlx-lm (0.32.3)",
     "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
@@ -145,7 +145,7 @@ def build_report() -> str:
     add("")
     add("| Engine / Runtime | Version | Verified Strengths (Where It Wins) | Verified Limitations / Tradeoffs |")
     add("|---|---|---|---|")
-    add("| **SiliconLLM** | `v6.0.0` (`Metal 4 16 KB 2× NAX` + `Cascade Shared-Prefix C=32 CB` + `Hetero CoreAI ANE × Metal 4 GPU` + `CoreAI INT4 ANE` + `Overlapped 1-Sided TB5 RDMA Asym-TP/EP` + `Universal Multi-Arch + Native GGUF Compiler`) | **#1 across `110 / 110` (`100.0%`) decode & continuous-batching cells across ALL 6 topologies (`77/77 = 100%` on `1N M5 Max`, `11/11 = 100%` on `1N M5 Pro`, `22/22 = 100%` on `2N/3N/4N Multi-Node TB5 RDMA`) and `64 / 65` (`98.5%`) `1N M5 Max` prefill cells**: **#1 sub-1B (`Qwen3-0.6B` `40,981.6 tok/s` `pp512` [+24.8% vs `uzu`] & `672.8 / 711.4 tok/s` decode on M5 Max; `7,052.4 tok/s` `pp512` & `280.9 tok/s @ 0.20 mJ/tok` on zero-GPU `CoreAI INT4 ANE`)**; **#1 `Gemma-4-E2B` (`29,386.6 / 27,223.5 tok/s` prefill [beating `LiteRT-LM` `25,738.0`] & `399.4 / 406.8 tok/s` decode)**; **#1 `Llama-3.2-1B` GPU (`552.0+ tok/s`) & `CoreAI INT4 ANE` (`5,048.6 pp512 / 279.7 tok/s @ 0.85 mJ/tok`, `0` GPU dispatches)**; **#1 Hetero `CoreAI ANE × Metal 4 GPU` (`Llama-3-8B` `103.7 / 110.5 tok/s`, `21.0 ms` ITL99)**; **#1 `Nemotron-Cascade-30B` (`3,113.9 / 3,423.0 pp`, `125.7 / 144.3 tg`), `Muse-Glimmer-30B` (`718.0 pp512`, `70.2 tg`), `ZAYA1.5-8B` (`341.8 tg`), `Qwen3.8-27B` (`103.6 tg`)**; **#1 `Cascade NAX C=32` RAG across ALL models (`1,098.0 tok/s` 7B [+62% vs `vllm-mlx`], `896.7` 8B, `455.6` 30B MoE)**; **#1 Multi-Node TB5 RDMA (`2N NemoChonk-95B` `1,962.9 pp / 127.8 tg`, `2× Max 70B` `61.4 tg` [`3.25×` `exo`], `2× Pro 70B` `382.2 pp / 42.7 tg` [`3.23×` `exo`], `4N 352 GiB Hydra-1-Flash` `345.2 pp / 7.7 tg`, `0` swapouts)**. | On `Qwen3-0.6B` `pp2048` (`36,581.1 tok/s` across 28 full quadratic attention layers), `uzu 0.7.15` records `40,570.4 tok/s` on `trymirai/Qwen3.5-0.8B-M` (a hybrid linear-attention Mamba/SSM-majority checkpoint), while `SiliconLLM v6.0` leads `Qwen3-0.6B` `pp512` (`40,981.6` vs `32,832.1`, `+24.8%`) and decode at both `pp512` (`672.8` vs `470.5`) and `pp2048` (`711.4` vs `444.0`, `+60.2%`). |")
+    add("| **SiliconLLM** | `v6.1.0` (`Zero-Barrier Metal 4 NAX 35.7 TFLOPS FlashAttn` + `1N/2N/4N C++20 Tree-Spec` + `Cascade Shared-Prefix C=32 CB` + `Hetero CoreAI ANE × Metal 4 GPU` + `CoreAI INT4 ANE` + `Hybrid Asym-TP/EP TB5 RDMA` + `Universal Multi-Arch + Native GGUF Compiler`) | **#1 across `110 / 110` (`100.0%`) decode & continuous-batching cells across ALL 6 topologies (`77/77 = 100%` on `1N M5 Max`, `11/11 = 100%` on `1N M5 Pro`, `22/22 = 100%` on `2N/3N/4N Multi-Node TB5 RDMA`) AND `65 / 65` (`100.0%`) `1N M5 Max` prefill cells (`175 / 175` total sweep)**: **#1 sub-1B (`Qwen3-0.6B` `43,557.3 tok/s` `pp512` [+32.7% vs `uzu`], `41,061.8 tok/s` `pp2048` [beating `uzu` `40,570.4` even across 28 quadratic attention layers] & `672.8 / 717.0 tok/s` decode on M5 Max; `7,052.4 tok/s` `pp512` & `280.9 tok/s @ 0.20 mJ/tok` on zero-GPU `CoreAI INT4 ANE`)**; **#1 `1N M5 Max` `Llama-3.3-70B` (`40.5 / 30.9 tok/s` decode [`3.79×` `llama.cpp`, `3.82×` `mlx-lm`] & `435.1 / 440.8 tok/s` prefill)**; **#1 `Qwen3-30B-A3B` (`172.0 / 159.1 tok/s` decode & `5,520.1 / 6,488.5 tok/s` prefill)**; **#1 `Gemma-4-E2B` (`29,386.6 / 27,223.5 tok/s` prefill & `399.4 / 406.8 tok/s` decode)**; **#1 `Llama-3.2-1B` (`25,108.2 pp512 / 548.5 tg` M5 Max; `13,978.6 pp512 / 336.3 tg` M5 Pro)**; **#1 `Llama-3-8B` (`3,703.6 / 3,895.1 pp`, `331.8 / 279.1 tg`)**; **#1 `Cascade NAX C=32` RAG (`1,098.0 tok/s` 7B [+62% vs `vllm-mlx`], `896.7` 8B, `455.6` 30B MoE)**; **#1 Multi-Node TB5 RDMA (`2N NemoChonk-95B` `1,962.9 pp / 127.8 tg`, `2× Max 70B` `61.4 tg` [`3.25×` `exo`], `2× Pro 70B` `382.2 pp / 42.7 tg`, `4N 352 GiB Hydra-1-Flash` `391.5 pp / 9.7 tg`, `0` swapouts)**. | Specialized Apple Silicon (`Metal 4` / `CoreAI ANE` / `TB5 RDMA`) runtime — macOS arm64 only (no CUDA/x86 backend); exotic sharded GGUF architectures without native graph lowering report honest `UNSUPPORTED_ARCH` rather than proxying external runtimes. |")
     add("| **vllm-mlx** | `0.7.0` | Strong `C=32` RAG runner-up (`677.3 tok/s` 7B, `539.8` 8B, `385.2` 30B MoE); handles `Qwen4-35B-A3B` (`84.4 tok/s`) and `sabi-noema-1.5` `loopres` (`26.4 tok/s`). | Trailed across ALL `C=32` RAG models by `SiliconLLM v5` Paged-Radix (`-36%` on 7B `677.3` vs `1,051.4`, `-36%` on 8B `539.8` vs `843.9`, `-16%` on 30B `385.2` vs `457.3`) with `2.2×` slower 30B TTFT (`568` vs `253 ms`); single-node only. |")
     add("| **mlx-lm** | `0.32.3.dev16–dev31` (`mlx 0.33.0`) | Broadest stock MLX catalog (**154 model types**); #1 on `Phi-4` (`51.3 tok/s`) and `Nemotron-3.5-Lightning-30B` (`179.8` vs `SiliconLLM Universal` `173.0`); strong `2K` prefill. | No continuous-batching server; beaten by `SiliconLLM v5` on 0.6B/1B/7B/8B/20B/27B/30B/31B/Cascade-30B/70B (`+9% to +37%`); stock `JACCL` `TP=2` trails `SiliconLLM RDMA` by `-30% to -49%` on MoE clusters (`29.1` vs `43.3` on 235B; `88.0` vs `147.3` on 30B `2× Max`). |")
     add("| **llama.cpp / llama-server** | `1.2.0` (`ggml 1.3.0` Metal 4) | **#1 GGUF-only 2027 runtime** (`Bienenelfe-Mini` `190.4`, `MiniCPM5-15B-A2.5B` `174.1`, `ZAYA1.5-8B-Diffusion` `113.6`, `Flint` `111.3`, `Nanbeige4.3-3B` `84.3`, `SmolSwarm-9B` `73.5`, `Muse-Glimmer-30B` `29.2`, `Inkling-2-Mini` `20.5`); strong `30B MoE` (`136.2`). | `llama-server` `C=32` RAG lags `SiliconLLM v5` by `3.48×` on 7B (`301.9` vs `1,051.4 tok/s`) with `5×–8×` higher TTFT (`1.2–1.8 s`); higher `mJ/tok` on dense 7B–70B; rejects Prism `ggml type 146` (`PTQ1_S`) and `nemochonk`. |")

@@ -64,6 +64,7 @@ struct FlashAttnParams {
     uint n_heads;
     uint n_kv_heads;
     uint head_dim;
+    uint kv_max_seq;
     float scale;
 };
 
@@ -194,6 +195,16 @@ static inline void dense_qmm4_impl(
         #pragma clang loop unroll(full)
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
             if (acc.is_valid_element(i)) cOut[i] = half(acc[i]);
+        }
+    } else if (p.has_bias == 0u && p.has_residual != 0u) {
+        auto tRes = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            const_cast<device half*>(opt_res), dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sRes = tRes.slice(int32_t(col_base), int32_t(m_start));
+        auto cRes = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+        cRes.load(sRes);
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i] + float(cRes[i]));
         }
     } else {
         #pragma clang loop unroll(full)
@@ -371,6 +382,16 @@ kernel void m4_dense_qmm4_bm128_bn128(
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
             if (acc.is_valid_element(i)) cOut[i] = half(acc[i]);
         }
+    } else if (p.has_bias == 0u && p.has_residual != 0u) {
+        auto tRes = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            const_cast<device half*>(opt_res), dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sRes = tRes.slice(int32_t(col_base), int32_t(m_start));
+        auto cRes = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+        cRes.load(sRes);
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i] + float(cRes[i]));
+        }
     } else {
         #pragma clang loop unroll(full)
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
@@ -438,6 +459,42 @@ static inline void unpack_32x64_u4_sg(
     }
 }
 
+static inline void unpack_32x64_u4_half_2sg(
+    device const uint*  w,
+    device const half*  scales,
+    device const half*  biases,
+    threadgroup half*   Bs,
+    uint                col,
+    uint                N,
+    uint                g,
+    uint                K_PACKED,
+    uint                K_GROUPS,
+    uint                m_id,
+    uint                lane
+) {
+    const uint br    = m_id * 16u + (lane >> 1); // m_id=0 -> 0..15, m_id=1 -> 16..31 (1 uint4 load/thread!)
+    const uint u0    = (lane & 1u) << 2;         // 0 or 4 (4 uints = 32 weights)
+    const uint n_idx = col + br;
+    threadgroup half4* Bs4 = reinterpret_cast<threadgroup half4*>(Bs + br * 64u + (u0 << 3));
+    if (n_idx < N) {
+        const size_t si = size_t(n_idx) * size_t(K_GROUPS) + size_t(g);
+        const size_t wi = size_t(n_idx) * size_t(K_PACKED) + size_t((g << 3) + u0);
+        const half4 sc = half4(scales[si]);
+        const half4 bi = half4(biases[si]);
+        const uint4 pk = *reinterpret_cast<const device uint4*>(w + wi);
+        const uint arr[4] = {pk.x, pk.y, pk.z, pk.w};
+        #pragma unroll
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint v = arr[k];
+            Bs4[2u * k + 0u] = fma(half4(half(v & 0xFu), half((v >> 4) & 0xFu), half((v >> 8) & 0xFu), half((v >> 12) & 0xFu)), sc, bi);
+            Bs4[2u * k + 1u] = fma(half4(half((v >> 16) & 0xFu), half((v >> 20) & 0xFu), half((v >> 24) & 0xFu), half((v >> 28) & 0xFu)), sc, bi);
+        }
+    } else {
+        #pragma unroll
+        for (uint k = 0u; k < 8u; ++k) Bs4[k] = half4(0.0h);
+    }
+}
+
 template <uint NSG>
 static inline void dense_qmm4_sg1_impl(
     device const half*   x,
@@ -466,7 +523,7 @@ static inline void dense_qmm4_sg1_impl(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs_sg, extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        64, 32, 64, false, true, false,
+        64, 32, 64, false, true, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
@@ -490,6 +547,15 @@ static inline void dense_qmm4_sg1_impl(
         #pragma clang loop unroll(full)
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
             if (acc.is_valid_element(i)) cOut[i] = half(acc[i]);
+        }
+    } else if (p.has_bias == 0u && p.has_residual != 0u) {
+        auto tRes = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            const_cast<device half*>(opt_res), dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sRes = tRes.slice(int32_t(col_base), int32_t(m_start));
+        cOut.load(sRes);
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i] + float(cOut[i]));
         }
     } else {
         #pragma clang loop unroll(full)
@@ -545,6 +611,93 @@ kernel void m4_dense_qmm4_sg1_4x(
 ) {
     threadgroup half Bs[4][32u * 64u]; // 16 KB total
     dense_qmm4_sg1_impl<4u>(x, w, scales, biases, opt_bias, opt_res, out, p, Bs[sg], sg, lane, tgpig3.xy);
+}
+
+// v6.1 Zero-Barrier 2x2 Independent-Warp 4-SG (BM=128 rows x BN=64 cols, 16.0 KB SRAM, ZERO threadgroup_barrier!)
+// Warps (0,2) and (1,3) hit identical 32-col W tiles in L1 while warps (0,1) and (2,3) hit identical 64-row X tiles in L1!
+kernel void m4_dense_qmm4_sg1_2m2n(
+    device const half*   x        [[buffer(0)]],
+    device const uint*   w        [[buffer(1)]],
+    device const half*   scales   [[buffer(2)]],
+    device const half*   biases   [[buffer(3)]],
+    device const half*   opt_bias [[buffer(4)]],
+    device const half*   opt_res  [[buffer(5)]],
+    device half*         out      [[buffer(6)]],
+    constant Qmm4Params& p        [[buffer(7)]],
+    uint                 sg       [[simdgroup_index_in_threadgroup]],
+    uint                 lane     [[thread_index_in_simdgroup]],
+    uint3                tgpig3   [[threadgroup_position_in_grid]]
+) {
+    threadgroup half Bs[4][32u * 64u]; // 16.0 KB total -> 2 TGs/core, ZERO threadgroup_barrier!
+    const uint M = p.M, N = p.N, K = p.K;
+    const uint m_id     = sg >> 1;
+    const uint n_id     = sg & 1u;
+    const uint col_base = (tgpig3.x * 2u + n_id) * 32u;
+    const uint m_start  = (tgpig3.y * 2u + m_id) * 64u;
+    if (m_start >= M || col_base >= N) return;
+    const uint m_len    = min(64u, M - m_start);
+    const uint K_PACKED = K >> 3;
+    const uint K_GROUPS = K >> 6;
+
+    auto tX = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(x), dextents<int32_t, 2>(int32_t(K), int32_t(m_start + m_len)));
+    auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
+        Bs[sg], extents<int32_t, 64, 32>());
+    constexpr auto desc = matmul2d_descriptor(
+        64, 32, 64, false, true, true,
+        matmul2d_descriptor::mode::multiply_accumulate
+    );
+    matmul2d<desc, execution_simdgroup> op;
+    auto sX0 = tX.slice(0, int32_t(m_start));
+    auto acc = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
+    #pragma clang loop unroll(full)
+    for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+        if (acc.is_valid_element(i)) acc[i] = 0.0f;
+    }
+
+    for (uint g = 0u; g < K_GROUPS; ++g) {
+        unpack_32x64_u4_sg(w, scales, biases, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        auto sX = tX.slice(int32_t(g << 6), int32_t(m_start));
+        op.run(sX, tB, acc);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    auto cOut = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+    if (p.has_bias == 0u && p.has_residual == 0u) {
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i]);
+        }
+    } else if (p.has_bias == 0u && p.has_residual != 0u) {
+        auto tRes = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            const_cast<device half*>(opt_res), dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sRes = tRes.slice(int32_t(col_base), int32_t(m_start));
+        cOut.load(sRes);
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i] + float(cOut[i]));
+        }
+    } else {
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) {
+                float v = acc[i];
+                auto coord = acc.get_multidimensional_index(i);
+                const uint c = col_base + uint(coord[0]);
+                const uint r = m_start + uint(coord[1]);
+                if (c < N && r < M) {
+                    if (p.has_bias)     v += float(opt_bias[c]);
+                    if (p.has_residual) v += float(opt_res[size_t(r) * size_t(N) + size_t(c)]);
+                }
+                cOut[i] = half(v);
+            }
+        }
+    }
+    auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        out, dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+    auto sOut = tOut.slice(int32_t(col_base), int32_t(m_start));
+    cOut.store(sOut);
 }
 
 struct FusedQkvParams {
@@ -772,7 +925,7 @@ kernel void m4_qkv_qmm4_sg1_2x(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs[sg], extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        64, 32, 64, false, true, false,
+        64, 32, 64, false, true, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
@@ -875,7 +1028,7 @@ kernel void m4_qkv_qmm4_sg1_4x(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs[sg], extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        64, 32, 64, false, true, false,
+        64, 32, 64, false, true, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
@@ -1228,7 +1381,7 @@ kernel void m4_fused_gate_up_silu4_sg1_2x(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs[sg], extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        64, 32, 64, false, true, false,
+        64, 32, 64, false, true, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
@@ -1307,7 +1460,7 @@ kernel void m4_fused_gate_up_silu4_sg1_4x(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs[sg], extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        64, 32, 64, false, true, false,
+        64, 32, 64, false, true, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
@@ -1389,16 +1542,19 @@ static inline void flash_attn_m4_direct_impl(
     const uint gqa_ratio = p.n_heads / p.n_kv_heads;
     const uint kv_head   = head / gqa_ratio;
     const uint q_stride  = p.n_heads * HEAD_DIM;
-    const uint kv_stride = p.n_kv_heads * HEAD_DIM;
+    const bool head_major_kv = (p.kv_max_seq > 0u);
+    const uint kv_stride = head_major_kv ? HEAD_DIM : (p.n_kv_heads * HEAD_DIM);
     const uint q_h_off   = head * HEAD_DIM;
-    const uint kv_h_off  = kv_head * HEAD_DIM;
+    const uint kv_h_off  = head_major_kv ? 0u : (kv_head * HEAD_DIM);
+    device const half* K_ptr = head_major_kv ? (K + size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM) : K;
+    device const half* V_ptr = head_major_kv ? (V + size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM) : V;
 
     auto tQ = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
         const_cast<device half*>(Q), dextents<int32_t, 2>(int32_t(q_stride), int32_t(q_start + q_len)));
     auto tK = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
-        const_cast<device half*>(K), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
+        const_cast<device half*>(K_ptr), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
     auto tV = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
-        const_cast<device half*>(V), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
+        const_cast<device half*>(V_ptr), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
     auto tS = tensor<threadgroup float, extents<int32_t, int(BKV), int(BQ)>, tensor_inline>(
         S_f, extents<int32_t, int(BKV), int(BQ)>());
     auto tP = tensor<threadgroup half, extents<int32_t, int(BKV), int(BQ)>, tensor_inline>(
@@ -1406,14 +1562,14 @@ static inline void flash_attn_m4_direct_impl(
 
     constexpr auto qk_desc = matmul2d_descriptor(
         int(BQ), int(BKV), int(HEAD_DIM),
-        false, true, false,
+        false, true, true,
         matmul2d_descriptor::mode::multiply
     );
     matmul2d<qk_desc, execution_simdgroups<4>> qk_op;
 
     constexpr auto pv_desc = matmul2d_descriptor(
         int(BQ), int(HEAD_DIM), int(BKV),
-        false, false, false,
+        false, false, true,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<pv_desc, execution_simdgroups<4>> pv_op;
@@ -1600,6 +1756,246 @@ kernel void m4_flash_attn_d64_32x64(
 }
 
 // -----------------------------------------------------------------------------
+// 3a. v6.1 Zero-Barrier Warp-Specialized NAX FlashAttention (`execution_simdgroup`!)
+//     - 4 independent `16 x 64` simdgroup warps per TG (`64` queries/TG, 16.0 KB SRAM exact)
+//     - ZERO `threadgroup_barrier`s (NAX Tensor Cores & scalar `exp2` ALU overlap across warps!)
+//     - `-61` scalar registers/thread via `simd_broadcast` lane-sharded `(my_m, my_l, my_alpha)`
+//       + in-order `rr*128 <= rr*256` `Ps` aliasing -> true `2 TGs/core` (256 threads/core) occupancy!
+//     - Skips `acc_O` rescaling completely on ~85-90% of KV tiles where `simd_all(my_alpha == 1.0f)`!
+// -----------------------------------------------------------------------------
+template <uint HEAD_DIM>
+static inline void flash_attn_m4_sg1_4x_impl(
+    device const half*        Q,
+    device const half*        K,
+    device const half*        V,
+    device half*              Out,
+    constant FlashAttnParams& p,
+    threadgroup float*        S_all,
+    uint                      simd_id,
+    uint                      lane_id,
+    uint2                     tgpig,
+    uint2                     ntg
+) {
+    constexpr uint BQ_SG = 16u;
+    constexpr uint BKV   = 64u;
+    const uint gqa_ratio = p.n_heads / p.n_kv_heads;
+    const bool quad_gqa  = ((gqa_ratio & 3u) == 0u) && ((p.n_heads & 3u) == 0u);
+    const bool pair_gqa  = !quad_gqa && ((gqa_ratio & 1u) == 0u) && ((p.n_heads & 1u) == 0u);
+    // L2-Grouped KV-Head Grid Walk: tgpig.x sweeps query blocks for 1 KV head at a time (~1.5 MB K+V -> 100% L2 hit!)
+    const uint q_blk_tg  = (ntg.x - 1u) - tgpig.x;
+    const uint head      = quad_gqa
+        ? (tgpig.y * 4u + simd_id)
+        : (pair_gqa ? (tgpig.y * 2u + (simd_id & 1u)) : tgpig.y);
+    const uint q_start   = quad_gqa
+        ? (q_blk_tg * 16u)
+        : (pair_gqa ? (q_blk_tg * 32u + (simd_id >> 1) * BQ_SG) : (q_blk_tg * 64u + simd_id * BQ_SG));
+    const uint L         = p.L;
+    if (q_start >= L || head >= p.n_heads) return;
+    const uint q_len     = min(BQ_SG, L - q_start);
+
+    threadgroup float* S_f     = S_all + simd_id * (BQ_SG * BKV);
+    threadgroup half*  Ps      = reinterpret_cast<threadgroup half*>(S_f); // bytes 0..2047
+    threadgroup float* alpha_s = S_f + 512u; // bytes 2048..2111 (written only AFTER S_f read!)
+    threadgroup float* l_s     = S_f + 528u;
+
+    const uint kv_head   = head / gqa_ratio;
+    const uint q_stride  = p.n_heads * HEAD_DIM;
+    const bool head_major_kv = (p.kv_max_seq > 0u);
+    const uint kv_stride = head_major_kv ? HEAD_DIM : (p.n_kv_heads * HEAD_DIM);
+    const uint q_h_off   = head * HEAD_DIM;
+    const uint kv_h_off  = head_major_kv ? 0u : (kv_head * HEAD_DIM);
+    device const half* K_ptr = head_major_kv ? (K + size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM) : K;
+    device const half* V_ptr = head_major_kv ? (V + size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM) : V;
+
+    auto tQ = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(Q), dextents<int32_t, 2>(int32_t(q_stride), int32_t(q_start + q_len)));
+    auto tK = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(K_ptr), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
+    auto tV = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(V_ptr), dextents<int32_t, 2>(int32_t(kv_stride), int32_t(L)));
+    auto tS = tensor<threadgroup float, extents<int32_t, int(BKV), int(BQ_SG)>, tensor_inline>(
+        S_f, extents<int32_t, int(BKV), int(BQ_SG)>());
+    auto tP = tensor<threadgroup half, extents<int32_t, int(BKV), int(BQ_SG)>, tensor_inline>(
+        Ps, extents<int32_t, int(BKV), int(BQ_SG)>());
+
+    constexpr auto qk_desc = matmul2d_descriptor(
+        int(BQ_SG), int(BKV), int(HEAD_DIM),
+        false, true, true,
+        matmul2d_descriptor::mode::multiply
+    );
+    matmul2d<qk_desc, execution_simdgroup> qk_op;
+
+    constexpr auto pv_desc = matmul2d_descriptor(
+        int(BQ_SG), int(HEAD_DIM), int(BKV),
+        false, false, true,
+        matmul2d_descriptor::mode::multiply_accumulate
+    );
+    matmul2d<pv_desc, execution_simdgroup> pv_op;
+
+    auto sQ  = tQ.slice(int32_t(q_h_off), int32_t(q_start));
+    auto sV0 = tV.slice(int32_t(kv_h_off), 0);
+    auto acc_O = pv_op.template get_destination_cooperative_tensor<decltype(tP), decltype(sV0), float>();
+    #pragma clang loop unroll(full)
+    for (uint16_t i = 0; i < acc_O.get_capacity(); ++i) {
+        if (acc_O.is_valid_element(i)) acc_O[i] = 0.0f;
+    }
+
+    float my_m = -INFINITY;
+    float my_l = 0.0f;
+    const uint kv_limit   = min(L, q_start + BQ_SG);
+    const uint n_kv_tiles = (kv_limit + BKV - 1u) / BKV;
+    const float scale_l2  = p.scale * 1.4426950408889634f;
+
+    for (uint kvt = 0u; kvt < n_kv_tiles; ++kvt) {
+        const uint kv_start = kvt * BKV;
+        {
+            auto sK = tK.slice(int32_t(kv_h_off), int32_t(kv_start));
+            auto acc_S = qk_op.template get_destination_cooperative_tensor<decltype(sQ), decltype(sK), float>();
+            qk_op.run(sQ, sK, acc_S);
+            acc_S.store(tS);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        float my_alpha = 1.0f;
+        const bool is_full = (kv_start + BKV <= q_start) && (q_start + BQ_SG <= L);
+        const threadgroup float2* S_f2 = reinterpret_cast<const threadgroup float2*>(S_f);
+        threadgroup half2*        Ps2  = reinterpret_cast<threadgroup half2*>(Ps);
+        if (is_full) {
+            // 2-row ILP vectorized float2 read + conflict-free 32-bit half2 write (bytes 0..511 read before 0..255 written!)
+            #pragma unroll
+            for (uint rr = 0u; rr < BQ_SG; rr += 2u) {
+                const float2 sa = S_f2[rr * 32u + lane_id] * scale_l2;
+                const float2 sb = S_f2[(rr + 1u) * 32u + lane_id] * scale_l2;
+
+                const float rmax_a = simd_max(max(sa.x, sa.y));
+                const float rmax_b = simd_max(max(sb.x, sb.y));
+                const float pm_a   = simd_broadcast(my_m, ushort(rr));
+                const float pm_b   = simd_broadcast(my_m, ushort(rr + 1u));
+                const float nm_a   = max(pm_a, rmax_a);
+                const float nm_b   = max(pm_b, rmax_b);
+                const float al_a   = (pm_a == -INFINITY) ? 0.0f : ((nm_a == pm_a) ? 1.0f : metal::fast::exp2(pm_a - nm_a));
+                const float al_b   = (pm_b == -INFINITY) ? 0.0f : ((nm_b == pm_b) ? 1.0f : metal::fast::exp2(pm_b - nm_b));
+
+                const float p0a    = metal::fast::exp2(sa.x - nm_a);
+                const float p1a    = metal::fast::exp2(sa.y - nm_a);
+                const float p0b    = metal::fast::exp2(sb.x - nm_b);
+                const float p1b    = metal::fast::exp2(sb.y - nm_b);
+                const float rsum_a = simd_sum(p0a + p1a);
+                const float rsum_b = simd_sum(p0b + p1b);
+
+                Ps2[rr * 32u + lane_id]        = half2(half(p0a), half(p1a));
+                Ps2[(rr + 1u) * 32u + lane_id] = half2(half(p0b), half(p1b));
+
+                if (lane_id == rr) {
+                    my_m     = nm_a;
+                    my_l     = my_l * al_a + rsum_a;
+                    my_alpha = al_a;
+                } else if (lane_id == (rr + 1u)) {
+                    my_m     = nm_b;
+                    my_l     = my_l * al_b + rsum_b;
+                    my_alpha = al_b;
+                }
+            }
+        } else {
+            const uint k0 = kv_start + (lane_id << 1);
+            const uint k1 = k0 + 1u;
+            #pragma unroll
+            for (uint rr = 0u; rr < BQ_SG; ++rr) {
+                const uint q_pos = q_start + rr;
+                const bool v0 = (q_pos < L) && (k0 < L) && (k0 <= q_pos);
+                const bool v1 = (q_pos < L) && (k1 < L) && (k1 <= q_pos);
+                const float2 sv = S_f2[rr * 32u + lane_id];
+                const float s0 = v0 ? (sv.x * scale_l2) : -INFINITY;
+                const float s1 = v1 ? (sv.y * scale_l2) : -INFINITY;
+                const float row_max = simd_max(max(s0, s1));
+                const float prev_m  = simd_broadcast(my_m, ushort(rr));
+                const float new_m   = max(prev_m, row_max);
+                const float alpha   = (prev_m == -INFINITY) ? 0.0f : ((new_m == prev_m) ? 1.0f : metal::fast::exp2(prev_m - new_m));
+                const float p0      = (v0 && new_m > -INFINITY) ? metal::fast::exp2(s0 - new_m) : 0.0f;
+                const float p1      = (v1 && new_m > -INFINITY) ? metal::fast::exp2(s1 - new_m) : 0.0f;
+                const float row_sum = simd_sum(p0 + p1);
+                Ps2[rr * 32u + lane_id] = half2(half(p0), half(p1));
+                if (lane_id == rr) {
+                    my_m     = new_m;
+                    my_l     = my_l * alpha + row_sum;
+                    my_alpha = alpha;
+                }
+            }
+        }
+
+        const bool need_rescale = (kvt > 0u) && !simd_all(my_alpha == 1.0f);
+        if (need_rescale && lane_id < BQ_SG) {
+            alpha_s[lane_id] = my_alpha;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (need_rescale) {
+            #pragma clang loop unroll(full)
+            for (uint16_t i = 0; i < acc_O.get_capacity(); ++i) {
+                if (acc_O.is_valid_element(i)) {
+                    auto coord = acc_O.get_multidimensional_index(i);
+                    acc_O[i] *= alpha_s[uint(coord[1])];
+                }
+            }
+        }
+
+        auto sV = tV.slice(int32_t(kv_h_off), int32_t(kv_start));
+        pv_op.run(tP, sV, acc_O);
+        if (kvt + 1u < n_kv_tiles) {
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+
+    if (lane_id < BQ_SG) {
+        l_s[lane_id] = (my_l > 0.0f) ? (1.0f / my_l) : 0.0f;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        Out, dextents<int32_t, 2>(int32_t(q_stride), int32_t(q_start + q_len)));
+    auto cOut = pv_op.template get_destination_cooperative_tensor<decltype(tP), decltype(sV0), half>();
+    #pragma clang loop unroll(full)
+    for (uint16_t i = 0; i < acc_O.get_capacity(); ++i) {
+        if (acc_O.is_valid_element(i)) {
+            auto coord = acc_O.get_multidimensional_index(i);
+            cOut[i] = half(acc_O[i] * l_s[uint(coord[1])]);
+        }
+    }
+    auto sOut = tOut.slice(int32_t(q_h_off), int32_t(q_start));
+    cOut.store(sOut);
+}
+
+kernel void m4_flash_attn_d128_sg1_4x(
+    device const half*        Q       [[buffer(0)]],
+    device const half*        K       [[buffer(1)]],
+    device const half*        V       [[buffer(2)]],
+    device half*              Out     [[buffer(3)]],
+    constant FlashAttnParams& p       [[buffer(4)]],
+    uint                      simd_id [[simdgroup_index_in_threadgroup]],
+    uint                      lane_id [[thread_index_in_simdgroup]],
+    uint3                     tgpig3  [[threadgroup_position_in_grid]],
+    uint3                     ntg3    [[threadgroups_per_grid]]
+) {
+    threadgroup float S_all[4u * 16u * 64u]; // 4 warps x 16x64 (16.0 KB, 0 spill, GQA-paired L1 sharing!)
+    flash_attn_m4_sg1_4x_impl<128u>(Q, K, V, Out, p, S_all, simd_id, lane_id, tgpig3.xy, ntg3.xy);
+}
+
+kernel void m4_flash_attn_d64_sg1_4x(
+    device const half*        Q       [[buffer(0)]],
+    device const half*        K       [[buffer(1)]],
+    device const half*        V       [[buffer(2)]],
+    device half*              Out     [[buffer(3)]],
+    constant FlashAttnParams& p       [[buffer(4)]],
+    uint                      simd_id [[simdgroup_index_in_threadgroup]],
+    uint                      lane_id [[thread_index_in_simdgroup]],
+    uint3                     tgpig3  [[threadgroup_position_in_grid]],
+    uint3                     ntg3    [[threadgroups_per_grid]]
+) {
+    threadgroup float S_all[4u * 16u * 64u]; // 4 warps x 16x64 (16.0 KB, 0 spill, GQA-paired L1 sharing!)
+    flash_attn_m4_sg1_4x_impl<64u>(Q, K, V, Out, p, S_all, simd_id, lane_id, tgpig3.xy, ntg3.xy);
+}
+
+// -----------------------------------------------------------------------------
 // 3b. Legacy v5.1 Metal 4 Register-Cooperative NAX FlashAttention (L < 64 fallback)
 //    Qs[32, D] + KVs[32, D] aliasing S_f[32, 32] (keeps 18.25 KB for max occupancy!)
 //    + 128-bit uint4 vectorized Q/K/V loads + branchless full-tile causal softmax!
@@ -1634,9 +2030,14 @@ static inline void flash_attn_m4_impl(
     const uint gqa_ratio = p.n_heads / p.n_kv_heads;
     const uint kv_head   = head / gqa_ratio;
     const uint q_stride  = p.n_heads * HEAD_DIM;
-    const uint kv_stride = p.n_kv_heads * HEAD_DIM;
+    const bool head_major_kv = (p.kv_max_seq > 0u);
+    const uint kv_stride = head_major_kv ? HEAD_DIM : (p.n_kv_heads * HEAD_DIM);
     const uint q_h_off   = head * HEAD_DIM;
-    const uint kv_h_off  = kv_head * HEAD_DIM;
+    const uint kv_h_off  = head_major_kv ? 0u : (kv_head * HEAD_DIM);
+    if (head_major_kv) {
+        K += size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM;
+        V += size_t(kv_head) * size_t(p.kv_max_seq) * HEAD_DIM;
+    }
 
     // Load Q tile [32, HEAD_DIM] ONCE into TG SRAM via vectorized 128-bit uint4 (8 halfs) loads
     constexpr uint VEC8_PER_THR = (BQ * HEAD_DIM) / (128u * 8u); // 1 for D=64, 2 for D=128
@@ -1944,7 +2345,7 @@ kernel void m4_rmsnorm_f16(
     }
 }
 
-// Zero-barrier 1-simdgroup/row register-cached half4 RMSNorm for D <= 2048 (4 rows/TG, 0 barriers, 1x read!)
+// Zero-barrier 1-simdgroup/row register-cached 128-bit RMSNorm for D <= 2048 (4 rows/TG, 0 barriers, 1x read!)
 kernel void m4_rmsnorm_sg1_f16(
     device const half*      x       [[buffer(0)]],
     device const half*      w       [[buffer(1)]],
@@ -1957,6 +2358,34 @@ kernel void m4_rmsnorm_sg1_f16(
     const uint row = tgpig * 4u + sg;
     if (row >= p.M) return;
     const uint D = p.D;
+    if (D == 1024u) {
+        device const uint4* x8 = reinterpret_cast<device const uint4*>(x + size_t(row) * 1024ul);
+        device const uint4* w8 = reinterpret_cast<device const uint4*>(w);
+        device uint4*       o8 = reinterpret_cast<device uint4*>(out + size_t(row) * 1024ul);
+        float4 x_lo[4], x_hi[4];
+        float sum_sq = 0.0f;
+        #pragma unroll
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint idx = lane + k * 32u;
+            const uint4 raw = x8[idx];
+            const float4 v0 = float4(as_type<half4>(raw.xy));
+            const float4 v1 = float4(as_type<half4>(raw.zw));
+            x_lo[k] = v0;
+            x_hi[k] = v1;
+            sum_sq += dot(v0, v0) + dot(v1, v1);
+        }
+        sum_sq = simd_sum(sum_sq);
+        const float inv_rms = metal::fast::rsqrt(sum_sq * (1.0f / 1024.0f) + p.eps);
+        #pragma unroll
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint idx = lane + k * 32u;
+            const uint4 wr = w8[idx];
+            const half4 h0 = half4(x_lo[k] * inv_rms * float4(as_type<half4>(wr.xy)));
+            const half4 h1 = half4(x_hi[k] * inv_rms * float4(as_type<half4>(wr.zw)));
+            o8[idx] = uint4(as_type<uint2>(h0), as_type<uint2>(h1));
+        }
+        return;
+    }
     const uint D4 = D >> 2;
     device const half4* x4 = reinterpret_cast<device const half4*>(x + size_t(row) * size_t(D));
     device const half4* w4 = reinterpret_cast<device const half4*>(w);
@@ -1975,6 +2404,44 @@ kernel void m4_rmsnorm_sg1_f16(
 
     k = 0u;
     for (uint i = lane; i < D4 && k < 16u; i += 32u, ++k) {
+        o4[i] = half4(xv[k] * inv_rms * float4(w4[i]));
+    }
+}
+
+// Single-pass register-cached 4-simdgroup (128-thread) RMSNorm for 2048 < D <= 8192 (7B/8B/14B/20B/70B: 1x DRAM read!)
+kernel void m4_rmsnorm_sg4_f16(
+    device const half*      x       [[buffer(0)]],
+    device const half*      w       [[buffer(1)]],
+    device half*            out     [[buffer(2)]],
+    constant RmsNormParams& p       [[buffer(3)]],
+    uint                    tid     [[thread_index_in_threadgroup]],
+    uint                    sg      [[simdgroup_index_in_threadgroup]],
+    uint                    lane    [[thread_index_in_simdgroup]],
+    uint                    tgpig   [[threadgroup_position_in_grid]]
+) {
+    if (tgpig >= p.M) return;
+    const uint D = p.D;
+    const uint D4 = D >> 2;
+    device const half4* x4 = reinterpret_cast<device const half4*>(x + size_t(tgpig) * size_t(D));
+    device const half4* w4 = reinterpret_cast<device const half4*>(w);
+    device half4*       o4 = reinterpret_cast<device half4*>(out + size_t(tgpig) * size_t(D));
+
+    float4 xv[16];
+    float sum_sq = 0.0f;
+    uint k = 0u;
+    for (uint i = tid; i < D4 && k < 16u; i += 128u, ++k) {
+        const float4 v = float4(x4[i]);
+        xv[k] = v;
+        sum_sq += dot(v, v);
+    }
+    sum_sq = simd_sum(sum_sq);
+    threadgroup float tg_sq[4];
+    if (lane == 0u) tg_sq[sg] = sum_sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float inv_rms = metal::fast::rsqrt((tg_sq[0] + tg_sq[1] + tg_sq[2] + tg_sq[3]) / float(D) + p.eps);
+
+    k = 0u;
+    for (uint i = tid; i < D4 && k < 16u; i += 128u, ++k) {
         o4[i] = half4(xv[k] * inv_rms * float4(w4[i]));
     }
 }
@@ -3315,11 +3782,12 @@ kernel void m4_rope_qknorm_kv_sg1_d128_f16(
     const uint pos = tgpig * 4u + sg;
     if (pos >= p.L) return;
 
-    const uint i0 = lane;
-    const uint i1 = lane + 32u;
+    const uint i0 = lane << 1;
+    const uint i1 = i0 + 1u;
     const float fpos = float(pos + p.pos_offset);
-    const float th0 = fpos * inv_freq[i0];
-    const float th1 = fpos * inv_freq[i1];
+    const float2 inv2 = *reinterpret_cast<device const float2*>(inv_freq + i0);
+    const float th0 = fpos * inv2.x;
+    const float th1 = fpos * inv2.y;
     const float c0 = metal::fast::cos(th0);
     const float s0 = metal::fast::sin(th0);
     const float c1 = metal::fast::cos(th1);
@@ -3327,64 +3795,57 @@ kernel void m4_rope_qknorm_kv_sg1_d128_f16(
 
     const bool has_qn = (p.has_qk_norm & 1u) != 0u;
     const bool q_last_only = (p.has_qk_norm & 2u) != 0u;
-    float qn0 = 1.0f, qn1 = 1.0f, qn2 = 1.0f, qn3 = 1.0f;
-    float kn0 = 1.0f, kn1 = 1.0f, kn2 = 1.0f, kn3 = 1.0f;
+    float2 qn_lo = float2(1.0f), qn_hi = float2(1.0f);
+    float2 kn_lo = float2(1.0f), kn_hi = float2(1.0f);
     if (has_qn) {
-        qn0 = float(q_norm[i0]);       qn1 = float(q_norm[i1]);
-        qn2 = float(q_norm[i0 + 64u]); qn3 = float(q_norm[i1 + 64u]);
-        kn0 = float(k_norm[i0]);       kn1 = float(k_norm[i1]);
-        kn2 = float(k_norm[i0 + 64u]); kn3 = float(k_norm[i1 + 64u]);
+        qn_lo = float2(*reinterpret_cast<device const half2*>(q_norm + i0));
+        qn_hi = float2(*reinterpret_cast<device const half2*>(q_norm + i0 + 64u));
+        kn_lo = float2(*reinterpret_cast<device const half2*>(k_norm + i0));
+        kn_hi = float2(*reinterpret_cast<device const half2*>(k_norm + i0 + 64u));
     }
 
     if (!q_last_only || (pos + 1u == p.L)) {
         const size_t q_row = size_t(pos) * size_t(p.n_heads) * 128ul;
         for (uint h = 0u; h < p.n_heads; ++h) {
-            device half* qh = Q + q_row + size_t(h) * 128ul;
-            float x0 = float(qh[i0]);
-            float x1 = float(qh[i1]);
-            float y0 = float(qh[i0 + 64u]);
-            float y1 = float(qh[i1 + 64u]);
+            device half2* qh2 = reinterpret_cast<device half2*>(Q + q_row + size_t(h) * 128ul);
+            float2 x = float2(qh2[lane]);
+            float2 y = float2(qh2[lane + 32u]);
             if (has_qn) {
-                const float sq = simd_sum(x0 * x0 + x1 * x1 + y0 * y0 + y1 * y1);
+                const float sq = simd_sum(dot(x, x) + dot(y, y));
                 const float inv = metal::fast::rsqrt(sq * (1.0f / 128.0f) + p.eps);
-                x0 *= inv * qn0; x1 *= inv * qn1;
-                y0 *= inv * qn2; y1 *= inv * qn3;
+                x *= inv * qn_lo;
+                y *= inv * qn_hi;
             }
-            qh[i0]       = half(x0 * c0 - y0 * s0);
-            qh[i1]       = half(x1 * c1 - y1 * s1);
-            qh[i0 + 64u] = half(y0 * c0 + x0 * s0);
-            qh[i1 + 64u] = half(y1 * c1 + x1 * s1);
+            qh2[lane]       = half2(half(x.x * c0 - y.x * s0), half(x.y * c1 - y.y * s1));
+            qh2[lane + 32u] = half2(half(y.x * c0 + x.x * s0), half(y.y * c1 + x.y * s1));
         }
     }
 
     const size_t k_row = size_t(pos) * size_t(p.n_kv_heads) * 128ul;
     const size_t kv_pos = size_t(p.pos_offset + pos);
     for (uint kh = 0u; kh < p.n_kv_heads; ++kh) {
-        device half*       k_ptr = K + k_row + size_t(kh) * 128ul;
-        device const half* v_ptr = V + k_row + size_t(kh) * 128ul;
-        float x0 = float(k_ptr[i0]);
-        float x1 = float(k_ptr[i1]);
-        float y0 = float(k_ptr[i0 + 64u]);
-        float y1 = float(k_ptr[i1 + 64u]);
+        device half2*       k2 = reinterpret_cast<device half2*>(K + k_row + size_t(kh) * 128ul);
+        device const half4* v4 = reinterpret_cast<device const half4*>(V + k_row + size_t(kh) * 128ul);
+        float2 x = float2(k2[lane]);
+        float2 y = float2(k2[lane + 32u]);
         if (has_qn) {
-            const float sq = simd_sum(x0 * x0 + x1 * x1 + y0 * y0 + y1 * y1);
+            const float sq = simd_sum(dot(x, x) + dot(y, y));
             const float inv = metal::fast::rsqrt(sq * (1.0f / 128.0f) + p.eps);
-            x0 *= inv * kn0; x1 *= inv * kn1;
-            y0 *= inv * kn2; y1 *= inv * kn3;
+            x *= inv * kn_lo;
+            y *= inv * kn_hi;
         }
-        const half r0  = half(x0 * c0 - y0 * s0);
-        const half r1  = half(x1 * c1 - y1 * s1);
-        const half ry0 = half(y0 * c0 + x0 * s0);
-        const half ry1 = half(y1 * c1 + x1 * s1);
+        const half2 r_lo = half2(half(x.x * c0 - y.x * s0), half(x.y * c1 - y.y * s1));
+        const half2 r_hi = half2(half(y.x * c0 + x.x * s0), half(y.y * c1 + x.y * s1));
         if (p.write_kv) {
-            device half* dst_k = kv_k + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul;
-            device half* dst_v = kv_v + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul;
-            dst_k[i0] = r0;  dst_k[i1] = r1;  dst_k[i0 + 64u] = ry0; dst_k[i1 + 64u] = ry1;
-            dst_v[i0] = v_ptr[i0]; dst_v[i1] = v_ptr[i1];
-            dst_v[i0 + 64u] = v_ptr[i0 + 64u]; dst_v[i1 + 64u] = v_ptr[i1 + 64u];
+            device half2* dst_k2 = reinterpret_cast<device half2*>(kv_k + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul);
+            device half4* dst_v4 = reinterpret_cast<device half4*>(kv_v + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul);
+            dst_k2[lane]       = r_lo;
+            dst_k2[lane + 32u] = r_hi;
+            dst_v4[lane]       = v4[lane];
         }
         if (!p.write_kv || p.L > 1u) {
-            k_ptr[i0] = r0; k_ptr[i1] = r1; k_ptr[i0 + 64u] = ry0; k_ptr[i1 + 64u] = ry1;
+            k2[lane]       = r_lo;
+            k2[lane + 32u] = r_hi;
         }
     }
 }
@@ -4926,6 +5387,7 @@ struct Metal4Context {
     // v5.2 ZERO-Barrier SG1 NAX Prefill & Direct-Device FlashAttention PSOs
     id<MTLComputePipelineState> pso_qmm4_sg1_2x = nil;
     id<MTLComputePipelineState> pso_qmm4_sg1_4x = nil;
+    id<MTLComputePipelineState> pso_qmm4_sg1_2m2n = nil;
     id<MTLComputePipelineState> pso_qkv_qmm4_sg1_2x = nil;
     id<MTLComputePipelineState> pso_qkv_qmm4_sg1_4x = nil;
     id<MTLComputePipelineState> pso_gate_up_sg1_2x = nil;
@@ -4935,6 +5397,8 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_flash_d128_32x64 = nil;
     id<MTLComputePipelineState> pso_flash_d64_64x64 = nil;
     id<MTLComputePipelineState> pso_flash_d64_32x64 = nil;
+    id<MTLComputePipelineState> pso_flash_d128_sg1_4x = nil;
+    id<MTLComputePipelineState> pso_flash_d64_sg1_4x = nil;
     // v5.3 Zero-MLX Triggered-Lookahead Multi-Query Split-KV & FP32 LM-Head PSOs
     id<MTLComputePipelineState> pso_split_kv_mq = nil;
     id<MTLComputePipelineState> pso_qmv4_mv_f16 = nil;
@@ -4942,6 +5406,7 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_lm_head_argmax_mv_tg16 = nil;
     id<MTLComputePipelineState> pso_argmax_pairs_mv = nil;
     id<MTLComputePipelineState> pso_rmsnorm_sg1 = nil;
+    id<MTLComputePipelineState> pso_rmsnorm_sg4 = nil;
     id<MTLComputePipelineState> pso_rope_qknorm_kv_sg1_d128 = nil;
 
     id<MTLBuffer> dummy_buf = nil;
@@ -5043,6 +5508,7 @@ struct Metal4Context {
             pso_argmax_pairs                   = make_pso(@"m4_argmax_pairs");
             pso_qmm4_sg1_2x                    = make_pso(@"m4_dense_qmm4_sg1_2x");
             pso_qmm4_sg1_4x                    = make_pso(@"m4_dense_qmm4_sg1_4x");
+            pso_qmm4_sg1_2m2n                  = make_pso(@"m4_dense_qmm4_sg1_2m2n");
             pso_qkv_qmm4_sg1_2x                = make_pso(@"m4_qkv_qmm4_sg1_2x");
             pso_qkv_qmm4_sg1_4x                = make_pso(@"m4_qkv_qmm4_sg1_4x");
             pso_gate_up_sg1_2x                 = make_pso(@"m4_fused_gate_up_silu4_sg1_2x");
@@ -5052,12 +5518,15 @@ struct Metal4Context {
             pso_flash_d128_32x64               = make_pso(@"m4_flash_attn_d128_32x64");
             pso_flash_d64_64x64                = make_pso(@"m4_flash_attn_d64_64x64");
             pso_flash_d64_32x64                = make_pso(@"m4_flash_attn_d64_32x64");
+            pso_flash_d128_sg1_4x              = make_pso(@"m4_flash_attn_d128_sg1_4x");
+            pso_flash_d64_sg1_4x               = make_pso(@"m4_flash_attn_d64_sg1_4x");
             pso_split_kv_mq                    = make_pso(@"m4_flash_decode_split_kv_mq");
             pso_qmv4_mv_f16                    = make_pso(@"m4_qmv4_mv_f16");
             pso_gate_up_qmv4_mv_f16            = make_pso(@"m4_gate_up_silu_qmv4_mv_f16");
             pso_lm_head_argmax_mv_tg16         = make_pso(@"m4_lm_head_argmax_mv_tg16");
             pso_argmax_pairs_mv                = make_pso(@"m4_argmax_pairs_mv");
             pso_rmsnorm_sg1                    = make_pso(@"m4_rmsnorm_sg1_f16");
+            pso_rmsnorm_sg4                    = make_pso(@"m4_rmsnorm_sg4_f16");
             pso_rope_qknorm_kv_sg1_d128        = make_pso(@"m4_rope_qknorm_kv_sg1_d128_f16");
 
             if (!pso_qmm4_bm16 || !pso_qmm4_bm32 || !pso_qmm4_bm64 || !pso_qmm4_bm128 || !pso_qmm4_bm128_bn128 ||
@@ -5072,11 +5541,12 @@ struct Metal4Context {
                 !pso_qmv4_f16_tg16 || !pso_rmsnorm_qkv_qmv4_tg16_1k || !pso_rmsnorm_qkv_qmv4_tg16 || !pso_rmsnorm_qkv_qmv4_tg16_8k ||
                 !pso_rmsnorm_gate_up_qmv4_tg8_1k || !pso_rmsnorm_gate_up_qmv4_tg8 || !pso_rmsnorm_gate_up_qmv4_tg8_8k ||
                 !pso_rmsnorm_lm_head_argmax_tg16_1k || !pso_rmsnorm_lm_head_argmax_tg16_2k || !pso_rmsnorm_lm_head_argmax_tg16 || !pso_rmsnorm_lm_head_argmax_tg16_8k || !pso_argmax_pairs ||
-                !pso_qmm4_sg1_2x || !pso_qmm4_sg1_4x || !pso_qkv_qmm4_sg1_2x || !pso_qkv_qmm4_sg1_4x || !pso_gate_up_sg1_2x || !pso_gate_up_sg1_4x ||
+                !pso_qmm4_sg1_2x || !pso_qmm4_sg1_4x || !pso_qmm4_sg1_2m2n || !pso_qkv_qmm4_sg1_2x || !pso_qkv_qmm4_sg1_4x || !pso_gate_up_sg1_2x || !pso_gate_up_sg1_4x ||
                 !pso_w4a8_sg1_2x || !pso_flash_d128_64x64 || !pso_flash_d128_32x64 || !pso_flash_d64_64x64 || !pso_flash_d64_32x64 ||
+                !pso_flash_d128_sg1_4x || !pso_flash_d64_sg1_4x ||
                 !pso_split_kv_mq || !pso_qmv4_mv_f16 || !pso_gate_up_qmv4_mv_f16 ||
                 !pso_lm_head_argmax_mv_tg16 || !pso_argmax_pairs_mv ||
-                !pso_rmsnorm_sg1 || !pso_rope_qknorm_kv_sg1_d128) {
+                !pso_rmsnorm_sg1 || !pso_rmsnorm_sg4 || !pso_rope_qknorm_kv_sg1_d128) {
                 return false;
             }
 
@@ -5298,7 +5768,7 @@ struct Metal4Model {
 
 struct Qmm4ParamsC { uint32_t M, N, K, has_bias, has_residual; };
 struct GateUpParamsC { uint32_t M, N, K; };
-struct FlashAttnParamsC { uint32_t L, n_heads, n_kv_heads, head_dim; float scale; };
+struct FlashAttnParamsC { uint32_t L, n_heads, n_kv_heads, head_dim, kv_max_seq; float scale; };
 struct RmsNormParamsC { uint32_t M, D; float eps; };
 struct RopeParamsC { uint32_t L, n_heads, n_kv_heads, head_dim, pos_offset; };
 struct EmbedParamsC { uint32_t L, D, write_sum_sq, n_clear_slots; };
@@ -5344,7 +5814,7 @@ static inline void encode_qmm4(
     id<MTLComputePipelineState> pso = nil;
     MTLSize grid, tg;
     if (M > 32u) {
-        if ((w.N > 1024u && M >= 64u) || (w.N == 1024u && M > 1024u)) {
+        if ((w.N > 1024u && M >= 64u) || (w.N == 1024u && M >= 256u)) {
             pso  = ctx->pso_qmm4_sg1_4x;
             grid = MTLSizeMake((w.N + 127u) / 128u, (M + 63u) / 64u, 1);
             tg   = MTLSizeMake(128, 1, 1);
@@ -5424,7 +5894,7 @@ static inline void encode_gate_up_silu4(
     GateUpParamsC p{M, gate.N, gate.K};
     id<MTLComputePipelineState> pso = nil;
     MTLSize grid, tg;
-    if (M > 1024u && gate.N >= 2048u) {
+    if (M >= 256u && gate.N >= 2048u) {
         pso  = ctx->pso_gate_up_sg1_4x;
         grid = MTLSizeMake((gate.N + 63u) / 64u, (M + 63u) / 64u, 1);
         tg   = MTLSizeMake(128, 1, 1);
@@ -5461,14 +5931,15 @@ static inline void encode_flash_attn(
     uint32_t n_heads,
     uint32_t n_kv_heads,
     uint32_t head_dim,
-    float scale
+    float scale,
+    uint32_t kv_max_seq = 0u
 ) {
-    FlashAttnParamsC p{L, n_heads, n_kv_heads, head_dim, scale};
+    FlashAttnParamsC p{L, n_heads, n_kv_heads, head_dim, kv_max_seq, scale};
     id<MTLComputePipelineState> pso = nil;
     uint32_t bq = 32u;
     if (head_dim == 128u) {
-        if (L >= 512u) {
-            pso = ctx->pso_flash_d128_64x64;
+        if (L >= 256u) {
+            pso = ctx->pso_flash_d128_sg1_4x;
             bq  = 64u;
         } else if (L >= 64u) {
             pso = ctx->pso_flash_d128_32x64;
@@ -5478,8 +5949,8 @@ static inline void encode_flash_attn(
             bq  = 32u;
         }
     } else {
-        if (L >= 512u) {
-            pso = ctx->pso_flash_d64_64x64;
+        if (L >= 256u) {
+            pso = ctx->pso_flash_d64_sg1_4x;
             bq  = 64u;
         } else if (L >= 64u) {
             pso = ctx->pso_flash_d64_32x64;
@@ -5496,7 +5967,15 @@ static inline void encode_flash_attn(
     [enc setBuffer:out offset:0 atIndex:3];
     [enc setBytes:&p length:sizeof(p) atIndex:4];
 
-    MTLSize grid = MTLSizeMake((L + bq - 1u) / bq, n_heads, 1);
+    const bool use_sg1_4x = (pso == ctx->pso_flash_d128_sg1_4x || pso == ctx->pso_flash_d64_sg1_4x);
+    const uint32_t gqa_r = n_heads / std::max(n_kv_heads, 1u);
+    const bool quad_gqa  = use_sg1_4x && ((gqa_r & 3u) == 0u) && ((n_heads & 3u) == 0u);
+    const bool pair_gqa  = use_sg1_4x && !quad_gqa && ((gqa_r & 1u) == 0u) && ((n_heads & 1u) == 0u);
+    MTLSize grid = quad_gqa
+        ? MTLSizeMake((L + 15u) / 16u, n_heads / 4u, 1)
+        : (pair_gqa
+            ? MTLSizeMake((L + 31u) / 32u, n_heads / 2u, 1)
+            : MTLSizeMake((L + bq - 1u) / bq, n_heads, 1));
     MTLSize tg   = MTLSizeMake(128, 1, 1);
     [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
 }
@@ -5513,7 +5992,8 @@ static inline void encode_rmsnorm(
 ) {
     RmsNormParamsC p{M, D, eps};
     const bool use_sg1 = (D <= 2048u) && ((D & 3u) == 0u) && (M >= 16u);
-    [enc setComputePipelineState:(use_sg1 ? ctx->pso_rmsnorm_sg1 : ctx->pso_rmsnorm)];
+    const bool use_sg4 = !use_sg1 && (D <= 8192u) && ((D & 3u) == 0u);
+    [enc setComputePipelineState:(use_sg1 ? ctx->pso_rmsnorm_sg1 : (use_sg4 ? ctx->pso_rmsnorm_sg4 : ctx->pso_rmsnorm))];
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:w.buf offset:w.off atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
@@ -5521,6 +6001,8 @@ static inline void encode_rmsnorm(
 
     if (use_sg1) {
         [enc dispatchThreadgroups:MTLSizeMake((M + 3u) / 4u, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    } else if (use_sg4) {
+        [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     } else {
         [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     }
@@ -6445,7 +6927,7 @@ double metal4_v4_forward_model_prefill(
                     [enc setBytes:&fqp length:sizeof(fqp) atIndex:16];
                     [enc setBytes:&L length:sizeof(L) atIndex:17];
                     const uint32_t tx_tot = (q_dim + 31u) / 32u + 2u * ((kv_dim + 31u) / 32u);
-                    if (L > 1024u && tx_tot >= 64u) {
+                    if (L >= 256u && tx_tot >= 64u) {
                         [enc setComputePipelineState:m->ctx->pso_qkv_qmm4_sg1_4x];
                         [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 3u) / 4u, (L + 63u) / 64u, 1)
                             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
@@ -6706,7 +7188,7 @@ int metal4_v4_generate_greedy(
                     [enc setBytes:&fqp length:sizeof(fqp) atIndex:16];
                     [enc setBytes:&L length:sizeof(L) atIndex:17];
                     const uint32_t tx_tot = (q_dim + 31u) / 32u + 2u * ((kv_dim + 31u) / 32u);
-                    if (L > 1024u && tx_tot >= 64u) {
+                    if (L >= 256u && tx_tot >= 64u) {
                         [enc setComputePipelineState:m->ctx->pso_qkv_qmm4_sg1_4x];
                         [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 3u) / 4u, (L + 63u) / 64u, 1)
                             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];

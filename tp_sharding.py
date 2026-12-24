@@ -1125,7 +1125,7 @@ class AsymSwitchGLU(nn.Module):
         orig_shape = x.shape[:-1]
         n_tok_est = int(np.prod(orig_shape)) if orig_shape else 1
         if (
-            (n_tok_est >= 2 or (self.num_local_experts * 4 <= self.total_experts))
+            n_tok_est >= 8
             and self.num_local_experts < self.total_experts
             and os.environ.get("SILICON_ASYM_EP_DENSE_MASK", "0") != "1"
         ):

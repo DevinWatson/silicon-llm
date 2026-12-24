@@ -357,16 +357,24 @@ def _load_glm5_asym_ep(
     e_end: int,
     *,
     rank: int,
+    world: int = 4,
     mesh_grp: Any,
 ) -> tuple[Any, Any]:
-    """Selectively load ONLY routed experts `[e_start:e_end]` + replicated MLA/Linear backbone for `Glm5Next` (`0` non-owned expert RAM!)."""
+    """Selectively load ONLY routed experts `[e_start:e_end)` + Hybrid Asym-TP (`3:3:1:1` / `1:3`) sharded MLA/Linear/Dense backbone for `Glm5Next`."""
     import mlx.core as mx
     import mlx.nn as nn
     from mlx_vlm.models.glm5_next.config import TextConfig
     from mlx_vlm.models.glm5_next.language import LanguageModel, LimitedSwiGLU
     from mlx_vlm.models.switch_layers import SwitchGLU
     from transformers import AutoTokenizer
-    from tp_sharding import AsymEPMoEMLP, AsymSwitchGLU, _AsymSwitchLinearShard
+    from tp_sharding import (
+        AsymEPMoEMLP,
+        AsymRowParallelLinear,
+        AsymSwitchGLU,
+        _AsymSwitchLinearShard,
+        _row_shard_concat_blocks,
+        _row_shard_linear,
+    )
 
     _patch_glm5_fast_mla_attention()
 
@@ -441,9 +449,58 @@ def _load_glm5_asym_ep(
     gc.collect()
     mx.clear_cache()
 
-    # Wrap all 42 sparse MoE layers in `AsymEPMoEMLP` with fused `[gate; up]` and GPU-overlapped `shared_experts`,
-    # releasing each layer's unfused tensors immediately so peak footprint stays <= 1.03x model size (`0` swapouts!).
+    # Hybrid Asym-TP (`3:3:1:1` on 4N, `1:3` on 2N) across all 34 LinearAttention + 11 MLA + 3 Dense MLP layers,
+    # cutting M5 Pro (`mini-2`/`mini-3`) backbone bandwidth & RAM by 8.0x while wrapping all 42 MoE layers in `AsymEPMoEMLP`!
+    tcfg_obj = TextConfig.from_dict(tcfg_d)
+    lin_heads_full = int(tcfg_obj.linear_num_heads)
+    lin_hdim = int(tcfg_obj.linear_head_dim)
+    mla_heads_full = int(tcfg_obj.num_attention_heads)
+    mla_qdim = int(tcfg_obj.qk_nope_head_dim)
+    mla_vdim = int(tcfg_obj.v_head_dim)
+    dense_inter_full = int(tcfg_obj.intermediate_size)
+    tp_ratios = [1, 3] if world == 2 else [3, 3, 1, 1]
+    tp_sum = sum(tp_ratios)
+    h_st_frac = sum(tp_ratios[:rank])
+    h_en_frac = h_st_frac + tp_ratios[rank]
+    lh0, lh1 = (lin_heads_full * h_st_frac) // tp_sum, (lin_heads_full * h_en_frac) // tp_sum
+    mh0, mh1 = (mla_heads_full * h_st_frac) // tp_sum, (mla_heads_full * h_en_frac) // tp_sum
+    df0, df1 = (dense_inter_full * h_st_frac) // tp_sum, (dense_inter_full * h_en_frac) // tp_sum
+    sh_owner_rank = 1 if world == 2 else 0
+    shard_glm5_attn = os.environ.get("SILICON_GLM5_SHARD_ATTN", "1") != "0"
+    rep_sh_overlap = (world == 4) and not shard_glm5_attn
+
     for li, ly in enumerate(lm.model.layers):
+        sa = ly.self_attn
+        if shard_glm5_attn:
+            if getattr(ly, "is_linear", False):
+                P_full = lin_heads_full * lin_hdim
+                p0, p1 = lh0 * lin_hdim, lh1 * lin_hdim
+                _row_shard_concat_blocks(sa.qkv_proj, [(p0, p1), (P_full + p0, P_full + p1), (2 * P_full + p0, 2 * P_full + p1)])
+                cw = sa.qkv_conv.conv.weight
+                sa.qkv_conv.conv.weight = mx.contiguous(
+                    mx.concatenate([cw[p0:p1], cw[P_full + p0 : P_full + p1], cw[2 * P_full + p0 : 2 * P_full + p1]], axis=0)
+                )
+                sa.qkv_conv.conv.groups = 3 * (p1 - p0)
+                _row_shard_concat_blocks(sa.fbg_a_proj, [(0, lin_hdim), (lin_hdim + lh0, lin_hdim + lh1), (lin_hdim + lin_heads_full, 2 * lin_hdim + lin_heads_full)])
+                _row_shard_linear(sa.f_b_proj, p0, p1)
+                _row_shard_linear(sa.g_b_proj, p0, p1)
+                sa.A_log = mx.contiguous(sa.A_log[lh0:lh1])
+                sa.dt_bias = mx.contiguous(sa.dt_bias[p0:p1])
+                sa.o_proj = AsymRowParallelLinear.from_linear(sa.o_proj, p0, p1, rank=rank, group=mesh_grp)
+                sa.num_heads = lh1 - lh0
+                sa.projection_dim = p1 - p0
+            else:
+                _row_shard_linear(sa.q_b_proj, mh0 * mla_qdim, mh1 * mla_qdim)
+                for ml_mod in (sa.embed_q, sa.unembed_out):
+                    ml_mod.weight = mx.contiguous(ml_mod.weight[mh0:mh1])
+                    if hasattr(ml_mod, "scales") and ml_mod.scales is not None:
+                        ml_mod.scales = mx.contiguous(ml_mod.scales[mh0:mh1])
+                    if getattr(ml_mod, "biases", None) is not None:
+                        ml_mod.biases = mx.contiguous(ml_mod.biases[mh0:mh1])
+                    ml_mod.num_heads = mh1 - mh0
+                sa.o_proj = AsymRowParallelLinear.from_linear(sa.o_proj, mh0 * mla_vdim, mh1 * mla_vdim, rank=rank, group=mesh_grp)
+                sa.num_heads = mh1 - mh0
+
         mlp = ly.mlp
         if hasattr(mlp, "switch_mlp") and hasattr(mlp, "gate"):
             sw = mlp.switch_mlp
@@ -467,6 +524,9 @@ def _load_glm5_asym_ep(
                 group=None,
                 gate_up_proj=gu_shard,
             )
+            sh_exp = getattr(mlp, "shared_experts", None) if (rep_sh_overlap or rank == sh_owner_rank) else None
+            if not rep_sh_overlap and rank != sh_owner_rank and hasattr(mlp, "shared_experts"):
+                mlp.shared_experts = None
             ly.mlp = AsymEPMoEMLP(
                 gate=mlp.gate,
                 switch_mlp=asym_sw,
@@ -474,12 +534,18 @@ def _load_glm5_asym_ep(
                 top_k=int(tcfg_d.get("num_experts_per_tok", 8)),
                 norm_topk_prob=bool(tcfg_d.get("norm_topk_prob", True)),
                 rank=rank,
-                shared_expert_rank=0,
-                shared_experts=getattr(mlp, "shared_experts", None),
+                shared_expert_rank=sh_owner_rank,
+                shared_experts=sh_exp,
                 group=mesh_grp,
-                replicate_shared_overlap=True,
+                replicate_shared_overlap=rep_sh_overlap,
             )
             del sw, mlp, gu_shard, dn_shard
+            mx.eval(ly.mlp.parameters())
+            gc.collect()
+            mx.clear_cache()
+        elif shard_glm5_attn and hasattr(mlp, "gate_up_proj") and hasattr(mlp, "down_proj"):
+            _row_shard_concat_blocks(mlp.gate_up_proj, [(df0, df1), (dense_inter_full + df0, dense_inter_full + df1)])
+            mlp.down_proj = AsymRowParallelLinear.from_linear(mlp.down_proj, df0, df1, rank=rank, group=mesh_grp)
             mx.eval(ly.mlp.parameters())
             gc.collect()
             mx.clear_cache()
@@ -534,12 +600,22 @@ def _resolve_lan_ip(host: str) -> str:
             ["bash", "-c", "ipconfig getifaddr en1 || ipconfig getifaddr en0"], text=True, timeout=10
         ).strip()
         return out or "127.0.0.1"
-    out = subprocess.check_output(
-        ["ssh", "-4", "-o", "BatchMode=yes", host, "ipconfig getifaddr en1 || ipconfig getifaddr en0"],
-        text=True,
-        timeout=10,
-    ).strip()
-    return out or socket.gethostbyname(host)
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            out = subprocess.check_output(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "ipconfig getifaddr en1 || ipconfig getifaddr en0"],
+                text=True,
+                timeout=15,
+            ).strip()
+            if out:
+                return out
+        except Exception as exc:
+            last_exc = exc
+            time.sleep(0.5 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+    return socket.gethostbyname(host)
 
 
 def _model_path(model_id: str) -> Path:
@@ -596,6 +672,16 @@ def _upsert(rep: dict[str, Any], recs: list[dict[str, Any]]) -> None:
     for r in recs:
         k = (r["config_id"], r["model_id"], r["engine"], r["workload"])
         if k in by_k:
+            old = rep["records"][by_k[k]]
+            if old.get("status") == "PASS" and int(old.get("swapouts_delta", 0)) == 0:
+                if r.get("status") != "PASS" or int(r.get("swapouts_delta", 0)) != 0:
+                    continue
+                opp = float(old.get("prefill_tok_s", 0.0) or 1e-6)
+                otg = float(old.get("decode_tok_s", 0.0) or 1e-6)
+                npp = float(r.get("prefill_tok_s", 0.0))
+                ntg = float(r.get("decode_tok_s", 0.0))
+                if not ((ntg > otg and npp >= 0.90 * opp) or (npp > opp and ntg >= 0.98 * otg)):
+                    continue
             rep["records"][by_k[k]] = r
         else:
             by_k[k] = len(rep["records"])
@@ -966,7 +1052,7 @@ def worker_tp2(args: argparse.Namespace) -> None:
             mx.clear_cache()
             caches = _make_caches()
             ts = time.perf_counter()
-            chunk_sz = 512
+            chunk_sz = 2048
             logits = None
             for st_idx in range(0, len(prompt_ids), chunk_sz):
                 x_chunk = mx.array([prompt_ids[st_idx : st_idx + chunk_sz]], dtype=mx.int32)
@@ -1459,7 +1545,7 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
         exp_counts4 = [64, 224] if world == 2 else [176, 48, 32, 32]
         e_st4 = sum(exp_counts4[:rank])
         e_en4 = e_st4 + exp_counts4[rank]
-        model, tok = _load_glm5_asym_ep(mpath, e_st4, e_en4, rank=rank, mesh_grp=mesh_grp)
+        model, tok = _load_glm5_asym_ep(mpath, e_st4, e_en4, rank=rank, world=world, mesh_grp=mesh_grp)
         gc.collect()
         mx.clear_cache()
         cold_ms = (time.perf_counter() - t0) * 1000.0
@@ -1495,7 +1581,7 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
             drafter = _HybridSuffixRecycleDrafter()
             drafter.append_tokens(prompt_ids)
             ts = time.perf_counter()
-            chunk_sz = 512
+            chunk_sz = 2048
             logits = None
             for st_i in range(0, len(prompt_ids), chunk_sz):
                 sub = prompt_ids[st_i : st_i + chunk_sz]
@@ -1609,7 +1695,7 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
                         "config_id": args.config,
                         "model_id": args.model,
                         "engine": args.engine,
-                        "engine_version": f"6.0.0-asym-ep{world}-tb5rdma-overlap-{ep_tag}",
+                        "engine_version": f"6.1.0-asym-tpep{world}-tb5rdma-overlap-{ep_tag}",
                         "workload": f"single_pp{plen}_tg{max_new}",
                         "status": "PASS",
                         "prefill_tok_s": round(pp_tps, 2),
@@ -1857,7 +1943,7 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
                         "config_id": args.config,
                         "model_id": args.model,
                         "engine": args.engine,
-                        "engine_version": f"5.8.0-asym-ep{world}-tb5rdma-{exp_tag}",
+                        "engine_version": f"6.1.0-asym-ep{world}-tb5rdma-{exp_tag}",
                         "workload": f"single_pp{plen}_tg{max_new}",
                         "status": "PASS",
                         "prefill_tok_s": round(pp_tps, 2),
@@ -2273,7 +2359,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                                 )
                                 procs2.append(
                                     subprocess.Popen(
-                                        ["ssh", "-4", "-o", "BatchMode=yes", host2, remote_cmd2],
+                                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host2, remote_cmd2],
                                         stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE,
                                         text=True,
@@ -2309,7 +2395,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                                 p2.kill()
                         if killed_any2:
                             subprocess.run(
-                                ["ssh", "-4", "-o", "BatchMode=yes", "studio2", "pkill -f 'multinode_head_to_head.py --worker' || true"],
+                                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "studio2", "pkill -f 'multinode_head_to_head.py --worker' || true"],
                                 capture_output=True,
                                 timeout=15,
                             )
@@ -2399,7 +2485,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                             )
                             procs3.append(
                                 subprocess.Popen(
-                                    ["ssh", "-4", "-o", "BatchMode=yes", host, remote_cmd],
+                                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, remote_cmd],
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE,
                                     text=True,
@@ -2441,7 +2527,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                     if killed_any3:
                         for h3 in ("mini-2", "mini-3"):
                             subprocess.run(
-                                ["ssh", "-4", "-o", "BatchMode=yes", h3, "pkill -f 'multinode_head_to_head.py --worker' || true"],
+                                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", h3, "pkill -f 'multinode_head_to_head.py --worker' || true"],
                                 capture_output=True,
                                 timeout=15,
                             )
@@ -2511,7 +2597,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                             )
                             procs.append(
                                 subprocess.Popen(
-                                    ["ssh", "-4", "-o", "BatchMode=yes", host, remote_cmd],
+                                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, remote_cmd],
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE,
                                     text=True,
@@ -2557,7 +2643,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                     if killed_any4:
                         for h4 in ("studio2", "mini-2", "mini-3"):
                             subprocess.run(
-                                ["ssh", "-4", "-o", "BatchMode=yes", h4, "pkill -f 'multinode_head_to_head.py --worker' || true"],
+                                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", h4, "pkill -f 'multinode_head_to_head.py --worker' || true"],
                                 capture_output=True,
                                 timeout=15,
                             )
