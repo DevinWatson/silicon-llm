@@ -484,15 +484,104 @@ class SiliconDFlash2Drafter:
         except Exception:
             self._all_ctx_kv_plan = None
 
-        # Fuse `[k_proj; v_proj]` + `[gate_proj; up_proj]` + Metal 4 `fused_swiglu` across all 5 drafter layers
+        # Fuse `[q_proj; k_proj; v_proj]` + `[gate_proj; up_proj]` + Metal 4 `fused_swiglu` across all 5 drafter layers
         try:
-            from compiler.mlx_tracer import _SiliconFusedGateUpMLP, _fuse_sibling_qlinears
+            from compiler.mlx_tracer import _SiliconFusedGateUpMLP, _fuse_sibling_qlinears, _set_module_call
             from metal4_fused_kernels import fused_swiglu
 
             for ly in trunk.layers:
-                _fuse_sibling_qlinears(ly.self_attn, ("k_proj", "v_proj"))
                 if isinstance(ly.mlp.gate_proj, nn.QuantizedLinear):
                     ly.mlp = _SiliconFusedGateUpMLP(ly.mlp, fused_swiglu_fn=fused_swiglu)
+                sa = ly.self_attn
+                qp, kp, vp = sa.q_proj, sa.k_proj, sa.v_proj
+                if (
+                    isinstance(qp, nn.QuantizedLinear)
+                    and isinstance(kp, nn.QuantizedLinear)
+                    and isinstance(vp, nn.QuantizedLinear)
+                    and getattr(qp, "biases", None) is not None
+                    and getattr(kp, "biases", None) is not None
+                    and getattr(vp, "biases", None) is not None
+                    and "bias" not in qp
+                    and "bias" not in kp
+                    and "bias" not in vp
+                    and qp.bits == kp.bits == vp.bits
+                    and qp.group_size == kp.group_size == vp.group_size
+                ):
+                    wq3 = mx.concatenate([qp.weight, kp.weight, vp.weight], axis=0)
+                    sq3 = mx.concatenate([qp.scales, kp.scales, vp.scales], axis=0)
+                    bq3 = mx.concatenate([qp.biases, kp.biases, vp.biases], axis=0)
+                    mx.eval(wq3, sq3, bq3)
+                    q_d = sa.n_heads * sa.head_dim
+                    kv_d = sa.n_kv_heads * sa.head_dim
+                    qnw_d = sa.q_norm.weight
+                    knw_d = sa.k_norm.weight
+                    eps_d = float(sa.q_norm.eps)
+                    gs_d = int(qp.group_size)
+                    bt_d = int(qp.bits)
+
+                    @mx.compile
+                    def _df_qkv_norm(
+                        qkv3: mx.array,
+                        _qd: int = q_d,
+                        _kvd: int = kv_d,
+                        _nh: int = sa.n_heads,
+                        _nkv: int = sa.n_kv_heads,
+                        _hd: int = sa.head_dim,
+                        _qw: mx.array = qnw_d,
+                        _kw: mx.array = knw_d,
+                        _ep: float = eps_d,
+                    ):
+                        B_d, L_d, _ = qkv3.shape
+                        q = mx.fast.rms_norm(qkv3[..., :_qd].reshape(B_d, L_d, _nh, _hd), _qw, _ep).transpose(0, 2, 1, 3)
+                        pk = mx.fast.rms_norm(
+                            qkv3[..., _qd : _qd + _kvd].reshape(B_d, L_d, _nkv, _hd), _kw, _ep
+                        ).transpose(0, 2, 1, 3)
+                        pv = qkv3[..., _qd + _kvd :].reshape(B_d, L_d, _nkv, _hd).transpose(0, 2, 1, 3)
+                        return q, pk, pv
+
+                    orig_sa_cls = type(sa)
+
+                    def _fast_df_attn(
+                        x_in: mx.array,
+                        x_ctx: mx.array,
+                        rope: Any,
+                        cache: Any,
+                        pre_ctx_kv: tuple[mx.array, mx.array] | None = None,
+                        _sa: Any = sa,
+                        _oc: Any = orig_sa_cls,
+                        _w3: mx.array = wq3,
+                        _s3: mx.array = sq3,
+                        _b3: mx.array = bq3,
+                        _gs: int = gs_d,
+                        _bt: int = bt_d,
+                        _qn: Any = _df_qkv_norm,
+                    ) -> mx.array:
+                        if pre_ctx_kv is None or hasattr(cache, "fetch_window_for_query"):
+                            return _oc.__call__(_sa, x_in, x_ctx, rope, cache, pre_ctx_kv=pre_ctx_kv)
+                        B_d, L_d, _ = x_in.shape
+                        S_d = int(x_ctx.shape[1])
+                        off0 = int(cache.offset)
+                        qkv3 = mx.quantized_matmul(x_in, _w3, _s3, _b3, transpose=True, group_size=_gs, bits=_bt)
+                        q, pk, pv = _qn(qkv3)
+                        ck, cv = pre_ctx_kv
+                        if rope is not None:
+                            q = rope(q, offset=off0 + S_d)
+                            ck = rope(ck, offset=off0)
+                            pk = rope(pk, offset=off0 + S_d)
+                        keys, vals = cache.update_and_fetch(ck, cv)
+                        keys = mx.concatenate([keys, pk], axis=2)
+                        vals = mx.concatenate([vals, pv], axis=2)
+                        mask = (
+                            _create_block_causal_mask(L_d, offset=int(keys.shape[2]) - L_d, window_size=_sa.sliding_window)
+                            if _sa.is_causal
+                            else None
+                        )
+                        out = mx.fast.scaled_dot_product_attention(q, keys, vals, scale=_sa.scale, mask=mask)
+                        return _sa.o_proj(out.transpose(0, 2, 1, 3).reshape(B_d, L_d, _sa.n_heads * _sa.head_dim))
+
+                    _set_module_call(sa, _fast_df_attn)
+                else:
+                    _fuse_sibling_qlinears(sa, ("k_proj", "v_proj"))
         except Exception:
             pass
 
@@ -522,7 +611,8 @@ class SiliconDFlash2Drafter:
             if hasattr(target_model, "lm_head") and not tied_head
             else self.embed_tokens.as_linear
         )
-        self.use_shortlist = os.environ.get("SILICON_DFLASH_USE_SHORTLIST", "0") == "1"
+        default_sl = "1" if int(trunk.vocab_size) >= 128000 else "0"
+        self.use_shortlist = os.environ.get("SILICON_DFLASH_USE_SHORTLIST", default_sl) == "1"
         self.shortlist_cap = int(os.environ.get("SILICON_DFLASH_SHORTLIST_SIZE", "32768"))
         self.fr_shortlist: Any = None
         if (
@@ -548,18 +638,53 @@ class SiliconDFlash2Drafter:
         if self.fr_shortlist is None:
             self.use_shortlist = False
 
+        # Pre-compile CandidateSelector shortlist top-K scoring kernel
+        cs_mod = self.trunk.candidate_selector
+        cs_top_k = int(cs_mod.top_k)
+        p_cb_w = cs_mod.predecessor_codebook.weight
+        s_cb_w = cs_mod.successor_codebook.weight
+        hp_wt = mx.contiguous(cs_mod.hidden_projection.weight.T)
+        mx.eval(hp_wt)
+
+        @mx.compile
+        def _compiled_select_sl(
+            h_prop_in: mx.array,
+            logits_sub_in: mx.array,
+            sl_ids_in: mx.array,
+            anchor_in: mx.array,
+        ) -> mx.array:
+            sub_cands = mx.stop_gradient(
+                mx.argpartition(logits_sub_in, kth=-cs_top_k, axis=-1)[..., -cs_top_k:]
+            ).astype(mx.int32)
+            unary = mx.take_along_axis(logits_sub_in, sub_cands, axis=-1)
+            candidates = sl_ids_in[sub_cands]
+            h_proj = h_prop_in.astype(hp_wt.dtype) @ hp_wt
+            succ_all = s_cb_w[candidates]
+            pred = anchor_in.reshape(-1).astype(mx.int32)
+            picks: list[mx.array] = []
+            for pos in range(int(h_prop_in.shape[1])):
+                pred_vec = p_cb_w[pred][:, None, :]
+                edges = mx.sum(pred_vec * h_proj[:, pos : pos + 1, :] * succ_all[:, pos, :, :], axis=-1)
+                best_col = mx.argmax(unary[:, pos, :] + edges, axis=-1).astype(mx.int32)
+                pred = mx.take_along_axis(candidates[:, pos, :], best_col[:, None], axis=-1)[:, 0]
+                picks.append(pred)
+            return mx.stack(picks, axis=1).astype(mx.int32)
+
+        self._compiled_select_sl = _compiled_select_sl
+
     def prepare_for_prompt(self, prompt_ids: list[int]) -> None:
         """Union prompt unique tokens into `FR-Spec` shortlist when active."""
-        if self.use_shortlist and self.fr_shortlist is not None:
+        if self.fr_shortlist is not None:
             self.fr_shortlist.bind_prompt_tokens(prompt_ids)
 
     def make_cache(self) -> list[Any]:
         from compiler.host_mapped_ple import SiliconStaticRingKVCache
 
         out: list[Any] = []
+        sw = self.trunk.sliding_window
         for lt in self.trunk.layer_types:
-            if lt == "sliding_attention" and self.trunk.sliding_window is not None and self.trunk.sliding_window > 32:
-                out.append(SiliconStaticRingKVCache(max_size=self.trunk.sliding_window - 1, keep=0, spec_pad=32))
+            if lt == "sliding_attention" and sw is not None and 32 < sw < 4096:
+                out.append(SiliconStaticRingKVCache(max_size=sw - 1, keep=0, spec_pad=32))
             else:
                 kv = KVCache()
                 kv.step = 4096
@@ -577,6 +702,22 @@ class SiliconDFlash2Drafter:
     def prepare_context_hidden(self, captured_hidden_concat: mx.array) -> mx.array:
         """Project concatenated target layer captures `[1, S, N*D] -> [1, S, D]`."""
         return self.trunk.hidden_norm(self.trunk.fc(captured_hidden_concat))
+
+    def warmup_kernels(self, k_values: tuple[int, ...] = (2, 3, 4, 5)) -> None:
+        """Pre-compile Metal kernels across `k_values` at bind time so first real prompt has `0 ms` JIT stall."""
+        try:
+            n_cap = max(1, len(self.target_layer_ids))
+            h_raw = mx.zeros((1, 4, n_cap * self.trunk.hidden_size), dtype=mx.bfloat16)
+            h_prep = self.prepare_context_hidden(h_raw)
+            mx.eval(h_prep)
+            anc = mx.array([1], dtype=mx.int32)
+            for kw in k_values:
+                if 1 <= kw < self.block_size:
+                    dc = self.make_cache()
+                    out_w = self.draft_block_gpu(anc, h_prep, dc, num_draft=kw, context_is_prepared=True)
+                    mx.eval(out_w)
+        except Exception:
+            pass
 
     def draft_block_gpu(
         self,
@@ -614,22 +755,9 @@ class SiliconDFlash2Drafter:
             if self.trunk.final_logit_softcapping is not None:
                 sc = float(self.trunk.final_logit_softcapping)
                 logits_sub = mx.tanh(logits_sub / sc) * sc
-            cs = self.trunk.candidate_selector
-            k_top = cs.top_k
-            sub_cands = mx.stop_gradient(mx.argpartition(logits_sub, kth=-k_top, axis=-1)[..., -k_top:]).astype(mx.int32)
-            unary = mx.take_along_axis(logits_sub, sub_cands, axis=-1)
-            candidates = sl_ids[sub_cands]
-            h_proj = cs.hidden_projection(h_prop)
-            succ_all = cs.successor_codebook(candidates)
-            pred = anchor.reshape(-1).astype(mx.int32)
-            picks: list[mx.array] = []
-            for pos in range(int(h_prop.shape[1])):
-                pred_vec = cs.predecessor_codebook(pred)[:, None, :]
-                edges = mx.sum(pred_vec * h_proj[:, pos : pos + 1, :] * succ_all[:, pos, :, :], axis=-1)
-                best_col = mx.argmax(unary[:, pos, :] + edges, axis=-1).astype(mx.int32)
-                pred = mx.take_along_axis(candidates[:, pos, :], best_col[:, None], axis=-1)[:, 0]
-                picks.append(pred)
-            return mx.stack(picks, axis=1).astype(mx.int32)
+            out_d = self._compiled_select_sl(h_prop, logits_sub, sl_ids, anchor)
+            mx.async_eval(out_d)
+            return out_d
 
         logits = self.lm_head(h_prop)
         if self.trunk.output_multiplier != 1.0:
@@ -637,4 +765,6 @@ class SiliconDFlash2Drafter:
         if self.trunk.final_logit_softcapping is not None:
             sc = float(self.trunk.final_logit_softcapping)
             logits = mx.tanh(logits / sc) * sc
-        return self.trunk.candidate_selector.select_greedy_gpu(h_prop, logits, anchor).astype(mx.int32)
+        out_d = self.trunk.candidate_selector.select_greedy_gpu(h_prop, logits, anchor).astype(mx.int32)
+        mx.async_eval(out_d)
+        return out_d

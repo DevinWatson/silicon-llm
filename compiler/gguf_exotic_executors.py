@@ -35,12 +35,14 @@ try:
     from mlx_lm.layers.recurrent import create_ssm_mask, gated_delta_update, normalize_qk
     from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
 except ImportError:
-    from mlx_lm.models.base import create_attention_mask, scaled_dot_product_attention
+    from mlx_lm.models.base import create_attention_mask, create_ssm_mask, scaled_dot_product_attention
     from mlx_lm.models.cache import ArraysCache, KVCache
     CacheList = tuple  # type: ignore[misc,assignment]
-    create_ssm_mask = None  # type: ignore[assignment]
-    gated_delta_update = None  # type: ignore[assignment]
-    normalize_qk = None  # type: ignore[assignment]
+    try:
+        from mlx_lm.models.gated_delta import gated_delta_update, normalize_qk
+    except ImportError:
+        gated_delta_update = None  # type: ignore[assignment]
+        normalize_qk = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
 _SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
@@ -413,24 +415,32 @@ def _stream_3d_experts_to_qswitch(
     quantize_bits: int = 4,
     group_size: int = 64,
     expert_chunk: int = 32,
+    expert_start: int = 0,
+    expert_end: int | None = None,
 ) -> nn.Module:
-    """Stream `[num_experts, out_f, in_f]` GGUF tensor in `expert_chunk` slices -> `QuantizedSwitchLinear`.
+    """Stream `[expert_start:expert_end, out_f, in_f]` GGUF tensor in `expert_chunk` slices -> `QuantizedSwitchLinear`.
 
     Peak transient buffer <= `expert_chunk * out_f * in_f * 4` bytes (`<= 384 MiB` on NemoChonk 95B!).
     """
-    from mlx_lm.layers.moe import QuantizedSwitchLinear
+    try:
+        from mlx_lm.layers.moe import QuantizedSwitchLinear
+    except ImportError:
+        from mlx_lm.models.switch_layers import QuantizedSwitchLinear
 
     tinfo = insp.tensor_info(tensor_name)
     num_experts, out_f, in_f = (int(x) for x in tinfo["shape"])
-    chunk_e = min(int(expert_chunk), num_experts)
+    e_start = max(0, min(int(expert_start), num_experts))
+    e_end = num_experts if expert_end is None else max(e_start + 1, min(int(expert_end), num_experts))
+    local_experts = e_end - e_start
+    chunk_e = min(int(expert_chunk), local_experts)
     scratch_f32 = np.empty((chunk_e * out_f, in_f), dtype=np.float32)
 
     wq_parts: list[mx.array] = []
     sc_parts: list[mx.array] = []
     bi_parts: list[mx.array] = []
 
-    for e0 in range(0, num_experts, chunk_e):
-        ne = min(chunk_e, num_experts - e0)
+    for e0 in range(e_start, e_end, chunk_e):
+        ne = min(chunk_e, e_end - e0)
         nrows = ne * out_f
         view = scratch_f32[:nrows]
         insp.dequantize_slice_f32(tensor_name, e0 * out_f, nrows, out_buf=view)
@@ -444,7 +454,7 @@ def _stream_3d_experts_to_qswitch(
 
     del scratch_f32
     qsw = QuantizedSwitchLinear(
-        in_f, out_f, num_experts, bias=False, group_size=group_size, bits=quantize_bits, mode="affine"
+        in_f, out_f, local_experts, bias=False, group_size=group_size, bits=quantize_bits, mode="affine"
     )
     qsw.weight = mx.concatenate(wq_parts, axis=0)
     qsw.scales = mx.concatenate(sc_parts, axis=0)
@@ -1117,6 +1127,9 @@ class _NemoChonkLatentMoE(nn.Module):
         self.up_exps: nn.Module | None = None
         self.down_exps: nn.Module | None = None
         self.shared_expert = _NemoChonkDenseMLP()
+        self.expert_start: int = 0
+        self.expert_end: int | None = None
+        self.ep_group: Any = None
 
     def __call__(self, x_shared: mx.array, x_routed: mx.array) -> mx.array:
         scores = mx.sigmoid(self.gate_inp(x_routed.astype(mx.float32)))
@@ -1130,16 +1143,29 @@ class _NemoChonkLatentMoE(nn.Module):
 
         lat = self.latent_down(x_routed)
         lat_exp = mx.expand_dims(lat, (-2, -3))
-        do_sort = idx.size >= 64
-        s_idx = idx
-        if do_sort:
-            s_idx, lat_exp, inv_order = _HadamardRotatedSwitchGLU._gather_sort(lat_exp, idx)
-        h_e = _clamped_relu2_16(self.up_exps(lat_exp, s_idx, sorted_indices=do_sort))
-        y_e = self.down_exps(h_e, s_idx, sorted_indices=do_sort)
-        if do_sort:
-            y_e = mx.take(y_e, inv_order, axis=0).reshape(*idx.shape, 1, -1)
-        y_e = y_e.squeeze(-2)
-        routed_lat = (y_e * w[..., None]).sum(axis=-2).astype(x_routed.dtype)
+        if self.ep_group is not None and self.expert_end is not None:
+            local_mask = (idx >= self.expert_start) & (idx < self.expert_end)
+            local_idx = mx.where(local_mask, idx - self.expert_start, mx.zeros_like(idx))
+            h_e = _clamped_relu2_16(self.up_exps(lat_exp, local_idx, sorted_indices=False))
+            y_e = self.down_exps(h_e, local_idx, sorted_indices=False).squeeze(-2)
+            w_masked = mx.where(local_mask, w, mx.zeros_like(w))
+            routed_lat_f32 = (y_e.astype(mx.float32) * w_masked[..., None]).sum(axis=-2)
+            if hasattr(self.ep_group, "all_sum_mlx"):
+                routed_lat_f32 = self.ep_group.all_sum_mlx(routed_lat_f32)
+            else:
+                routed_lat_f32 = mx.distributed.all_sum(routed_lat_f32, group=self.ep_group)
+            routed_lat = routed_lat_f32.astype(x_routed.dtype)
+        else:
+            do_sort = idx.size >= 64
+            s_idx = idx
+            if do_sort:
+                s_idx, lat_exp, inv_order = _HadamardRotatedSwitchGLU._gather_sort(lat_exp, idx)
+            h_e = _clamped_relu2_16(self.up_exps(lat_exp, s_idx, sorted_indices=do_sort))
+            y_e = self.down_exps(h_e, s_idx, sorted_indices=do_sort)
+            if do_sort:
+                y_e = mx.take(y_e, inv_order, axis=0).reshape(*idx.shape, 1, -1)
+            y_e = y_e.squeeze(-2)
+            routed_lat = (y_e * w[..., None]).sum(axis=-2).astype(x_routed.dtype)
         routed_lat = mx.fast.rms_norm(routed_lat, self.routed_norm.astype(routed_lat.dtype), self.rms_eps)
         return self.shared_expert(x_shared) + self.latent_up(routed_lat)
 
@@ -1282,8 +1308,10 @@ def load_gguf_nemochonk(
     *,
     quantize_bits: int = 4,
     group_size: int = 64,
+    ep_expert_range: tuple[int, int] | None = None,
+    ep_group: Any = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
-    """Stream 2-shard `NemoChonk-Nano-95B-A7B-Preview` (`49.6 GiB`) natively with `< 54 GiB` peak RSS."""
+    """Stream 2-shard `NemoChonk-Nano-95B-A7B-Preview` (`49.6 GiB`) natively (`< 54 GiB` 1N or `< 23 GiB` 4N Asym-EP)."""
     insp = MultiShardGGUFInspector(gguf_path)
     try:
         info = insp.inspect()
@@ -1459,12 +1487,29 @@ def load_gguf_nemochonk(
                         quantize_bits=quantize_bits,
                         group_size=group_size,
                     )
-                    # Stream 512-expert MXFP4 tensors in 32-expert slices (<= 384 MiB transient RAM!)
+                    e_st = ep_expert_range[0] if ep_expert_range is not None else 0
+                    e_en = ep_expert_range[1] if ep_expert_range is not None else None
+                    moe.expert_start = int(e_st)
+                    moe.expert_end = None if e_en is None else int(e_en)
+                    moe.ep_group = ep_group
+                    # Stream 512-expert MXFP4 tensors in 32-expert slices (only owned experts when Asym-EP active!)
                     moe.up_exps = _stream_3d_experts_to_qswitch(
-                        insp, f"blk.{i}.ffn_up_exps.weight", quantize_bits=quantize_bits, group_size=group_size, expert_chunk=32
+                        insp,
+                        f"blk.{i}.ffn_up_exps.weight",
+                        quantize_bits=quantize_bits,
+                        group_size=group_size,
+                        expert_chunk=32,
+                        expert_start=e_st,
+                        expert_end=e_en,
                     )
                     moe.down_exps = _stream_3d_experts_to_qswitch(
-                        insp, f"blk.{i}.ffn_down_exps.weight", quantize_bits=quantize_bits, group_size=group_size, expert_chunk=32
+                        insp,
+                        f"blk.{i}.ffn_down_exps.weight",
+                        quantize_bits=quantize_bits,
+                        group_size=group_size,
+                        expert_chunk=32,
+                        expert_start=e_st,
+                        expert_end=e_en,
                     )
                     mx.eval(
                         ly.hc_moe_read,
@@ -1493,6 +1538,8 @@ def load_exotic_gguf(
     *,
     quantize_bits: int = 4,
     group_size: int = 64,
+    ep_expert_range: tuple[int, int] | None = None,
+    ep_group: Any = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Dispatch `qwen4exp` (`Pack-of-Pups`) or `nemochonk` (`MistralLarge5`) to its native executor."""
     insp = MultiShardGGUFInspector(gguf_path)
@@ -1504,5 +1551,11 @@ def load_exotic_gguf(
     if arch == "qwen4exp":
         return load_gguf_qwen4exp_ptq1s(gguf_path, quantize_bits=quantize_bits, group_size=group_size)
     if arch in ("nemochonk", "mistral_large5", "mistrallarge5"):
-        return load_gguf_nemochonk(gguf_path, quantize_bits=quantize_bits, group_size=group_size)
+        return load_gguf_nemochonk(
+            gguf_path,
+            quantize_bits=quantize_bits,
+            group_size=group_size,
+            ep_expert_range=ep_expert_range,
+            ep_group=ep_group,
+        )
     raise ValueError(f"Unsupported exotic GGUF arch: {arch}")

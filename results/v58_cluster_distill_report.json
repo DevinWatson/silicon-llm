@@ -1,0 +1,308 @@
+{
+  "version": "v5.8.0",
+  "cluster_topology": {
+    "config_id": "4n_mega_352g",
+    "world_size": 4,
+    "combined_uma_gib": 352,
+    "nodes": [
+      "2x Apple M5 Max (128 GiB)",
+      "2x Apple M5 Pro (48 GiB)"
+    ],
+    "interconnect": "5x 80 Gbps Thunderbolt 5 Hardware RDMA (SiliconMeshGroup tree all-reduce)"
+  },
+  "teacher_donor": "Qwen/Qwen3-0.6B (4-bit local open-weight subspace + Top-32 KL + hidden-subspace MSE)",
+  "runs": {
+    "edge_1p5b": {
+      "footprint": {
+        "arch_variant": "SiliconNative-1.5B-Edge",
+        "physical_layers": 14,
+        "effective_depth": 26,
+        "physical_params_m": 174.54,
+        "effective_params_m": 272.25,
+        "core_params_m": 40.47,
+        "core_2bit_mb": 12.06,
+        "slc_resident_under_28mb": true,
+        "sequential_rdma_barriers": 52,
+        "pt_rdma_barriers": 7,
+        "rdma_barrier_reduction_x": 7.43
+      },
+      "qat_schedule": {
+        "total_steps": 16,
+        "total_tokens": 1024,
+        "param_bytes_2bit": 54543750,
+        "tokens_per_param_byte": 0.0,
+        "qat_fraction": 0.25,
+        "warmup_steps": 1,
+        "qat_start_step": 12,
+        "qat_steps": 4
+      },
+      "transplant": {
+        "transplanted_tensors": 86,
+        "transplant_ms": 26.87
+      },
+      "teacher_distillation": {
+        "enabled": true,
+        "temperature": 2.0,
+        "topk": 32,
+        "hidden_subspace_mse": true
+      },
+      "rdma_ddp": {
+        "enabled": true,
+        "world_size": 4,
+        "sync_ms_total": 4757.9,
+        "buckets_reduced": 272,
+        "bytes_reduced_mib": 5326.68,
+        "effective_payload_gb_s": 1.174
+      },
+      "steps": 16,
+      "loss_first": 21.879,
+      "loss_last": 13.1773,
+      "baked_2bit_qlinears": 219,
+      "engram_offloaded_mib": 32.0,
+      "quality_gate": {
+        "held_out_tokens": 126,
+        "held_out_nll": 7.7808,
+        "held_out_ppl": 2394.086,
+        "lossless_spec_exact_match": true,
+        "domain_probes": {
+          "coding": {
+            "prompt_tokens": 30,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 256.13,
+            "mean_accept_len": 1.167
+          },
+          "math": {
+            "prompt_tokens": 27,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 272.29,
+            "mean_accept_len": 1.167
+          },
+          "json": {
+            "prompt_tokens": 24,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 266.34,
+            "mean_accept_len": 1.167
+          }
+        },
+        "gate_passed": true
+      },
+      "bundle": {
+        "format": "silicon_llm_v6",
+        "version": 6,
+        "preset": "silicon_native_v3_2bit",
+        "model_type": "silicon_native_v3",
+        "v3_config": {
+          "arch_variant": "SiliconNative-1.5B-Edge",
+          "vocab_size": 32768,
+          "hidden_size": 1024,
+          "intermediate_size": 2816,
+          "num_heads": 16,
+          "num_kv_heads": 4,
+          "head_dim": 64,
+          "num_prelude_layers": 4,
+          "num_core_layers": 6,
+          "core_loops": 3,
+          "num_coda_layers": 4,
+          "anchor_attn_every": 4,
+          "ring_window_size": 512,
+          "num_tracks": 2,
+          "pt_sync_depth": 4,
+          "mtp_heads": 4,
+          "mtp_shortlist_size": 8192,
+          "use_2bit_qat": false,
+          "qat_group_size": 64,
+          "baked_bits": 2,
+          "use_coarse_moe": false,
+          "num_experts": 16,
+          "top_k": 2,
+          "moe_inter_dim": 1024,
+          "moe_shared_dim": 1024,
+          "moe_coact_weight": 0.05,
+          "engram_buckets": 65536,
+          "engram_dim": 256,
+          "rms_norm_eps": 1e-06,
+          "rope_theta": 500000.0
+        },
+        "footprint": {
+          "arch_variant": "SiliconNative-1.5B-Edge",
+          "physical_layers": 14,
+          "effective_depth": 26,
+          "physical_params_m": 174.54,
+          "effective_params_m": 272.25,
+          "core_params_m": 40.47,
+          "core_2bit_mb": 12.06,
+          "slc_resident_under_28mb": true,
+          "sequential_rdma_barriers": 52,
+          "pt_rdma_barriers": 7,
+          "rdma_barrier_reduction_x": 7.43
+        },
+        "engram_mmap": "ple_engram_mmap.bin",
+        "fr_spec": {
+          "file": "fr_spec_32k.bin",
+          "shortlist_size": 32768
+        },
+        "drafter": {
+          "kind": "loopfill_mtp4_coreai",
+          "compiled": true,
+          "coreai_aimodel": "drafter/drafter_coreai.aimodel",
+          "coreai_bookmark": "drafter/drafter_coreai.bookmark",
+          "ane_weight_mb": 17.009,
+          "weight_sharing_ratio": 2.99,
+          "metal_gpu_dispatches": 0,
+          "ane_decode_tok_s": 3386.63
+        }
+      },
+      "train_bake_seconds": 15.972,
+      "wall_seconds_4n": 18.775
+    },
+    "cluster_8b_a1p5b": {
+      "footprint": {
+        "arch_variant": "SiliconNative-8B-A1.5B-Cluster",
+        "physical_layers": 16,
+        "effective_depth": 32,
+        "physical_params_m": 2053.46,
+        "effective_params_m": 4047.13,
+        "core_params_m": 929.73,
+        "core_2bit_mb": 277.08,
+        "slc_resident_under_28mb": false,
+        "sequential_rdma_barriers": 64,
+        "pt_rdma_barriers": 8,
+        "rdma_barrier_reduction_x": 8.0
+      },
+      "qat_schedule": {
+        "total_steps": 8,
+        "total_tokens": 512,
+        "param_bytes_2bit": 641706250,
+        "tokens_per_param_byte": 0.0,
+        "qat_fraction": 0.25,
+        "warmup_steps": 1,
+        "qat_start_step": 6,
+        "qat_steps": 2
+      },
+      "transplant": {
+        "transplanted_tensors": 2,
+        "transplant_ms": 31.98
+      },
+      "teacher_distillation": {
+        "enabled": true,
+        "temperature": 2.0,
+        "topk": 32,
+        "hidden_subspace_mse": true
+      },
+      "rdma_ddp": {
+        "enabled": true,
+        "world_size": 4,
+        "sync_ms_total": 26875.2,
+        "buckets_reduced": 1912,
+        "bytes_reduced_mib": 31333.29,
+        "effective_payload_gb_s": 1.223
+      },
+      "steps": 8,
+      "loss_first": 25.3427,
+      "loss_last": 14.7182,
+      "baked_2bit_qlinears": 1785,
+      "engram_offloaded_mib": 256.0,
+      "quality_gate": {
+        "held_out_tokens": 126,
+        "held_out_nll": 4.9463,
+        "held_out_ppl": 140.654,
+        "lossless_spec_exact_match": true,
+        "domain_probes": {
+          "coding": {
+            "prompt_tokens": 30,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 13.08,
+            "mean_accept_len": 1.077
+          },
+          "math": {
+            "prompt_tokens": 27,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 13.02,
+            "mean_accept_len": 1.0
+          },
+          "json": {
+            "prompt_tokens": 24,
+            "generated_tokens": 16,
+            "lossless_parity": true,
+            "decode_tok_s": 15.02,
+            "mean_accept_len": 1.167
+          }
+        },
+        "gate_passed": true
+      },
+      "bundle": {
+        "format": "silicon_llm_v6",
+        "version": 6,
+        "preset": "silicon_native_v3_2bit",
+        "model_type": "silicon_native_v3",
+        "v3_config": {
+          "arch_variant": "SiliconNative-8B-A1.5B-Cluster",
+          "vocab_size": 32768,
+          "hidden_size": 2048,
+          "intermediate_size": 5632,
+          "num_heads": 32,
+          "num_kv_heads": 8,
+          "head_dim": 64,
+          "num_prelude_layers": 4,
+          "num_core_layers": 8,
+          "core_loops": 3,
+          "num_coda_layers": 4,
+          "anchor_attn_every": 4,
+          "ring_window_size": 1024,
+          "num_tracks": 2,
+          "pt_sync_depth": 4,
+          "mtp_heads": 4,
+          "mtp_shortlist_size": 16384,
+          "use_2bit_qat": false,
+          "qat_group_size": 64,
+          "baked_bits": 2,
+          "use_coarse_moe": true,
+          "num_experts": 16,
+          "top_k": 2,
+          "moe_inter_dim": 2048,
+          "moe_shared_dim": 2048,
+          "moe_coact_weight": 0.05,
+          "engram_buckets": 262144,
+          "engram_dim": 512,
+          "rms_norm_eps": 1e-06,
+          "rope_theta": 500000.0
+        },
+        "footprint": {
+          "arch_variant": "SiliconNative-8B-A1.5B-Cluster",
+          "physical_layers": 16,
+          "effective_depth": 32,
+          "physical_params_m": 2053.46,
+          "effective_params_m": 4047.13,
+          "core_params_m": 929.73,
+          "core_2bit_mb": 277.08,
+          "slc_resident_under_28mb": false,
+          "sequential_rdma_barriers": 64,
+          "pt_rdma_barriers": 8,
+          "rdma_barrier_reduction_x": 8.0
+        },
+        "engram_mmap": "ple_engram_mmap.bin",
+        "fr_spec": {
+          "file": "fr_spec_32k.bin",
+          "shortlist_size": 32768
+        },
+        "drafter": {
+          "kind": "loopfill_mtp4_coreai",
+          "compiled": true,
+          "coreai_aimodel": "drafter/drafter_coreai.aimodel",
+          "coreai_bookmark": "drafter/drafter_coreai.bookmark",
+          "ane_weight_mb": 17.009,
+          "weight_sharing_ratio": 2.99,
+          "metal_gpu_dispatches": 0,
+          "ane_decode_tok_s": 3240.26
+        }
+      },
+      "train_bake_seconds": 49.533,
+      "wall_seconds_4n": 51.822
+    }
+  }
+}

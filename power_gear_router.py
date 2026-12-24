@@ -32,8 +32,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ANEMLL_CACHE = Path.home() / ".cache" / "huggingface" / "competitor_bench_models" / "anemll"
 ECO_STAGE_MAX_MB = 28.0
-ECO_TARGET_WATTS = 3.8
-ECO_TARGET_MJ_PER_TOK = 46.0
+ECO_TARGET_WATTS = 1.5
+ECO_TARGET_MJ_PER_TOK = 5.0
 FUSIONML_PREFILL_THRESHOLD = 2048
 
 
@@ -524,6 +524,13 @@ def create_live_heterogeneous_llm_runner(model_dir: str | Path, **kwargs: Any):
     from coreai_ane_engine import SiliconLiveHeterogeneousLLMRunner
 
     return SiliconLiveHeterogeneousLLMRunner(model_dir, **kwargs)
+
+
+def create_eco_coreai_int4_engine(model_dir: str | Path, **kwargs: Any):
+    """Instantiate full-backbone INT4/`ui4` macOS 27 `CoreAI` ANE + On-ANE MTP Eco engine (`0` Metal GPU dispatches)."""
+    from coreai_ane_engine import CoreAIEcoFullBackboneEngine
+
+    return CoreAIEcoFullBackboneEngine(model_dir, **kwargs)
 
 
 def add_power_gear_arg(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:

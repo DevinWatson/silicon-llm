@@ -62,6 +62,8 @@ from train_silicon_native_v3 import (
 )
 
 QWEN06_DIR = Path.home() / ".cache/huggingface/silicon_llm_models/Qwen3-0.6B-4bit"
+QWEN7B_4BIT_DIR = Path.home() / ".cache/huggingface/silicon_llm_models/Qwen2.5-7B-Instruct-4bit"
+QWEN7B_BF16_DIR = Path.home() / ".cache/huggingface/silicon_llm_models/Qwen2.5-7B-Instruct-bf16"
 GEMMA4_E2B_DIR = Path.home() / ".cache/huggingface/competitor_bench_models/mlx/gemma4-e2b"
 OUT_JSON = ROOT / "results" / "silicon_native_v3_sllm_report.json"
 
@@ -161,6 +163,52 @@ def run_tier1_benchmarks(work_dir: Path) -> dict[str, Any]:
                 "nll_delta_vs_donor": round(abs(nll_had - nll_ref), 4),
                 "pp512_tg128": recs_had[0] if recs_had else {},
             },
+        }
+
+    if QWEN7B_4BIT_DIR.is_dir():
+        q7_bp4_dir = work_dir / "qwen25_7b_bitplane4.sllm"
+        q7_had_dir = work_dir / "qwen25_7b_hadamard_dynamic.sllm"
+        man7_bp4 = pack_sllm_v6_bundle(QWEN7B_4BIT_DIR, q7_bp4_dir, preset="bitplane4", build_coreai_ane=False)
+        man7_had = pack_sllm_v6_bundle(QWEN7B_4BIT_DIR, q7_had_dir, preset="hadamard_dynamic", build_coreai_ane=False)
+
+        m7_ref, tok7, _ = comp.load_checkpoint_text_only(QWEN7B_4BIT_DIR)
+        comp.compile_and_bind(m7_ref, comp.compile_mlx_dir(QWEN7B_4BIT_DIR))
+        eval7_ids = list(tok7.encode(make_standard_prompt(256)))
+        eval7_arr = mx.array([eval7_ids], dtype=mx.int32)
+        nll7_4bit = float(mx.mean(nn.losses.cross_entropy(m7_ref(eval7_arr[:, :-1]).astype(mx.float32), eval7_arr[:, 1:])).item())
+        del m7_ref
+        mx.clear_cache()
+
+        m7_had, _, _ = comp.load_checkpoint_text_only(q7_had_dir)
+        comp.compile_and_bind(m7_had, comp.compile_mlx_dir(q7_had_dir))
+        nll7_had = float(mx.mean(nn.losses.cross_entropy(m7_had(eval7_arr[:, :-1]).astype(mx.float32), eval7_arr[:, 1:])).item())
+        del m7_had
+        mx.clear_cache()
+
+        q7_meta = {"id": "qwen25-7b-sllm-v6", "official_id": "Qwen/Qwen2.5-7B-Instruct", "arch": "dense_gqa", "active_params_b": 7.6}
+        bp4_7_mib = _dir_safetensors_mib(q7_bp4_dir)
+        had_7_mib = _dir_safetensors_mib(q7_had_dir)
+        recs7_bp4 = run_siliconllm_sllm_native("1N_M5_MAX", q7_meta, q7_bp4_dir, prompt_lengths=[512], max_new_tokens=128)
+        recs7_had = run_siliconllm_sllm_native("1N_M5_MAX", q7_meta, q7_had_dir, prompt_lengths=[512], max_new_tokens=128)
+        shutil.rmtree(q7_bp4_dir, ignore_errors=True)
+        shutil.rmtree(q7_had_dir, ignore_errors=True)
+
+        tg7_4b = float(recs7_bp4[0].get("decode_tok_s", 0.0)) if recs7_bp4 else 0.0
+        tg7_had = float(recs7_had[0].get("decode_tok_s", 0.0)) if recs7_had else 0.0
+        tier1["qwen25_7b_hadamard_vs_4bit"] = {
+            "bitplane4_safetensors_mib": bp4_7_mib,
+            "hadamard_safetensors_mib": had_7_mib,
+            "hadamard_effective_bits_per_param": man7_had["effective_bits_per_param"],
+            "hadamard_quantizer": man7_had.get("hadamard_quantizer"),
+            "prefused_gate_up_layers": len(man7_had.get("prefused_gate_up", {})),
+            "nll_4bit_ref": round(nll7_4bit, 4),
+            "nll_hadamard_dynamic": round(nll7_had, 4),
+            "nll_delta_vs_4bit": round(nll7_had - nll7_4bit, 4),
+            "l1_decode_4bit_tok_s": tg7_4b,
+            "l1_decode_hadamard_tok_s": tg7_had,
+            "l1_decode_speedup_vs_4bit_x": round(tg7_had / max(1e-3, tg7_4b), 3),
+            "bitplane4_pp512_tg128": recs7_bp4[0] if recs7_bp4 else {},
+            "hadamard_pp512_tg128": recs7_had[0] if recs7_had else {},
         }
 
     if GEMMA4_E2B_DIR.is_dir():

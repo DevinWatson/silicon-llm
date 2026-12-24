@@ -1054,6 +1054,10 @@ def gptq_quantize_rotated_cpp(
         dh = np.maximum(np.diag(H64).copy(), 0.0)
         diag_all[hb * block_hess : (hb + 1) * block_hess] = dh.astype(np.float32)
         mean_d = float(np.mean(dh)) + 1e-6
+        if n_samples < 2 * block_hess:
+            # Ledoit-Wolf diagonal shrinkage prevents nullspace noise amplification when n_samples < block_hess
+            shrink = min(0.85, float(block_hess) / float(max(1, n_samples) + block_hess))
+            H64 = (1.0 - shrink) * H64 + shrink * np.diag(np.where(dh > 1e-8, dh, mean_d))
         u_blk = None
         for damp in (0.015, 0.05, 0.15, 0.5, 1.0):
             try:
@@ -1160,7 +1164,7 @@ class HadamardQuantizedLinear(nn.Module):
         l_tok = int(math.prod(x.shape[:-1]))
         if (
             l_tok <= 8
-            and self.out_dims <= 512
+            and self.out_dims <= 8192
             and x.shape[-1] % 256 == 0
             and self.bits in (2, 3)
             and self.group_size == 64

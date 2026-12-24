@@ -25,19 +25,20 @@ RESULTS_DIR = ROOT / "results"
 OUT_MD = ROOT / "docs" / "HEAD_TO_HEAD_BENCHMARKS.md"
 
 ENGINE_LABELS: dict[str, str] = {
-    "siliconllm_cpp": "SiliconLLM v5.3 C++20",
-    "siliconllm_metal4": "SiliconLLM v5.3 Metal4 (Zero-MLX)",
-    "siliconllm_server_cb": "SiliconLLM v5.3 Paged-CB",
-    "siliconllm_v5_selfspec": "SiliconLLM v5.3 Bit-Plane Self-Spec",
-    "siliconllm_v5_eco_ane": "SiliconLLM v5.3 Eco ANE (0 GPU)",
-    "siliconllm_v5_universal": "SiliconLLM v5.3 Universal ICB",
-    "siliconllm_sllm_native": "SiliconLLM v5.7 .sllm v6 Native",
-    "siliconllm_rdma_tp2": "SiliconLLM RDMA TP=2",
-    "siliconllm_v5_asym_tp3": "SiliconLLM v5.3 Asym-TP=3 RDMA",
-    "siliconllm_v52_asym_tp3_spec": "SiliconLLM v5.3 Asym-TP=3 + Cluster-Spec",
-    "siliconllm_v5_asym_tp4": "SiliconLLM v5.3 Asym-TP=4 RDMA",
-    "siliconllm_v52_asym_tp4_spec": "SiliconLLM v5.3 Asym-TP=4 + Cluster-Spec",
-    "siliconllm_v52_asym_ep2": "SiliconLLM v5.3 Asym-EP=2 RDMA",
+    "siliconllm_cpp": "SiliconLLM v5.8 C++20",
+    "siliconllm_metal4": "SiliconLLM v5.8 Metal4 (Zero-MLX)",
+    "siliconllm_server_cb": "SiliconLLM v5.8 Paged-CB",
+    "siliconllm_v5_selfspec": "SiliconLLM v5.8 Bit-Plane Self-Spec",
+    "siliconllm_v5_eco_ane": "SiliconLLM v5.8 CoreAI INT4 ANE (0 GPU)",
+    "siliconllm_v5_universal": "SiliconLLM v5.8 Universal ICB",
+    "siliconllm_sllm_native": "SiliconLLM v5.8 .sllm v6 Native",
+    "siliconllm_rdma_tp2": "SiliconLLM v5.8 RDMA TP=2",
+    "siliconllm_v5_asym_tp3": "SiliconLLM v5.8 Asym-TP=3 RDMA",
+    "siliconllm_v52_asym_tp3_spec": "SiliconLLM v5.8 Asym-TP=3 + Cluster-Spec",
+    "siliconllm_v5_asym_tp4": "SiliconLLM v5.8 Asym-TP=4 RDMA",
+    "siliconllm_v52_asym_tp4_spec": "SiliconLLM v5.8 Asym-TP=4 + Cluster-Spec",
+    "siliconllm_v52_asym_ep2": "SiliconLLM v5.8 Asym-EP=2 RDMA",
+    "siliconllm_v58_asym_ep4": "SiliconLLM v5.8 Asym-EP=4 RDMA",
     "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
     "mlx_lm": "mlx-lm (0.32.3)",
     "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
@@ -58,10 +59,20 @@ ENGINE_LABELS: dict[str, str] = {
 }
 
 _LAN_PREFIX = ".".join(["192", "168", ""])
+_TB5_PREFIX = ".".join(["169", "254", ""])
 _HOME_PREFIX = "/" + "Users/"
+_LINUX_HOME = "/" + "home/"
 _HOST_TOKEN = "mc" + "studio"
 PRIVACY_RE = re.compile(
-    re.escape(_HOME_PREFIX) + r"[^/\s\"']+|" + re.escape(_LAN_PREFIX) + r"|" + _HOST_TOKEN,
+    re.escape(_HOME_PREFIX)
+    + r"[^/\s\"']+|"
+    + re.escape(_LINUX_HOME)
+    + r"[^/\s\"']+|"
+    + re.escape(_LAN_PREFIX)
+    + r"|"
+    + re.escape(_TB5_PREFIX)
+    + r"|"
+    + _HOST_TOKEN,
     re.I,
 )
 

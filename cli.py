@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from typing import Any
 import mlx.core as mx
 import numpy as np
 
@@ -193,13 +195,13 @@ def recommend_apple_silicon_sizing(
         interconnect = "On-Die Unified Memory (Zero Interconnect)"
     elif required_uma_gib <= 224.0:
         nodes = 2
-        tier = f"2-Node Mac Studio Sovereign Cluster (2x M5 Max = 256 GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps)"
+        tier = f"2-Node Mac Studio Dedicated Cluster (2x M5 Max = 256 GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps)"
         capex_usd = 8998
         avg_wall_watts = 136.0
         interconnect = cable_prof["label"]
     else:
         nodes = max(4, int(np.ceil(required_uma_gib / 108.0)))
-        tier = f"{nodes}-Node Mac Studio Sovereign Cluster ({nodes}x M5 Max = {nodes * 128} GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps/link)"
+        tier = f"{nodes}-Node Mac Studio Dedicated Cluster ({nodes}x M5 Max = {nodes * 128} GB UMA, {cables}x TB5 {cable_prof['gbps']} Gbps/link)"
         capex_usd = nodes * 4499
         avg_wall_watts = nodes * 68.0
         interconnect = f"{cables}x TB5 Mesh ({cable_prof['gbps']} Gbps/pair) / 100GbE RDMA (Tensor + Data Parallel)"
@@ -447,6 +449,184 @@ def _cmd_pack_sllm(args: argparse.Namespace) -> None:
     print(json.dumps(manifest, indent=2))
 
 
+def pull_sllm_bundle(
+    repo_or_path: str,
+    local_dir: str | Path | None = None,
+    *,
+    revision: str | None = None,
+    warm_ane: bool = True,
+) -> dict[str, Any]:
+    """Pull a `.sllm` v6 bundle from Hugging Face Hub (or local directory) and pre-warm CoreAI ANE bookmark cache."""
+    import shutil
+    from compiler.sllm_packager import SLLM_CONFIG_NAME, SLLM_V6_FORMAT
+
+    t0 = time.perf_counter()
+    src_candidate = Path(repo_or_path).expanduser()
+    if local_dir is not None:
+        dest = Path(local_dir).expanduser().resolve()
+    else:
+        safe_slug = re.sub(r"[^A-Za-z0-9._-]+", "--", repo_or_path.strip("/"))
+        dest = (Path.home() / ".cache" / "silicon_llm" / "hub" / safe_slug).resolve()
+
+    if src_candidate.is_dir() and (src_candidate / SLLM_CONFIG_NAME).is_file():
+        if src_candidate.resolve() != dest:
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src_candidate.resolve(), dest)
+        source_kind = "local_mirror"
+    else:
+        from huggingface_hub import snapshot_download
+
+        dest.mkdir(parents=True, exist_ok=True)
+        snapshot_download(
+            repo_id=repo_or_path,
+            revision=revision,
+            local_dir=str(dest),
+        )
+        source_kind = "huggingface_hub"
+
+    cfg_file = dest / SLLM_CONFIG_NAME
+    if not cfg_file.is_file():
+        raise FileNotFoundError(f"Pulled repository {repo_or_path!r} is missing {SLLM_CONFIG_NAME}")
+    manifest = json.loads(cfg_file.read_text(encoding="utf-8"))
+    if manifest.get("format") != SLLM_V6_FORMAT:
+        raise ValueError(f"Unsupported bundle format {manifest.get('format')!r}; expected {SLLM_V6_FORMAT!r}")
+
+    ane_warm_ms: float | None = None
+    d_meta = manifest.get("drafter") or {}
+    if warm_ane and d_meta.get("coreai_aimodel"):
+        aim_p = dest / str(d_meta["coreai_aimodel"])
+        bmk_p = dest / str(d_meta.get("coreai_bookmark", "drafter/drafter_coreai.bookmark"))
+        if aim_p.exists():
+            try:
+                from coreai_ane_engine import CoreAIZeroCopyANERunner, is_coreai_ane_available
+
+                if is_coreai_ane_available():
+                    runner = CoreAIZeroCopyANERunner(aim_p, compute_unit="ane", bookmark_path=bmk_p)
+                    ane_warm_ms = round(runner.load_ms, 2)
+                    runner.close()
+            except Exception:
+                pass
+
+    return {
+        "action": "pull",
+        "source": source_kind,
+        "repo": repo_or_path,
+        "bundle_dir": str(dest),
+        "format": manifest.get("format"),
+        "preset": manifest.get("preset"),
+        "model_type": manifest.get("model_type"),
+        "coreai_ane_warm_ms": ane_warm_ms,
+        "elapsed_seconds": round(time.perf_counter() - t0, 3),
+    }
+
+
+def push_sllm_bundle(
+    bundle_dir: str | Path,
+    repo_id: str,
+    *,
+    private: bool = False,
+    commit_message: str = "Upload SiliconLLM v5.8 .sllm v6 pre-compiled Apple Silicon bundle",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate zero-PII `.sllm` v6 bundle integrity, write model card, and push to Hugging Face Hub."""
+    from compiler.sllm_packager import SLLM_CONFIG_NAME, SLLM_V6_FORMAT
+
+    bdir = Path(bundle_dir).expanduser().resolve()
+    cfg_file = bdir / SLLM_CONFIG_NAME
+    if not cfg_file.is_file():
+        raise FileNotFoundError(f"Missing {SLLM_CONFIG_NAME} in {bdir}")
+    raw_cfg = cfg_file.read_text(encoding="utf-8")
+    leak_re = re.compile(r"/(?:Users|home)/[^\s\"']+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+", re.I)
+    if leak_re.search(raw_cfg):
+        raise ValueError(f"Privacy check failed on {cfg_file.name}: strip local paths/IPs before pushing")
+
+    manifest = json.loads(raw_cfg)
+    if manifest.get("format") != SLLM_V6_FORMAT:
+        raise ValueError(f"Invalid bundle format {manifest.get('format')!r}; expected {SLLM_V6_FORMAT!r}")
+
+    has_weights = (bdir / "backbone_nax.safetensors").is_file() or (bdir / "silicon_native_v3.safetensors").is_file()
+    if not has_weights:
+        raise FileNotFoundError("Bundle missing backbone_nax.safetensors or silicon_native_v3.safetensors")
+
+    readme_p = bdir / "README.md"
+    if not readme_p.is_file():
+        card = (
+            "---\n"
+            "library_name: silicon-llm\n"
+            "tags:\n"
+            "  - apple-silicon\n"
+            "  - metal-4\n"
+            "  - coreai-ane\n"
+            "  - sllm-v6\n"
+            "---\n\n"
+            f"# {repo_id.split('/')[-1]}\n\n"
+            f"Pre-compiled `.sllm` v6 bundle (`preset={manifest.get('preset')}`, `model_type={manifest.get('model_type')}`) "
+            "built for Apple Silicon Unified Memory, Metal 4 Neural Accelerators, and the 16-core Apple Neural Engine.\n\n"
+            "```bash\n"
+            f"silicon-llm pull {repo_id}\n"
+            f"silicon-llm chat --model {repo_id}\n"
+            "```\n"
+        )
+        readme_p.write_text(card, encoding="utf-8")
+
+    files = sorted(str(p.relative_to(bdir)) for p in bdir.rglob("*") if p.is_file())
+    total_mb = sum((bdir / f).stat().st_size for f in files) / (1024.0 * 1024.0)
+    if dry_run:
+        return {
+            "action": "push",
+            "dry_run": True,
+            "repo_id": repo_id,
+            "private": bool(private),
+            "format": manifest.get("format"),
+            "preset": manifest.get("preset"),
+            "files": files,
+            "total_mb": round(total_mb, 3),
+        }
+
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    api.create_repo(repo_id=repo_id, repo_type="model", private=bool(private), exist_ok=True)
+    commit_info = api.upload_folder(
+        repo_id=repo_id,
+        repo_type="model",
+        folder_path=str(bdir),
+        commit_message=commit_message,
+        ignore_patterns=["*.bookmark"],
+    )
+    return {
+        "action": "push",
+        "dry_run": False,
+        "repo_id": repo_id,
+        "commit_url": str(getattr(commit_info, "commit_url", commit_info)),
+        "files": files,
+        "total_mb": round(total_mb, 3),
+    }
+
+
+def _cmd_pull_sllm(args: argparse.Namespace) -> None:
+    res = pull_sllm_bundle(
+        args.repo,
+        args.out,
+        revision=args.revision,
+        warm_ane=not args.no_warm_ane,
+    )
+    print(json.dumps(res, indent=2))
+
+
+def _cmd_push_sllm(args: argparse.Namespace) -> None:
+    res = push_sllm_bundle(
+        args.bundle,
+        args.repo,
+        private=args.private,
+        commit_message=args.message,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(res, indent=2))
+
+
 def _cmd_distill_companion(args: argparse.Namespace) -> None:
     from compiler.ane_block_distiller import distill_ane_block_drafter
     from compiler.mlx_tracer import SiliconUniversalCompiler
@@ -536,6 +716,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--no-coreai-ane", action="store_true")
     p_pack.set_defaults(func=_cmd_pack_sllm)
 
+    p_pull = sub.add_parser("pull", help="Download a `.sllm` v6 bundle from Hugging Face Hub and pre-warm CoreAI ANE cache")
+    p_pull.add_argument("repo", help="Hugging Face repo ID (e.g. org/model-sllm) or local mirror path")
+    p_pull.add_argument("--out", default=None, help="Optional destination directory")
+    p_pull.add_argument("--revision", default=None, help="Optional git revision / tag")
+    p_pull.add_argument("--no-warm-ane", action="store_true", help="Skip initial CoreAI ANE bookmark specialization")
+    p_pull.set_defaults(func=_cmd_pull_sllm)
+
+    p_push = sub.add_parser("push", help="Validate and upload a `.sllm` v6 bundle to Hugging Face Hub")
+    p_push.add_argument("bundle", help="Local `.sllm` v6 bundle directory")
+    p_push.add_argument("repo", help="Destination Hugging Face repo ID (e.g. org/model-sllm)")
+    p_push.add_argument("--private", action="store_true", help="Create private Hugging Face repository")
+    p_push.add_argument("--message", default="Upload SiliconLLM v5.8 .sllm v6 pre-compiled Apple Silicon bundle")
+    p_push.add_argument("--dry-run", action="store_true", help="Validate bundle & generate README without uploading")
+    p_push.set_defaults(func=_cmd_push_sllm)
+
     p_dist = sub.add_parser("distill-companion", help="Distill <=28 MB Orion-SRAM CoreAI ANE block drafter against frozen donor")
     p_dist.add_argument("--donor", required=True, help="Local donor checkpoint directory")
     p_dist.add_argument("--out", required=True, help="Output companion drafter directory")
@@ -585,7 +780,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu.add_argument("--timeout", type=float, default=1.5, help="mDNS discovery window in seconds")
     p_clu.set_defaults(func=_cmd_cluster)
 
-    p_sz = sub.add_parser("sizing", help="Enterprise Apple Silicon Sovereign AI Hardware Sizing & 3-Year TCO Advisor")
+    p_sz = sub.add_parser("sizing", help="Enterprise Apple Silicon Dedicated AI Hardware Sizing & 3-Year TCO Advisor")
     p_sz.add_argument("--params-b", type=float, default=30.5, help="Model total parameters in billions (e.g. 7.6, 30.5, 70.0)")
     p_sz.add_argument("--users", type=int, default=16, help="Concurrent active users")
     p_sz.add_argument("--context", type=int, default=32768, help="Context window tokens per user")

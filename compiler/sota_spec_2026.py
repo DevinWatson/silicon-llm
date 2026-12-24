@@ -148,7 +148,14 @@ class FRSpecShortlistHead:
         self._s_full = scales
         self._b_full = biases
 
-        hot_np = build_fr_spec_vocab_ranking(self.vocab_size, source_dir=source_dir, shortlist_size=self.shortlist_size)
+        hot_np_full = build_fr_spec_vocab_ranking(
+            self.vocab_size,
+            source_dir=source_dir,
+            shortlist_size=min(self.vocab_size, self.shortlist_size + 256),
+        )
+        hot_np = hot_np_full[: self.shortlist_size]
+        self._tail_pool = [int(x) for x in hot_np_full[self.shortlist_size :].tolist()]
+        self._overlay_cap = min(128, len(self._tail_pool))
         self._hot_set = set(int(x) for x in hot_np.tolist())
         self.hot_ids = mx.array(hot_np, dtype=mx.int32)
 
@@ -172,79 +179,80 @@ class FRSpecShortlistHead:
         self._extra_b: mx.array | None = None
         self._extra_wt: mx.array | None = None
 
+        self._merged_ids: mx.array = self.hot_ids
+        self._merged_w: mx.array | None = self.hot_w
+        self._merged_s: mx.array | None = self.hot_s
+        self._merged_b: mx.array | None = self.hot_b
+        self._merged_wt: mx.array | None = self._hot_wt
+
     @property
     def compression_ratio(self) -> float:
         return float(self.vocab_size) / float(max(1, self.shortlist_size))
 
     def bind_prompt_tokens(self, prompt_ids: list[int], max_extra: int = 1024) -> int:
-        """Union unique prompt token IDs not already in `hot_ids` (`0.0 ms` if all covered!)."""
-        missing = sorted({int(t) for t in prompt_ids if 0 <= int(t) < self.vocab_size and int(t) not in self._hot_set})[
-            :max_extra
-        ]
-        if not missing:
+        """Union unique prompt token IDs not already in `hot_ids` into ONE fixed-shape NAX-aligned shortlist QMM."""
+        missing_set = {int(t) for t in prompt_ids if 0 <= int(t) < self.vocab_size and int(t) not in self._hot_set}
+        missing = sorted(missing_set)[:max_extra]
+        target_ext = (
+            0
+            if not missing
+            else (self._overlay_cap if len(missing) <= self._overlay_cap else ((len(missing) + 127) // 128) * 128)
+        )
+        if target_ext == 0:
             self._extra_ids = None
             self._extra_w = None
+            self._extra_s = None
+            self._extra_b = None
             self._extra_wt = None
+            self._merged_ids = self.hot_ids
+            self._merged_w = self.hot_w
+            self._merged_s = self.hot_s
+            self._merged_b = self.hot_b
+            self._merged_wt = self._hot_wt
             return 0
-        idx_arr = mx.array(missing, dtype=mx.int32)
+        padded = list(missing)
+        if len(padded) < target_ext:
+            for tid in self._tail_pool:
+                if tid not in missing_set:
+                    padded.append(tid)
+                    if len(padded) >= target_ext:
+                        break
+        idx_arr = mx.array(padded, dtype=mx.int32)
         self._extra_ids = idx_arr
+        self._merged_ids = mx.contiguous(mx.concatenate([self.hot_ids, idx_arr], axis=0))
         if self.is_quant:
             assert self._s_full is not None and self._b_full is not None
+            assert self.hot_w is not None and self.hot_s is not None and self.hot_b is not None
             self._extra_w = mx.contiguous(self._w_full[idx_arr])
             self._extra_s = mx.contiguous(self._s_full[idx_arr])
             self._extra_b = mx.contiguous(self._b_full[idx_arr])
-            mx.eval(idx_arr, self._extra_w, self._extra_s, self._extra_b)
+            self._merged_w = mx.contiguous(mx.concatenate([self.hot_w, self._extra_w], axis=0))
+            self._merged_s = mx.contiguous(mx.concatenate([self.hot_s, self._extra_s], axis=0))
+            self._merged_b = mx.contiguous(mx.concatenate([self.hot_b, self._extra_b], axis=0))
+            mx.eval(idx_arr, self._merged_ids, self._merged_w, self._merged_s, self._merged_b)
         else:
+            assert self._hot_wt is not None
             self._extra_wt = mx.contiguous(self._w_full[idx_arr].astype(self.act_dtype).T)
-            mx.eval(idx_arr, self._extra_wt)
+            self._merged_wt = mx.contiguous(mx.concatenate([self._hot_wt, self._extra_wt], axis=1))
+            mx.eval(idx_arr, self._merged_ids, self._merged_wt)
         return len(missing)
 
     def project_shortlist(self, h: mx.array) -> tuple[mx.array, mx.array]:
-        """Return `(logits_short, token_ids_short)` over `hot_ids (+ prompt_extra)`."""
+        """Return `(logits_short, token_ids_short)` over `hot_ids ∪ prompt_extra` in ONE QMM dispatch."""
         if self.is_quant:
             logits = mx.quantized_matmul(
-                h, self.hot_w, self.hot_s, self.hot_b,
+                h, self._merged_w, self._merged_s, self._merged_b,
                 transpose=True, group_size=self.group_size, bits=self.bits,
             )
-            if self._extra_ids is not None and self._extra_w is not None:
-                ext = mx.quantized_matmul(
-                    h, self._extra_w, self._extra_s, self._extra_b,
-                    transpose=True, group_size=self.group_size, bits=self.bits,
-                )
-                return mx.concatenate([logits, ext], axis=-1), mx.concatenate([self.hot_ids, self._extra_ids], axis=0)
-            return logits, self.hot_ids
-
-        logits = h.astype(self.act_dtype) @ self._hot_wt
-        if self._extra_ids is not None and self._extra_wt is not None:
-            ext = h.astype(self.act_dtype) @ self._extra_wt
-            return mx.concatenate([logits, ext], axis=-1), mx.concatenate([self.hot_ids, self._extra_ids], axis=0)
-        return logits, self.hot_ids
+            return logits, self._merged_ids
+        logits = h.astype(self.act_dtype) @ self._merged_wt
+        return logits, self._merged_ids
 
     def argmax_tokens(self, h: mx.array) -> mx.array:
-        """Compute exact top-1 token ID in `0..vocab_size-1` across the `FR-Spec` shortlist on GPU."""
-        if self.is_quant:
-            hot_logits = mx.quantized_matmul(
-                h, self.hot_w, self.hot_s, self.hot_b,
-                transpose=True, group_size=self.group_size, bits=self.bits,
-            )
-        else:
-            hot_logits = h.astype(self.act_dtype) @ self._hot_wt
-
-        hot_col = mx.argmax(hot_logits, axis=-1).astype(mx.int32)
-        hot_tok = self.hot_ids[hot_col]
-        if self._extra_ids is None:
-            return hot_tok
-
-        if self.is_quant:
-            ext_logits = mx.quantized_matmul(
-                h, self._extra_w, self._extra_s, self._extra_b,
-                transpose=True, group_size=self.group_size, bits=self.bits,
-            )
-        else:
-            ext_logits = h.astype(self.act_dtype) @ self._extra_wt
-        ext_col = mx.argmax(ext_logits, axis=-1).astype(mx.int32)
-        ext_tok = self._extra_ids[ext_col]
-        return mx.where(mx.max(ext_logits, axis=-1) > mx.max(hot_logits, axis=-1), ext_tok, hot_tok)
+        """Compute exact top-1 token ID in `0..vocab_size-1` across the merged `FR-Spec` shortlist in ONE QMM."""
+        logits, sl_ids = self.project_shortlist(h)
+        best_col = mx.argmax(logits, axis=-1).astype(mx.int32)
+        return sl_ids[best_col]
 
 
 # =============================================================================
@@ -530,100 +538,89 @@ class SaguaroSSDEngine:
         self.recycler = recycler
         self.ane_scorer = ane_scorer
         self.max_fanout_branches = max(2, int(max_fanout_branches))
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="silicon-saguaro-ssd")
-        self._pending_fut: Future[dict[tuple[int, int], list[int]]] | None = None
         self._last_cache: dict[tuple[int, int], list[int]] = {}
+        self._inc_quad: dict[tuple[int, int, int, int], int] = {}
+        self._inc_pos: int = 0
         self.fanout_rounds = 0
         self.cache_hits = 0
         self.ane_assist_calls = 0
-        self._lock = threading.Lock()
+
+    def _sync_incremental_quads(self) -> None:
+        toks = self.sam.tokens
+        n_t = len(toks)
+        if n_t < self._inc_pos:
+            self._inc_quad.clear()
+            self._inc_pos = 0
+        for i in range(max(0, self._inc_pos - 4), n_t - 4):
+            self._inc_quad[(toks[i], toks[i + 1], toks[i + 2], toks[i + 3])] = toks[i + 4]
+        self._inc_pos = n_t
 
     def launch_async_fanout(
         self,
         verify_tokens: list[int],
-        max_next_k: int = 4,
+        max_next_k: int = 5,
         eos_ids: set[int] | None = None,
     ) -> None:
-        """Launch parallel fan-out drafting concurrently with GPU verification of `verify_tokens` (`[cur_tok, d_0, ..., d_{K-1}]`)."""
+        """Build O(1) incremental geometric fan-out over `verify_tokens` (`[cur_tok, d_0, ..., d_{K-1}]`) in `< 6 µs` (`0` GIL thread churn) while the 40-Core GPU executes target verification."""
+        self.fanout_rounds += 1
         v_copy = [int(t) for t in verify_tokens]
-        hist_tail = list(self.sam.tokens[-48:])
+        if not v_copy:
+            self._last_cache = {}
+            return
+        self._sync_incremental_quads()
+        hist_tail = list(self.sam.tokens[-16:])
         eos = set(eos_ids or ())
 
-        def _worker() -> dict[tuple[int, int], list[int]]:
-            fan: dict[tuple[int, int], list[int]] = {}
-            # Optional CoreAI 16-Core ANE auxiliary feature/token scoring (`0` GPU dispatches!)
-            if self.ane_scorer is not None and v_copy:
-                try:
-                    probe = np.asarray(v_copy[: min(8, len(v_copy))], dtype=np.float32)
-                    _ = self.ane_scorer(probe)
-                    self.ane_assist_calls += 1
-                except Exception:
-                    pass
+        if self.ane_scorer is not None:
+            try:
+                probe = np.asarray(v_copy[: min(8, len(v_copy))], dtype=np.float32)
+                _ = self.ane_scorer(probe)
+                self.ane_assist_calls += 1
+            except Exception:
+                pass
 
-            # Build geometric fan-out for each acceptance prefix `a = 0 .. len(v_copy) - 1`:
-            # If `a` drafts are accepted and bonus/correction token `emitted` is produced,
-            # pre-compute continuations for the modal `emitted` candidates from recycler + local suffix table!
-            local_quad: dict[tuple[int, int, int, int], int] = {}
-            for i in range(len(hist_tail) - 4):
-                local_quad[(hist_tail[i], hist_tail[i + 1], hist_tail[i + 2], hist_tail[i + 3])] = hist_tail[i + 4]
+        fan: dict[tuple[int, int], list[int]] = {}
+        n_v = len(v_copy)
+        branches = 0
+        order = [n_v - 1, 0] + [i for i in range(1, n_v - 1)] if n_v > 1 else [0]
+        for a in order:
+            if branches >= self.max_fanout_branches:
+                break
+            prefix_tok = v_copy[a]
+            prev_tok = v_copy[a - 1] if a > 0 else (hist_tail[-2] if len(hist_tail) >= 2 else -1)
+            cands: list[int] = []
+            if a + 1 < n_v:
+                cands.append(v_copy[a + 1])
+            rec_1 = self.recycler.draft_chain(prefix_tok, prev_tok=prev_tok, max_k=1, min_conf=1, eos_ids=eos)
+            if rec_1 and rec_1[0] not in cands:
+                cands.append(rec_1[0])
 
-            n_v = len(v_copy)
-            branches = 0
-            # Prioritize modal outcomes: full-accept (`a = n_v - 1`), 0-accept (`a = 0`), then intermediate `a`
-            order = [n_v - 1, 0] + [i for i in range(1, n_v - 1)] if n_v > 1 else [0]
-            for a in order:
-                if branches >= self.max_fanout_branches:
-                    break
-                prefix_tok = v_copy[a]
-                prev_tok = v_copy[a - 1] if a > 0 else (hist_tail[-2] if len(hist_tail) >= 2 else -1)
-                # Modal emitted token at slot `a`: recycler's top-1 prediction for `prefix_tok` (or next draft `v_copy[a+1]`)
-                cands: list[int] = []
-                if a + 1 < n_v:
-                    cands.append(v_copy[a + 1])
-                rec_1 = self.recycler.draft_chain(prefix_tok, prev_tok=prev_tok, max_k=1, min_conf=1, eos_ids=eos)
-                if rec_1 and rec_1[0] not in cands:
-                    cands.append(rec_1[0])
-
-                for em in cands:
-                    if em in eos:
-                        continue
-                    # Draft continuation after `[..., prefix_tok, em]`
-                    chain = self.recycler.draft_chain(em, prev_tok=prefix_tok, max_k=max_next_k, min_conf=2, eos_ids=eos)
-                    if not chain:
-                        # Check 4-gram continuation over `hist_tail + v_copy[1:a+1] + [em]`
-                        seq = hist_tail + v_copy[1 : a + 1] + [em]
-                        if len(seq) >= 4:
-                            q0, q1, q2, q3 = seq[-4], seq[-3], seq[-2], seq[-1]
-                            tmp: list[int] = []
-                            for _ in range(max_next_k):
-                                nd = local_quad.get((q0, q1, q2, q3))
-                                if nd is None or nd in eos:
-                                    break
-                                tmp.append(nd)
-                                q0, q1, q2, q3 = q1, q2, q3, nd
+            for em in cands:
+                if em in eos:
+                    continue
+                chain = self.recycler.draft_chain(em, prev_tok=prefix_tok, max_k=max_next_k, min_conf=2, eos_ids=eos)
+                if len(chain) < 2:
+                    seq = hist_tail + v_copy[1 : a + 1] + [em]
+                    if len(seq) >= 4:
+                        q0, q1, q2, q3 = seq[-4], seq[-3], seq[-2], seq[-1]
+                        tmp: list[int] = []
+                        for _ in range(max_next_k):
+                            nd = self._inc_quad.get((q0, q1, q2, q3))
+                            if nd is None or nd in eos:
+                                break
+                            tmp.append(nd)
+                            q0, q1, q2, q3 = q1, q2, q3, nd
+                        if len(tmp) >= 2:
                             chain = tmp
-                    if chain:
-                        fan[(a, em)] = chain
-                        branches += 1
-                        if branches >= self.max_fanout_branches:
-                            break
-            return fan
-
-        with self._lock:
-            self.fanout_rounds += 1
-            self._pending_fut = self._pool.submit(_worker)
+                if len(chain) >= 2:
+                    fan[(a, em)] = chain
+                    branches += 1
+                    if branches >= self.max_fanout_branches:
+                        break
+        self._last_cache = fan
 
     def lookup(self, accepted_count: int, emitted_last_tok: int) -> list[int]:
         """Retrieve O(1) pre-computed next draft block for `(accepted_count, emitted_last_tok)`."""
-        fut: Future[dict[tuple[int, int], list[int]]] | None = None
-        with self._lock:
-            fut = self._pending_fut
-            self._pending_fut = None
-        if fut is not None:
-            try:
-                self._last_cache = fut.result(timeout=0.005)
-            except Exception:
-                self._last_cache = {}
         hit = self._last_cache.get((int(accepted_count), int(emitted_last_tok)))
         if hit:
             self.cache_hits += 1
@@ -639,7 +636,7 @@ class SaguaroSSDEngine:
         }
 
     def close(self) -> None:
-        self._pool.shutdown(wait=False)
+        self._last_cache.clear()
 
 
 # =============================================================================

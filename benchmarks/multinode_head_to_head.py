@@ -50,6 +50,7 @@ from telemetry_wrap import (
 RESULTS_PATH = ROOT / "results" / "head_to_head_multinode.json"
 MODELS_CACHE = Path.home() / ".cache" / "huggingface" / "silicon_llm_models"
 COMP_CACHE = Path.home() / ".cache" / "huggingface" / "competitor_bench_models" / "mlx"
+COMP_GGUF_CACHE = Path.home() / ".cache" / "huggingface" / "competitor_bench_models" / "gguf"
 PY_SILICON = str(ROOT.parent / "post_llm" / ".venv" / "bin" / "python")
 MLX_LAUNCH = str(ROOT.parent / "post_llm" / ".venv" / "bin" / "mlx.launch")
 PY_MLX_LATEST = str(ROOT.parent / "competitors" / "venvs" / "mlx_latest" / "bin" / "python")
@@ -59,6 +60,7 @@ MLX_LAUNCH_VLM = str(ROOT.parent / "competitors" / "venvs" / "exo" / "bin" / "ml
 MLX_VLM_MODELS = {
     "hydra-1-flash",
     "inkling2-small",
+    "nemochonk-95b-a7b",
 }
 MLX_LATEST_MODELS = {
     "hydra-1-flash",
@@ -93,6 +95,148 @@ def _default_draft_model_path(model_id: str, override: str | None = None) -> Pat
         p = MODELS_CACHE / "Qwen3-0.6B-4bit"
         return p if p.exists() else None
     return None
+
+
+def _load_glm5_selective_stage(
+    mpath: Path,
+    my_start: int,
+    my_end: int,
+    *,
+    is_first: bool,
+    is_last: bool,
+) -> tuple[Any, Any]:
+    """Load strictly owned `layers[my_start:my_end]` of a multi-shard `Glm5Next` checkpoint (`0` non-owned shard allocations)."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx_vlm.models.glm5_next import language as _glm5_lang
+    from mlx_vlm.models.glm5_next.config import TextConfig
+    from mlx_vlm.models.glm5_next.language import LanguageModel
+    from transformers import AutoTokenizer
+
+    if not getattr(_glm5_lang, "_siliconllm_fast_spa_patched", False):
+        _orig_spa = _glm5_lang._sparse_prefill_attention
+
+        def _siliconllm_fast_sparse_prefill_attention(
+            q: Any, k: Any, v: Any, indices: Any, scale: float, chunk_size: int = 8, use_kernel: bool = True
+        ) -> Any:
+            if use_kernel:
+                out_k = _glm5_lang.indexed_sparse_attention(q, k, v, indices, scale)
+                if out_k is not None:
+                    return out_k
+            batch, heads, q_length, dim = q.shape
+            kv_length = int(k.shape[2])
+            topk_w = int(indices.shape[-1])
+            # When kv_length <= index_topk (e.g. <= 2048), Glm5NextIndexer selects all causal keys [0..pos_q];
+            # hardware FlashSDPA avoids materializing +32.7 GiB of dummy -1 padded gather tensors (25x faster).
+            if kv_length <= min(topk_w, 2048):
+                pos_q = (kv_length - q_length) + mx.arange(q_length)[:, None]
+                pos_k = mx.arange(kv_length)[None, :]
+                causal_m = (pos_k <= pos_q)[None, None, :, :]
+                return mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, mask=causal_m)
+            # For kv_length > index_topk, evaluate each query tile immediately so lazy MLX never stacks tiles.
+            outputs = []
+            for start in range(0, q_length, chunk_size):
+                end = min(start + chunk_size, q_length)
+                tile = _orig_spa(q[:, :, start:end], k, v, indices[:, start:end], scale, chunk_size=chunk_size, use_kernel=False)
+                mx.eval(tile)
+                outputs.append(tile)
+            return mx.concatenate(outputs, axis=2)
+
+        _glm5_lang._sparse_prefill_attention = _siliconllm_fast_sparse_prefill_attention
+        _glm5_lang._siliconllm_fast_spa_patched = True
+
+    cfg = json.loads((mpath / "config.json").read_text(encoding="utf-8"))
+    tcfg_d = dict(cfg["text_config"])
+    q_cfg = cfg.get("quantization") or tcfg_d.get("quantization") or {}
+    wmap = json.loads((mpath / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
+    wmap_scales = {k[: -len(".scales")] for k in wmap if k.endswith(".scales")}
+
+    lm = LanguageModel(TextConfig.from_dict(tcfg_d))
+
+    def _q_pred(p: str, m: Any) -> Any:
+        if not hasattr(m, "to_quantized"):
+            return False
+        fk = f"language_model.{p}"
+        if p.startswith("model.layers."):
+            l_i = int(p.split(".")[2])
+            if not (my_start <= l_i < my_end):
+                return False
+        elif p.startswith("model.embed_tokens"):
+            if not is_first:
+                return False
+        elif p.startswith("lm_head") or p.startswith("model.norm"):
+            if not is_last:
+                return False
+        if fk in q_cfg:
+            return q_cfg[fk]
+        return fk in wmap_scales
+
+    if q_cfg:
+        nn.quantize(
+            lm,
+            group_size=int(q_cfg.get("group_size", 64)),
+            bits=int(q_cfg.get("bits", 4)),
+            class_predicate=_q_pred,
+        )
+
+    lm.model.layers = lm.model.layers[my_start:my_end]
+    lm.model.config.num_hidden_layers = my_end - my_start
+    if not is_first:
+        lm.model.embed_tokens = nn.Identity()
+    if not is_last:
+        lm.model.norm = nn.Identity()
+        lm.lm_head = nn.Identity()
+
+    wanted: dict[str, list[tuple[str, str]]] = {}
+    for k, fname in wmap.items():
+        if not k.startswith("language_model."):
+            continue
+        sub_k = k[len("language_model.") :]
+        if sub_k.startswith("model.layers."):
+            parts = sub_k.split(".")
+            l_i = int(parts[2])
+            if my_start <= l_i < my_end:
+                nk = ".".join(["model", "layers", str(l_i - my_start)] + parts[3:])
+                wanted.setdefault(fname, []).append((k, nk))
+        elif is_first and sub_k.startswith("model.embed_tokens."):
+            wanted.setdefault(fname, []).append((k, sub_k))
+        elif is_last and (sub_k.startswith("model.norm.") or sub_k.startswith("lm_head.")):
+            wanted.setdefault(fname, []).append((k, sub_k))
+
+    loaded: list[tuple[str, Any]] = []
+    for fname, pairs in sorted(wanted.items()):
+        shard = mx.load(str(mpath / fname))
+        shard_pairs = [(nk, shard[ok]) for ok, nk in pairs]
+        mx.eval(*(t for _, t in shard_pairs))
+        loaded.extend(shard_pairs)
+        del shard, shard_pairs
+    lm.load_weights(loaded, strict=True)
+    del loaded
+    mx.eval(lm.parameters())
+    gc.collect()
+    mx.clear_cache()
+    tok = AutoTokenizer.from_pretrained(str(mpath), trust_remote_code=True)
+    return lm, tok
+
+
+def _configure_giant_stage_residency() -> int:
+    """Configure safe Metal BufferCache and node-aware wired ceiling so weights stay resident with ample XNU headroom."""
+    import mlx.core as mx
+    import psutil
+
+    tot_ram = int(psutil.virtual_memory().total)
+    is_large_uma = tot_ram >= int(96 * 1024**3)
+    if hasattr(mx, "set_cache_limit"):
+        mx.set_cache_limit(int(1536 * 1024**2) if is_large_uma else int(1024 * 1024**2))
+    if not hasattr(mx, "set_wired_limit"):
+        return 0
+    # On 128 GiB nodes wire <=45% (~57.6 GiB); on 48 GiB headless M5 Pro nodes wire 68% (~32.6 GiB) so 28 GiB stages stay wired with >15 GiB unwired XNU headroom.
+    target = int(tot_ram * (0.45 if is_large_uma else 0.68))
+    try:
+        mx.set_wired_limit(target)
+    except Exception:
+        return 0
+    return target
 
 
 def _load_model_text_only(mpath: Path, lazy: bool = True) -> tuple[Any, Any]:
@@ -151,6 +295,7 @@ def _model_path(model_id: str) -> Path:
         "qwen3-30b-a3b": MODELS_CACHE / "Qwen3-30B-A3B-4bit",
         "qwen3-235b-a22b": MODELS_CACHE / "Qwen3-235B-A22B-4bit",
         "hydra-1-flash": COMP_CACHE / "hydra-1-flash",
+        "nemochonk-95b-a7b": COMP_GGUF_CACHE / "nemochonk-95b-a7b",
         "deepseek-v41-flash": COMP_CACHE / "deepseek-v41-flash",
         "inkling2-small": COMP_CACHE / "inkling2-small",
         "gpt-oss-120b": COMP_CACHE / "gpt-oss-120b",
@@ -218,13 +363,13 @@ def worker_tp2(args: argparse.Namespace) -> None:
         _shard_model_tp2,
     )
 
-    is_giant_ep = args.engine == "siliconllm_v52_asym_ep2" or args.model in (
+    is_giant_ep = args.engine in ("siliconllm_v52_asym_ep2", "siliconllm_v58_asym_ep4") or args.model in (
         "hydra-1-flash",
+        "nemochonk-95b-a7b",
         "deepseek-v41-flash",
     )
     if is_giant_ep:
-        if hasattr(mx, "set_cache_limit"):
-            mx.set_cache_limit(256 * 1024 * 1024)
+        _configure_giant_stage_residency()
     else:
         _enable_metal_wired_residency()
     mx_grp = mx.distributed.init()
@@ -351,8 +496,131 @@ def worker_tp2(args: argparse.Namespace) -> None:
             print("__MULTI_JSON__" + json.dumps(rows), flush=True)
         return
 
-    # SiliconLLM v5.2 Asym-EP=2 for giant MLA+MoE models (e.g. hydra-1-flash, deepseek-v41-flash)
+    # SiliconLLM v5.2/v5.8 Asym-EP / Selective-UMA-Stage for giant MLA+MoE & GGUF models (e.g. hydra-1-flash, nemochonk-95b-a7b)
     if args.engine == "siliconllm_v52_asym_ep2":
+        if args.model == "hydra-1-flash":
+            from mlx_vlm.models.glm5_next.language import create_ssm_mask, linear
+
+            # Desktop Rank 0 loads layers [0..19) (64.8 GiB < 66 GiB wired / 80 GiB guard);
+            # headless Rank 1 loads [19..45) (103.6 GiB < 108.9 GiB wired / 119.8 GiB free)
+            stage_counts = [19, 26]
+            my_st = 0 if rank == 0 else 19
+            my_en = 19 if rank == 0 else 45
+            model, tok = _load_glm5_selective_stage(
+                mpath, my_st, my_en, is_first=(rank == 0), is_last=(rank == 1)
+            )
+            gc.collect()
+            cold_ms = (time.perf_counter() - t0) * 1000.0
+            hc_m = int(model.model.config.hc_mult)
+            hid_d = int(model.model.config.hidden_size)
+
+            def _pp2_step(x_toks: mx.array, caches: list[Any], s_len: int) -> mx.array:
+                eval_stride = 9 if s_len > 1 else 14
+                if rank == 0:
+                    h0 = model.model.embed_tokens(x_toks)
+                    h = mx.repeat(h0[:, :, None], hc_m, axis=2)
+                    for li, (ly, c) in enumerate(zip(model.model.layers, caches)):
+                        l_m = create_ssm_mask(h[:, :, 0], c) if ly.block_type == "linear_attention" and c is not None else None
+                        h, _ = ly(h, l_m, c, None)
+                        if (li + 1) % eval_stride == 0:
+                            mx.eval(h)
+                    h_xfer = mx.distributed.all_sum(mx.contiguous(h.astype(mx.bfloat16)), group=mx_grp)
+                    mx.eval(h_xfer)
+                    return mx.distributed.all_sum(mx.zeros((1,), dtype=mx.int32), group=mx_grp)
+                else:
+                    h = mx.distributed.all_sum(
+                        mx.zeros((1, s_len, hc_m, hid_d), dtype=mx.bfloat16), group=mx_grp
+                    )
+                    mx.eval(h)
+                    for li, (ly, c) in enumerate(zip(model.model.layers, caches)):
+                        l_m = create_ssm_mask(h[:, :, 0], c) if ly.block_type == "linear_attention" and c is not None else None
+                        h, _ = ly(h, l_m, c, None)
+                        if (li + 1) % eval_stride == 0:
+                            mx.eval(h)
+                    h_norm = model.model.norm(h.mean(axis=2))[:, -1:, :]
+                    logits = linear(model.lm_head, h_norm)
+                    nxt = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
+                    return mx.distributed.all_sum(nxt, group=mx_grp)
+
+            def _gen_pp2_glm5(prompt_ids: list[int], n_gen: int) -> tuple[list[int], float, list[float]]:
+                caches = model.make_cache()
+                ts = time.perf_counter()
+                chunk_sz = 128
+                cur_a = None
+                for st_i in range(0, len(prompt_ids), chunk_sz):
+                    sub = prompt_ids[st_i : st_i + chunk_sz]
+                    x_c = mx.array([sub], dtype=mx.int32)
+                    cur_a = _pp2_step(x_c, caches, len(sub))
+                    mx.eval(cur_a)
+                assert cur_a is not None
+                ft = int(cur_a[0].item())
+                t_first = time.perf_counter()
+                out = [ft]
+                times = [t_first]
+                for _ in range(1, n_gen):
+                    cur_a = _pp2_step(cur_a.reshape(1, 1), caches, 1)
+                    tid = int(cur_a[0].item())
+                    times.append(time.perf_counter())
+                    out.append(tid)
+                del caches
+                gc.collect()
+                return out, (t_first - ts) * 1000.0, times
+
+            warm_ids = list(tok.encode("Warmup SiliconLLM v5.8 2N TB5 RDMA Glm5Next."))
+            _ = _gen_pp2_glm5(warm_ids[:24], 4)
+            mx.synchronize()
+
+            rows = []
+            with IOReportMonitor() as mon:
+                for plen in prompt_lens:
+                    prompt = make_standard_prompt(plen)
+                    ids = list(tok.encode(prompt))
+                    _ = mx.distributed.all_sum(mx.array([1.0], dtype=mx.float32), group=mx_grp)
+                    mx.eval(_)
+                    mon.begin()
+                    out_ids, ttft_ms, tok_times = _gen_pp2_glm5(ids, max_new)
+                    mx.synchronize()
+                    tel = mon.end(generated_tokens=len(out_ids))
+                    g_sum = float(mx.distributed.all_sum(mx.array([float(tel["gpu_watts"])], dtype=mx.float32), group=mx_grp).item())
+                    p_sum = float(mx.distributed.all_sum(mx.array([float(tel["package_watts"])], dtype=mx.float32), group=mx_grp).item())
+                    r_sum = float(mx.distributed.all_sum(mx.array([float(tel["peak_rss_mib"])], dtype=mx.float32), group=mx_grp).item())
+                    sw_sum = int(mx.distributed.all_sum(mx.array([float(tel["swapouts_delta"])], dtype=mx.float32), group=mx_grp).item())
+                    if rank == 0:
+                        dec_s = max(1e-6, tok_times[-1] - tok_times[0]) if len(tok_times) > 1 else 1e-6
+                        tg_tps = max(0, len(out_ids) - 1) / dec_s
+                        pp_tps = len(ids) / max(1e-6, ttft_ms / 1000.0)
+                        itl = compute_itl_stats(tok_times)
+                        txt = tok.decode(out_ids)
+                        rows.append({
+                            "config_id": args.config,
+                            "model_id": args.model,
+                            "engine": args.engine,
+                            "engine_version": f"5.8.0-silicon-rdma-asym-stage2-{'-'.join(map(str, stage_counts))}",
+                            "workload": f"single_pp{plen}_tg{max_new}",
+                            "status": "PASS",
+                            "prefill_tok_s": round(pp_tps, 2),
+                            "decode_tok_s": round(tg_tps, 2),
+                            "aggregate_tok_s": round(tg_tps, 2),
+                            "per_user_tok_s": round(tg_tps, 2),
+                            "ttft_ms": round(ttft_ms, 2),
+                            "ttft_p50_ms": round(ttft_ms, 2),
+                            **itl,
+                            "cold_load_ms": round(cold_ms, 1),
+                            "prompt_tokens": len(ids),
+                            "generated_tokens": len(out_ids),
+                            "peak_rss_mib": round(r_sum, 1),
+                            "swapouts_delta": sw_sum,
+                            "gpu_watts": round(g_sum, 3),
+                            "package_watts": round(p_sum, 3),
+                            "gpu_mj_per_tok": round((g_sum * 1000.0) / max(1e-3, tg_tps), 2),
+                            "tok_per_watt_gpu": round(tg_tps / max(0.05, g_sum), 3),
+                            "output_sha256_prefix": hash_text(txt),
+                            "output_preview": txt[:96].replace("\n", " "),
+                        })
+            if rank == 0:
+                print("__MULTI_JSON__" + json.dumps(rows), flush=True)
+            return
+
         from tp_sharding import shard_moe_asym_ep
 
         # Live UMA headroom probe: query free + inactive + speculative physical RAM on each rank
@@ -390,28 +658,46 @@ def worker_tp2(args: argparse.Namespace) -> None:
         mx.eval(free_all)
         r0 = max(16.0, float(free_all[0].item()) - 38.0)
         r1 = max(16.0, float(free_all[1].item()) - 38.0)
-        # Clamp max single-rank share on 2-node 256G so neither node exceeds 176/288 (61.1%) experts
-        tot_r = r0 + r1
-        if r1 / tot_r > 0.612:
-            r0, r1 = 0.388, 0.612
-        elif r0 / tot_r > 0.612:
-            r0, r1 = 0.612, 0.388
-        ep_ratios = [r0, r1]
+        # Keep desktop Rank 0 strictly <= 38.8% (112/288 experts, <75 GiB RSS) while headless Rank 1 takes 61.2%
+        if args.model in ("hydra-1-flash", "deepseek-v41-flash"):
+            ep_ratios = [0.388, 0.612]
+        else:
+            tot_r = r0 + r1
+            if r1 / tot_r > 0.612:
+                r0, r1 = 0.388, 0.612
+            elif r0 / tot_r > 0.612:
+                r0, r1 = 0.612, 0.388
+            ep_ratios = [r0, r1]
 
-        # Use in-graph C++ TB5 RDMA group (`mx_grp`) so all 42 MoE layers fuse into ONE async Metal+RDMA
-        # graph per token (0 Python mx.eval stalls between layers!).
-        model, tok = _load_model_text_only(mpath, lazy=True)
-        ep_plan = shard_moe_asym_ep(
-            model,
-            rank=rank,
-            world_size=2,
-            ratios=ep_ratios,
-            mesh_group=mx_grp,
-            shard_attention_tp=False,
-            shard_lm_head=False,
-            fuse_gate_up=False,
-        )
-        mx.eval(model.parameters())
+        is_gguf_ep = mpath.exists() and any(mpath.glob("*.gguf")) if mpath.is_dir() else str(mpath).endswith(".gguf")
+        if is_gguf_ep:
+            from compiler.mlx_tracer import SiliconUniversalCompiler
+
+            e_counts_2 = [256, 256]
+            e_st_2 = 0 if rank == 0 else 256
+            e_en_2 = 256 if rank == 0 else 512
+            comp_g = SiliconUniversalCompiler()
+            model, tok, _, _ = comp_g.load_and_bind_gguf(mpath, ep_expert_range=(e_st_2, e_en_2), ep_group=mx_grp)
+
+            class _SimpleEPPlan2:
+                expert_counts_per_rank = e_counts_2
+
+            ep_plan: Any = _SimpleEPPlan2()
+        else:
+            # Use in-graph C++ TB5 RDMA group (`mx_grp`) so all 42 MoE layers fuse into ONE async Metal+RDMA
+            # graph per token (0 Python mx.eval stalls between layers!).
+            model, tok = _load_model_text_only(mpath, lazy=True)
+            ep_plan = shard_moe_asym_ep(
+                model,
+                rank=rank,
+                world_size=2,
+                ratios=ep_ratios,
+                mesh_group=mx_grp,
+                shard_attention_tp=False,
+                shard_lm_head=False,
+                fuse_gate_up=False,
+            )
+            mx.eval(model.parameters())
         gc.collect()
         mx.clear_cache()
         cold_ms = (time.perf_counter() - t0) * 1000.0
@@ -777,13 +1063,13 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
     from cluster_mesh import DTYPE_FLOAT32, SiliconMeshGroup
     from tp_sharding import shard_model_asym_tp
 
-    is_giant_ep = args.engine == "siliconllm_v52_asym_ep2" or args.model in (
+    is_giant_ep = args.engine in ("siliconllm_v52_asym_ep2", "siliconllm_v58_asym_ep4") or args.model in (
         "hydra-1-flash",
+        "nemochonk-95b-a7b",
         "deepseek-v41-flash",
     )
     if is_giant_ep:
-        if hasattr(mx, "set_cache_limit"):
-            mx.set_cache_limit(256 * 1024 * 1024)
+        _configure_giant_stage_residency()
     else:
         _enable_metal_wired_residency()
     rank = int(os.environ["SILICON_MESH_RANK"])
@@ -825,6 +1111,15 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
         }
         adjacency = [[0, 1], [0, 2]]
         print_rank = 0
+    elif world == 2:
+        uma_list = [128.0, 128.0]
+        # 2-Node 256 GiB TB5 RDMA: Rank 0 = studio1 (rdma_en9), Rank 1 = studio2 (rdma_en4)
+        peers_by_rank = {
+            0: [{"rank": 1, "devices": ["rdma_en9"]}],
+            1: [{"rank": 0, "devices": ["rdma_en4"]}],
+        }
+        adjacency = [[0, 1]]
+        print_rank = 0
     else:
         raise ValueError(f"Unsupported world={world} in worker_asym_tp4")
 
@@ -845,6 +1140,304 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
         return [float(x) for x in b]
 
     t0 = time.perf_counter()
+    if args.engine in ("siliconllm_v58_asym_ep4", "siliconllm_v52_asym_ep2") and args.model == "hydra-1-flash":
+        from mlx_vlm.models.glm5_next.language import create_ssm_mask, linear
+
+        if world == 2:
+            # 2-Node 256 GiB TB5 RDMA Balanced Stage Split: [22, 23] = 45 layers
+            # Rank 0 (studio1 128G): [0..22) 76.75 GiB (<80 GiB guard, >24 GiB free!) | Rank 1 (studio2 128G): [22..45) 91.73 GiB (>24 GiB free, 0 swap!)
+            stage_counts4 = [22, 23]
+        else:
+            # 4-Node 352 GiB TB5 RDMA Selective Stage Split: [21, 10, 7, 7] = 45 layers
+            # Rank 0 (studio2 128G): [0..21) 72.8 GiB | Rank 1 (studio1 128G): [21..31) 39.6 GiB (<80 GiB guard!)
+            # Rank 2 (mini-2 48G):   [31..38) 27.7 GiB | Rank 3 (mini-3 48G):   [38..45) 28.4 GiB -> 0 swap on all 4 Macs!
+            stage_counts4 = [21, 10, 7, 7]
+        st4 = sum(stage_counts4[:rank])
+        en4 = st4 + stage_counts4[rank]
+        model, tok = _load_glm5_selective_stage(
+            mpath, st4, en4, is_first=(rank == 0), is_last=(rank == world - 1)
+        )
+        gc.collect()
+        cold_ms = (time.perf_counter() - t0) * 1000.0
+        hc_m = int(model.model.config.hc_mult)
+        hid_d = int(model.model.config.hidden_size)
+
+        # Parallel stage-barriered slen=(1, 128) warmup so all Metal decode & prefill shaders compile before RDMA pipeline loop
+        mesh_grp.barrier()
+        for w_len in (1, 128):
+            w_caches = model.make_cache()
+            wh = mx.ones((1, w_len, hc_m, hid_d), dtype=mx.bfloat16)
+            for ly_w, c_w in zip(model.model.layers, w_caches):
+                lm_w = create_ssm_mask(wh[:, :, 0], c_w) if ly_w.block_type == "linear_attention" and c_w is not None else None
+                wh, _ = ly_w(wh, lm_w, c_w, None)
+                mx.eval(wh)
+            del w_caches, wh
+            mesh_grp.barrier()
+        if rank == world - 1:
+            _w_lg = mx.argmax(
+                linear(model.lm_head, model.model.norm(mx.ones((1, 1, hid_d), dtype=mx.bfloat16))), axis=-1
+            )
+            mx.eval(_w_lg)
+            del _w_lg
+        gc.collect()
+        mesh_grp.barrier()
+
+        def _pp4_rdma_step(x_toks: mx.array, caches: list[Any], s_len: int) -> int:
+            eval_stride = 2 if s_len > 1 else 7
+            z_buf = mx.zeros((1, s_len, hc_m, hid_d), dtype=mx.bfloat16)
+            h_cur = z_buf
+            for s_rk in range(world):
+                if rank == s_rk:
+                    if s_rk == 0:
+                        h0 = model.model.embed_tokens(x_toks)
+                        h_loc = mx.repeat(h0[:, :, None], hc_m, axis=2)
+                    else:
+                        h_loc = h_cur
+                    for li, (ly, c) in enumerate(zip(model.model.layers, caches)):
+                        l_m = create_ssm_mask(h_loc[:, :, 0], c) if ly.block_type == "linear_attention" and c is not None else None
+                        h_loc, _ = ly(h_loc, l_m, c, None)
+                        if (li + 1) % eval_stride == 0:
+                            mx.eval(h_loc)
+                    if s_rk < world - 1:
+                        h_bf = mx.contiguous(h_loc.astype(mx.bfloat16))
+                        mx.eval(h_bf)
+                        h_cur = mesh_grp.all_sum_mlx(h_bf)
+                    else:
+                        h_norm = model.model.norm(h_loc.mean(axis=2))[:, -1:, :]
+                        logits = linear(model.lm_head, h_norm)
+                        nxt_i = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
+                        mx.eval(nxt_i)
+                        tok_sync = mesh_grp.all_sum_mlx(nxt_i)
+                        return int(tok_sync[0].item())
+                else:
+                    if s_rk < world - 1:
+                        h_cur = mesh_grp.all_sum_mlx(z_buf)
+                    else:
+                        tok_sync = mesh_grp.all_sum_mlx(mx.zeros((1,), dtype=mx.int32))
+                        return int(tok_sync[0].item())
+            return 0
+
+        def _run_pp4_glm5(prompt_ids: list[int], n_gen: int) -> tuple[list[int], float, list[float]]:
+            gc.collect()
+            caches = model.make_cache()
+            ts = time.perf_counter()
+            chunk_sz = 128
+            ft = 0
+            for st_i in range(0, len(prompt_ids), chunk_sz):
+                sub = prompt_ids[st_i : st_i + chunk_sz]
+                x_c = mx.array([sub], dtype=mx.int32)
+                ft = _pp4_rdma_step(x_c, caches, len(sub))
+            t_first = time.perf_counter()
+            out_toks = [ft]
+            t_stamps = [t_first]
+            cur_t = ft
+            for _ in range(1, n_gen):
+                cur_t = _pp4_rdma_step(mx.array([[cur_t]], dtype=mx.int32), caches, 1)
+                t_stamps.append(time.perf_counter())
+                out_toks.append(cur_t)
+            del caches
+            gc.collect()
+            return out_toks, (t_first - ts) * 1000.0, t_stamps
+
+        warm_ids = (list(tok.encode("Warmup SiliconLLM v5.8 TB5 RDMA Glm5Next. ")) * 16)[:128]
+        mesh_grp.barrier()
+        _ = _run_pp4_glm5(warm_ids, 2)
+        mx.synchronize()
+        mesh_grp.barrier()
+
+        rows = []
+        with IOReportMonitor() as mon:
+            for plen in prompt_lens:
+                prompt = make_standard_prompt(plen)
+                ids = list(tok.encode(prompt))
+                mesh_grp.barrier()
+                mon.begin()
+                toks, ttft_ms, tok_times = _run_pp4_glm5(ids, max_new)
+                mx.synchronize()
+                tel = mon.end(generated_tokens=len(toks))
+                g_sum, p_sum, r_sum, sw_sum = _mesh_all_sum_f32([
+                    float(tel["gpu_watts"]),
+                    float(tel["package_watts"]),
+                    float(tel["peak_rss_mib"]),
+                    float(tel["swapouts_delta"]),
+                ])
+                if rank == print_rank:
+                    dec_s = max(1e-6, tok_times[-1] - tok_times[0]) if len(tok_times) > 1 else 1e-6
+                    tg_tps = max(0, len(toks) - 1) / dec_s
+                    pp_tps = len(ids) / max(1e-6, ttft_ms / 1000.0)
+                    itl = compute_itl_stats(tok_times)
+                    txt = tok.decode(toks)
+                    st_tag = "-".join(map(str, stage_counts4))
+                    rows.append({
+                        "config_id": args.config,
+                        "model_id": args.model,
+                        "engine": args.engine,
+                        "engine_version": f"5.8.0-asym-stage{world}-tb5rdma-{st_tag}",
+                        "workload": f"single_pp{plen}_tg{max_new}",
+                        "status": "PASS",
+                        "prefill_tok_s": round(pp_tps, 2),
+                        "decode_tok_s": round(tg_tps, 2),
+                        "aggregate_tok_s": round(tg_tps, 2),
+                        "per_user_tok_s": round(tg_tps, 2),
+                        "ttft_ms": round(ttft_ms, 2),
+                        "ttft_p50_ms": round(ttft_ms, 2),
+                        **itl,
+                        "cold_load_ms": round(cold_ms, 1),
+                        "prompt_tokens": len(ids),
+                        "generated_tokens": len(toks),
+                        "peak_rss_mib": round(r_sum, 1),
+                        "swapouts_delta": int(round(sw_sum)),
+                        "gpu_watts": round(g_sum, 3),
+                        "package_watts": round(p_sum, 3),
+                        "gpu_mj_per_tok": round((g_sum * 1000.0) / max(1e-3, tg_tps), 2),
+                        "tok_per_watt_gpu": round(tg_tps / max(0.05, g_sum), 3),
+                        "output_sha256_prefix": hash_text(txt),
+                        "output_preview": txt[:96].replace("\n", " "),
+                    })
+        if rank == print_rank:
+            print("__MULTI_JSON__" + json.dumps(rows), flush=True)
+        mesh_grp.barrier()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
+    if args.engine in ("siliconllm_v58_asym_ep4", "siliconllm_v52_asym_ep2"):
+        from tp_sharding import _apportion_weighted, shard_moe_asym_ep
+
+        gguf_cands = (
+            sorted(p for p in mpath.rglob("*.gguf") if p.is_file())
+            if (mpath.exists() and mpath.is_dir())
+            else ([mpath] if str(mpath).endswith(".gguf") else [])
+        )
+        if gguf_cands:
+            from compiler.mlx_tracer import SiliconUniversalCompiler
+
+            exp_counts = _apportion_weighted(512, ratios, granularity=8, min_per_rank=16)
+            e_st4 = sum(exp_counts[:rank])
+            e_en4 = e_st4 + exp_counts[rank]
+            comp4 = SiliconUniversalCompiler()
+            model, tok, _, _ = comp4.load_and_bind_gguf(
+                gguf_cands[0], ep_expert_range=(e_st4, e_en4), ep_group=mesh_grp
+            )
+        else:
+            model, tok = _load_model_text_only(mpath, lazy=True)
+            ep_plan4 = shard_moe_asym_ep(
+                model,
+                rank=rank,
+                world_size=world,
+                ratios=ratios,
+                mesh_group=mesh_grp,
+                shard_attention_tp=False,
+                shard_lm_head=False,
+                fuse_gate_up=False,
+            )
+            exp_counts = list(ep_plan4.expert_counts_per_rank)
+            mx.eval(model.parameters())
+        gc.collect()
+        mx.clear_cache()
+        cold_ms = (time.perf_counter() - t0) * 1000.0
+
+        def _make_ep4_caches():
+            if hasattr(model, "make_cache"):
+                return model.make_cache()
+            from mlx_lm.models.cache import make_prompt_cache
+
+            return make_prompt_cache(model)
+
+        def _run_ep4(prompt_ids: list[int], n_gen: int) -> tuple[list[int], float, list[float]]:
+            gc.collect()
+            mx.clear_cache()
+            caches = _make_ep4_caches()
+            ts = time.perf_counter()
+            chunk_sz = 512
+            logits = None
+            for st_i in range(0, len(prompt_ids), chunk_sz):
+                x_c = mx.array([prompt_ids[st_i : st_i + chunk_sz]], dtype=mx.int32)
+                logits = model(x_c, cache=caches)
+                if hasattr(logits, "logits"):
+                    logits = logits.logits
+                mx.eval(logits)
+            assert logits is not None
+            cur_arr = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
+            nxt = int(cur_arr.item())
+            t_first = time.perf_counter()
+            out_toks = [nxt]
+            t_stamps = [t_first]
+            for _ in range(1, n_gen):
+                lg = model(cur_arr.reshape(1, 1), cache=caches)
+                if hasattr(lg, "logits"):
+                    lg = lg.logits
+                cur_arr = mx.argmax(lg[:, -1, :], axis=-1).astype(mx.int32)
+                tid = int(cur_arr.item())
+                t_stamps.append(time.perf_counter())
+                out_toks.append(tid)
+            del caches
+            gc.collect()
+            mx.clear_cache()
+            return out_toks, (t_first - ts) * 1000.0, t_stamps
+
+        warm_ids = list(tok.encode("Warmup SiliconLLM v5.8 4-node hardware TB5 RDMA Asym-EP4."))
+        mesh_grp.barrier()
+        _ = _run_ep4(warm_ids[:24], 4)
+        mx.synchronize()
+        mesh_grp.barrier()
+
+        rows = []
+        with IOReportMonitor() as mon:
+            for plen in prompt_lens:
+                prompt = make_standard_prompt(plen)
+                ids = list(tok.encode(prompt))
+                mesh_grp.barrier()
+                mon.begin()
+                toks, ttft_ms, tok_times = _run_ep4(ids, max_new)
+                mx.synchronize()
+                tel = mon.end(generated_tokens=len(toks))
+                g_sum, p_sum, r_sum, sw_sum = _mesh_all_sum_f32([
+                    float(tel["gpu_watts"]),
+                    float(tel["package_watts"]),
+                    float(tel["peak_rss_mib"]),
+                    float(tel["swapouts_delta"]),
+                ])
+                if rank == print_rank:
+                    dec_s = max(1e-6, tok_times[-1] - tok_times[0]) if len(tok_times) > 1 else 1e-6
+                    tg_tps = max(0, len(toks) - 1) / dec_s
+                    pp_tps = len(ids) / max(1e-6, ttft_ms / 1000.0)
+                    itl = compute_itl_stats(tok_times)
+                    txt = tok.decode(toks)
+                    exp_tag = "-".join(str(c) for c in exp_counts)
+                    rows.append({
+                        "config_id": args.config,
+                        "model_id": args.model,
+                        "engine": args.engine,
+                        "engine_version": f"5.8.0-asym-ep{world}-tb5rdma-{exp_tag}",
+                        "workload": f"single_pp{plen}_tg{max_new}",
+                        "status": "PASS",
+                        "prefill_tok_s": round(pp_tps, 2),
+                        "decode_tok_s": round(tg_tps, 2),
+                        "aggregate_tok_s": round(tg_tps, 2),
+                        "per_user_tok_s": round(tg_tps, 2),
+                        "ttft_ms": round(ttft_ms, 2),
+                        "ttft_p50_ms": round(ttft_ms, 2),
+                        **itl,
+                        "cold_load_ms": round(cold_ms, 1),
+                        "prompt_tokens": len(ids),
+                        "generated_tokens": len(toks),
+                        "peak_rss_mib": round(r_sum, 1),
+                        "swapouts_delta": int(round(sw_sum)),
+                        "gpu_watts": round(g_sum, 3),
+                        "package_watts": round(p_sum, 3),
+                        "gpu_mj_per_tok": round((g_sum * 1000.0) / max(1e-3, tg_tps), 2),
+                        "tok_per_watt_gpu": round(tg_tps / max(0.05, g_sum), 3),
+                        "output_sha256_prefix": hash_text(txt),
+                        "output_preview": txt[:96].replace("\n", " "),
+                    })
+        if rank == print_rank:
+            print("__MULTI_JSON__" + json.dumps(rows), flush=True)
+        mesh_grp.barrier()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
     use_spec = args.engine in ("siliconllm_v52_asym_tp4_spec", "siliconllm_v52_asym_tp3_spec")
     dpath = _default_draft_model_path(args.model, getattr(args, "draft_model", None)) if use_spec else None
     all_have_draft = False
@@ -1025,7 +1618,9 @@ def worker_asym_tp4(args: argparse.Namespace) -> None:
     if rank == print_rank:
         print("__MULTI_JSON__" + json.dumps(rows), flush=True)
     mesh_grp.barrier()
-    mesh_grp.close()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1172,7 +1767,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
         for mid in c4_models:
             default_engs = (
                 ["siliconllm_v52_asym_ep2", "mlx_lm_jaccl_tp2"]
-                if mid in ("hydra-1-flash", "deepseek-v41-flash")
+                if mid in ("hydra-1-flash", "nemochonk-95b-a7b", "deepseek-v41-flash")
                 else ["siliconllm_rdma_tp2", "mlx_lm_jaccl_tp2"]
             )
             allowed_engs = ["siliconllm_rdma_tp2", "siliconllm_v52_asym_ep2", "mlx_lm_jaccl_tp2"]
@@ -1182,6 +1777,87 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                 else default_engs
             )
             for eng in c4_engines:
+                if eng == "siliconllm_v52_asym_ep2":
+                    py_local, _ = _select_python_and_launch(mid)
+                    if mid in MLX_VLM_MODELS:
+                        py_remote_expr2 = f"$([ -x {PY_MLX_VLM} ] && echo {PY_MLX_VLM} || echo {PY_SILICON})"
+                    elif mid in MLX_LATEST_MODELS:
+                        py_remote_expr2 = f"$([ -x {PY_MLX_LATEST} ] && echo {PY_MLX_LATEST} || echo {PY_SILICON})"
+                    else:
+                        py_remote_expr2 = PY_SILICON
+                    rdma_port2 = port + 200
+                    coord2 = f"{ip_s1}:{rdma_port2}"
+                    script_path2 = str(Path(__file__).resolve())
+                    w_args2 = [
+                        "--worker", "asym_tp4", "--config", "2n_m5_max_1xtb5", "--model", mid,
+                        "--engine", eng, "--layer-weights", "1,1",
+                        "--prompt-lens", args.prompt_lens, "--max-new", str(args.max_new),
+                    ]
+                    print(f"  [LAUNCH 2N-TB5-RDMA coord={coord2}] {' '.join(w_args2)}", flush=True)
+                    lazy_rdma2 = "0" if mid == "hydra-1-flash" else "1"
+                    base_env2 = os.environ.copy()
+                    base_env2.update({
+                        "SILICON_MESH_COORDINATOR": coord2,
+                        "SILICON_MESH_WORLD": "2",
+                        "SILICON_RDMA_LAZY_SEND": lazy_rdma2,
+                    })
+                    procs2: list[subprocess.Popen[str]] = []
+                    local_proc2: subprocess.Popen[str] | None = None
+                    try:
+                        for rk2, host2 in [(0, "local"), (1, "studio2")]:
+                            if host2 == "local":
+                                env_l2 = base_env2.copy()
+                                env_l2["SILICON_MESH_RANK"] = str(rk2)
+                                local_proc2 = subprocess.Popen(
+                                    [py_local, script_path2, *w_args2],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE,
+                                    text=True,
+                                    env=env_l2,
+                                )
+                                procs2.append(local_proc2)
+                            else:
+                                remote_cmd2 = (
+                                    f"cd {ROOT} && SILICON_MESH_COORDINATOR={coord2} "
+                                    f"SILICON_MESH_WORLD=2 SILICON_MESH_RANK={rk2} SILICON_RDMA_LAZY_SEND={lazy_rdma2} "
+                                    f"{py_remote_expr2} {script_path2} " + " ".join(w_args2)
+                                )
+                                procs2.append(
+                                    subprocess.Popen(
+                                        ["ssh", "-4", "-o", "BatchMode=yes", host2, remote_cmd2],
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE,
+                                        text=True,
+                                    )
+                                )
+                        out_l2, err_l2 = local_proc2.communicate(timeout=540) if local_proc2 else ("", "")
+                        for p2 in procs2:
+                            if p2 is not local_proc2:
+                                try:
+                                    p2.communicate(timeout=30)
+                                except Exception:
+                                    p2.kill()
+                        m2 = re.search(r"__MULTI_JSON__(\[.*\])", out_l2)
+                        if m2:
+                            rows = json.loads(m2.group(1))
+                            for r in rows:
+                                print(
+                                    f"    [PASS] {r['config_id']:<18} {r['model_id']:<16} {r['engine']:<28} {r['workload']:<18} "
+                                    f"pp={r['prefill_tok_s']:>7.1f} tg={r['decode_tok_s']:>6.1f} tok/s "
+                                    f"TTFT={r['ttft_ms']:>6.1f}ms GPU={r['gpu_watts']:>5.1f}W ({r['gpu_mj_per_tok']:>6.1f} mJ/t) "
+                                    f"RSS={r['peak_rss_mib']:>7.0f}MiB swap={r['swapouts_delta']}",
+                                    flush=True,
+                                )
+                            _upsert(rep, rows)
+                            _save_report(RESULTS_PATH, rep)
+                        else:
+                            print(f"  [FAIL] 2N-TB5-RDMA no JSON: {(err_l2 or out_l2)[-900:]}", flush=True)
+                    finally:
+                        for p2 in procs2:
+                            if p2.poll() is None:
+                                p2.kill()
+                    port += 20
+                    continue
                 rows = _run_launch(
                     "jaccl",
                     hf,
@@ -1309,10 +1985,14 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
     if "4n_mega_352g" in configs:
         print("\n=== Config 6: 4-Node 352 GiB Asymmetric Mega-Cluster (2x M5 Max + 2x M5 Pro, Hardware TB5 RDMA) ===", flush=True)
         c6_models = _resolve_filtered_list(["llama33-70b"], req_models, allow_extra=True)
-        c6_engines = _resolve_filtered_list(
-            ["siliconllm_v5_asym_tp4", "siliconllm_v52_asym_tp4_spec"], req_engines
-        )
+        allowed_c6_engs = ["siliconllm_v5_asym_tp4", "siliconllm_v52_asym_tp4_spec", "siliconllm_v58_asym_ep4"]
         for mid in c6_models:
+            default_c6_engs = (
+                ["siliconllm_v58_asym_ep4"]
+                if mid in ("hydra-1-flash", "nemochonk-95b-a7b", "deepseek-v41-flash")
+                else ["siliconllm_v5_asym_tp4", "siliconllm_v52_asym_tp4_spec"]
+            )
+            c6_engines = _resolve_filtered_list(allowed_c6_engs, req_engines) if req_engines else default_c6_engs
             py_local, _ = _select_python_and_launch(mid)
             if mid in MLX_VLM_MODELS:
                 py_remote_expr = f"$([ -x {PY_MLX_VLM} ] && echo {PY_MLX_VLM} || echo {PY_SILICON})"
@@ -1324,21 +2004,23 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                 rdma_port = port + 200
                 coord = f"{ip_s2}:{rdma_port}"
                 script_path = str(Path(__file__).resolve())
+                lw_arg = "30,28,7,7" if mid in ("hydra-1-flash", "deepseek-v41-flash") else "3,3,1,1"
                 w_args = [
                     "--worker", "asym_tp4", "--config", "4n_mega_352g", "--model", mid,
-                    "--engine", eng, "--layer-weights", "3,3,1,1",
+                    "--engine", eng, "--layer-weights", lw_arg,
                     "--prompt-lens", args.prompt_lens, "--max-new", str(args.max_new),
                     "--draft-k", str(args.draft_k),
                 ]
                 if args.draft_model:
                     w_args.extend(["--draft-model", str(args.draft_model)])
                 print(f"  [LAUNCH 4N-TB5-RDMA coord={coord}] {' '.join(w_args)}", flush=True)
+                lazy_rdma4 = "0" if mid == "hydra-1-flash" else "1"
                 base_env = os.environ.copy()
                 base_env.update({
                     "MLX_METAL_FAST_SYNCH": "1",
                     "SILICON_MESH_COORDINATOR": coord,
                     "SILICON_MESH_WORLD": "4",
-                    "SILICON_RDMA_LAZY_SEND": "1",
+                    "SILICON_RDMA_LAZY_SEND": lazy_rdma4,
                 })
                 procs: list[subprocess.Popen[str]] = []
                 local_proc: subprocess.Popen[str] | None = None
@@ -1357,8 +2039,8 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                             procs.append(local_proc)
                         else:
                             remote_cmd = (
-                                f"MLX_METAL_FAST_SYNCH=1 SILICON_MESH_COORDINATOR={coord} "
-                                f"SILICON_MESH_WORLD=4 SILICON_MESH_RANK={rk} SILICON_RDMA_LAZY_SEND=1 "
+                                f"cd {ROOT} && MLX_METAL_FAST_SYNCH=1 SILICON_MESH_COORDINATOR={coord} "
+                                f"SILICON_MESH_WORLD=4 SILICON_MESH_RANK={rk} SILICON_RDMA_LAZY_SEND={lazy_rdma4} "
                                 f"{py_remote_expr} {script_path} " + " ".join(w_args)
                             )
                             procs.append(
@@ -1369,7 +2051,7 @@ def _run_coordinator_inner(args: argparse.Namespace) -> None:
                                     text=True,
                                 )
                             )
-                    out_l, err_l = local_proc.communicate(timeout=300) if local_proc else ("", "")
+                    out_l, err_l = local_proc.communicate(timeout=540) if local_proc else ("", "")
                     for p in procs:
                         if p is not local_proc:
                             try:

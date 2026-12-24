@@ -1174,6 +1174,8 @@ class SiliconUniversalCompiler:
         *,
         quantize_bits: int = 4,
         group_size: int = 64,
+        ep_expert_range: tuple[int, int] | None = None,
+        ep_group: Any = None,
     ) -> tuple[nn.Module, Any, SiliconGraphIR, dict[str, Any]]:
         """Native zero-proxy GGUF loading, SiliconGraphIR compilation, and Metal 4 binding.
 
@@ -1238,7 +1240,13 @@ class SiliconUniversalCompiler:
                 eos_id_v = insp.kv_i64("tokenizer.ggml.eos_token_id", -1)
                 add_bos_v = insp.kv_i64("tokenizer.ggml.add_bos_token", -1)
                 insp.close()
-                model, exo_meta = load_exotic_gguf(p, quantize_bits=quantize_bits, group_size=group_size)
+                model, exo_meta = load_exotic_gguf(
+                    p,
+                    quantize_bits=quantize_bits,
+                    group_size=group_size,
+                    ep_expert_range=ep_expert_range,
+                    ep_group=ep_group,
+                )
                 use_bos = bos_id_v if (bos_id_v >= 0 and add_bos_v != 0 and arch.lower() != "qwen4exp") else None
                 tokenizer_exo = GGUFTokenizer(
                     tokens=tokens_arr,
@@ -1791,6 +1799,19 @@ class SiliconUniversalCompiler:
                         fused_mlp = _try_fuse_mlp_mod(mlp)
                         if fused_mlp is not None:
                             _wrap_f32_scale_qlinear(fused_mlp, "down_proj")
+                            if (
+                                not is_gemma_arch
+                                and getattr(fused_mlp, "_hadamard_rot", False)
+                                and getattr(fused_mlp, "_gu_signs", None) is not None
+                                and isinstance(getattr(ly, "post_attention_layernorm", None), nn.RMSNorm)
+                                and not hasattr(ly, "pre_feedforward_layernorm")
+                            ):
+                                from hadamard_metal import FusedRMSNormFWHT
+
+                                ly.post_attention_layernorm = FusedRMSNormFWHT(
+                                    ly.post_attention_layernorm, fused_mlp._gu_signs
+                                )
+                                fused_mlp._input_prerotated = True
                             if hasattr(ly, "mlp"):
                                 ly.mlp = fused_mlp
                             else:
@@ -2141,13 +2162,13 @@ class SiliconUniversalCompiler:
                 cur_arr = tok_arr
                 trained_max_k = max(1, int(dflash_drafter.block_size) - 1)
                 is_dense_dflash_target = bool(getattr(model, "_silicon_dflash_is_dense", False))
+                use_sl_local = bool(getattr(dflash_drafter, "use_shortlist", False))
                 if is_dense_dflash_target:
                     max_k_df = min(trained_max_k, 7)
                     min_k_df = min(4, max_k_df)
                 else:
-                    # Causal/MoE DFlash2 on 256-expert MoE peaks at 2..4 draft tokens unless MoE-Spec budget is enabled
                     moe_spec_b = int(os.environ.get("SILICON_MOE_SPEC_BUDGET", "0") or 0)
-                    if moe_spec_b > 0:
+                    if moe_spec_b > 0 or use_sl_local:
                         max_k_df = min(trained_max_k, 5)
                     else:
                         max_k_df = (
@@ -2156,6 +2177,7 @@ class SiliconUniversalCompiler:
                             else min(trained_max_k, 4)
                         )
                     min_k_df = min(2, max_k_df)
+                sam_max_k = 7 if is_dense_dflash_target else 5
                 k_cur = min_k_df
                 fast_1tok = getattr(model, "_silicon_fast_1tok_argmax", None)
 
@@ -2177,6 +2199,7 @@ class SiliconUniversalCompiler:
                 def _push_df_hist(tv: int) -> None:
                     df_sam.extend(tv)
 
+                saved_sl_attr = bool(getattr(dflash_drafter, "use_shortlist", False))
                 try:
                     while len(gen_ids) < max_new_tokens:
                         rem_budget = max_new_tokens - len(gen_ids)
@@ -2191,13 +2214,13 @@ class SiliconUniversalCompiler:
                             break
 
                         # 1) Check O(1) Saguaro SSD pre-computed fan-out hit (`0.00 ms` exposed draft latency!)
-                        ng_drafts_df = df_saguaro.lookup(df_last_accepted, cur_tok)[: min(4, rem_budget - 1)]
+                        ng_drafts_df = df_saguaro.lookup(df_last_accepted, cur_tok)[: min(sam_max_k, rem_budget - 1)]
                         if df_ng_backoff > 0:
                             df_ng_backoff -= 1
                             ng_drafts_df = []
                         elif len(ng_drafts_df) < 2:
                             # 2) Variable-length (4..32 tok) SuffixDecoding SAM + TokenRecycling bypass
-                            sam_d, _, _ = df_sam.draft(max_k=min(4, rem_budget - 1), min_match_len=4, eos_ids=eos)
+                            sam_d, _, _ = df_sam.draft(max_k=min(sam_max_k, rem_budget - 1), min_match_len=4, eos_ids=eos)
                             if len(sam_d) >= 2:
                                 ng_drafts_df = sam_d
                             else:
@@ -2214,10 +2237,11 @@ class SiliconUniversalCompiler:
                         used_df_ng = len(ng_drafts_df) >= 2
                         if used_df_ng:
                             k_step = len(ng_drafts_df)
-                            v_in = mx.array([[cur_tok] + ng_drafts_df], dtype=mx.int32)
+                            v_known = [cur_tok] + ng_drafts_df
+                            v_in = mx.array([v_known], dtype=mx.int32)
                             v_preds, h_full, tx = dflash_verify(v_in, cache, dflash_t_lids)
                             mx.async_eval(v_preds, h_full)
-                            df_saguaro.launch_async_fanout([cur_tok] + ng_drafts_df, max_next_k=4, eos_ids=eos)
+                            df_saguaro.launch_async_fanout(v_known, max_next_k=sam_max_k, eos_ids=eos)
                             mx.eval(v_preds, h_full)
                             t_now = time.perf_counter()
                             draft_list = ng_drafts_df
@@ -2230,6 +2254,7 @@ class SiliconUniversalCompiler:
                             )
                             pending_ctx_chunks.clear()
                             k_step = min(k_cur, rem_budget - 1)
+                            dflash_drafter.use_shortlist = use_sl_local
                             draft_arr = dflash_drafter.draft_block_gpu(
                                 cur_arr,
                                 ctx_use,
@@ -2239,13 +2264,12 @@ class SiliconUniversalCompiler:
                             )
                             v_in = mx.concatenate([cur_arr.reshape(1, 1), draft_arr], axis=1)
                             v_preds, h_full, tx = dflash_verify(v_in, cache, dflash_t_lids)
-                            # Submit draft + 40/64-layer target verify in ONE uninterrupted Metal Command Buffer (0 mid-round GPU->CPU sync!)
                             mx.async_eval(draft_arr, v_preds, h_full)
-                            # Overlap Saguaro SSD P-core/ANE fan-out while 40-Core GPU executes draft+verify!
-                            df_saguaro.launch_async_fanout([cur_tok], max_next_k=4, eos_ids=eos)
-                            mx.eval(draft_arr, v_preds, h_full)
-                            t_now = time.perf_counter()
                             draft_list = [int(x) for x in draft_arr[0].tolist()]
+                            # Overlap Saguaro SSD fan-out over FULL `[cur_tok] + draft_list` while GPU executes target layers!
+                            df_saguaro.launch_async_fanout([cur_tok] + draft_list, max_next_k=sam_max_k, eos_ids=eos)
+                            mx.eval(v_preds, h_full)
+                            t_now = time.perf_counter()
                             pred_list = [int(x) for x in v_preds.tolist()]
 
                         # Recycle EVERY verified token transition (including rejected draft slots!)
@@ -2293,13 +2317,14 @@ class SiliconUniversalCompiler:
                         mtp_attempts += 1
                         mtp_accepted_total += accepted
                         if used_df_ng and accepted == 0:
-                            df_ng_backoff = 8
+                            df_ng_backoff = 6
 
                         if hit_eos or len(gen_ids) >= max_new_tokens:
                             break
 
-                        if mtp_attempts == 4 and mtp_accepted_total < 3 and getattr(dflash_drafter, "use_shortlist", False):
-                            dflash_drafter.use_shortlist = False
+                        # Never permanently mutate `dflash_drafter.use_shortlist` across calls!
+                        if mtp_attempts == 4 and mtp_accepted_total < 2 and use_sl_local and max_new_tokens > 32:
+                            use_sl_local = False
                         elif mtp_attempts >= 6 and (mtp_accepted_total / mtp_attempts) < 0.25:
                             cur_tok = emitted_last
                             tok_arr = mx.array([cur_tok], dtype=mx.int32)
@@ -2322,6 +2347,7 @@ class SiliconUniversalCompiler:
                         cur_tok = emitted_last
                         cur_arr = v_preds[accepted : accepted + 1]
                 finally:
+                    dflash_drafter.use_shortlist = saved_sl_attr
                     ssd_stats_df = df_saguaro.stats()
                     df_saguaro.close()
 
@@ -2342,11 +2368,16 @@ class SiliconUniversalCompiler:
                 cur_tok = first_tok
                 cur_arr = tok_arr
                 h_last = model._silicon_last_h_norm[:, -1:, :]
-                if hasattr(mtp_drafter, "prepare_for_prompt"):
-                    mtp_drafter.prepare_for_prompt(p_ids)
                 is_narrow_mtp = int(getattr(mtp_drafter, "d_model", 256)) <= 256
-                max_k_mtp = 4 if is_narrow_mtp else 3
-                min_k_mtp = 2 if is_narrow_mtp else 3
+                g4_inner = getattr(model, "model", model)
+                g4_lm = getattr(g4_inner, "language_model", g4_inner)
+                is_moe_g4 = any(getattr(ly_g, "enable_moe", False) for ly_g in getattr(g4_lm, "layers", ()))
+                saved_mtp_sl = bool(getattr(mtp_drafter, "use_shortlist", False))
+                use_mtp_sl_local = saved_mtp_sl
+                if use_mtp_sl_local and hasattr(mtp_drafter, "prepare_for_prompt"):
+                    mtp_drafter.prepare_for_prompt(p_ids)
+                max_k_mtp = 4 if (is_narrow_mtp or is_moe_g4) else 3
+                min_k_mtp = 2 if (is_narrow_mtp or is_moe_g4) else 3
                 k_cur = 3
                 mtp_aborted_to_l1 = False
 
@@ -2373,123 +2404,123 @@ class SiliconUniversalCompiler:
                     if nh_cur >= 5:
                         mtp_quad[(mtp_hist[-5], mtp_hist[-4], mtp_hist[-3], mtp_hist[-2])] = tok_v
 
-                while len(gen_ids) < max_new_tokens:
-                    rem_budget = max_new_tokens - len(gen_ids)
-                    if rem_budget <= 1:
-                        logits_1 = _logits(model(cur_arr.reshape(1, 1), cache=cache))
-                        nxt_1 = int(mx.argmax(logits_1[:, -1, :], axis=-1).item())
-                        gen_ids.append(nxt_1)
-                        tok_times.append(time.perf_counter())
-                        break
+                try:
+                    while len(gen_ids) < max_new_tokens:
+                        rem_budget = max_new_tokens - len(gen_ids)
+                        if rem_budget <= 1:
+                            logits_1 = _logits(model(cur_arr.reshape(1, 1), cache=cache))
+                            nxt_1 = int(mx.argmax(logits_1[:, -1, :], axis=-1).item())
+                            gen_ids.append(nxt_1)
+                            tok_times.append(time.perf_counter())
+                            break
 
-                    # Zero-cost CPU 4-gram / repeated-3-gram fast draft bypass (saves 100% of drafter DRAM reads on hits)
-                    ng_drafts: list[int] = []
-                    if ng_backoff > 0:
-                        ng_backoff -= 1
-                    elif len(mtp_hist) >= 4:
-                        max_ng = min(max_k_mtp, rem_budget - 1)
-                        q0, q1, q2, q3 = mtp_hist[-4], mtp_hist[-3], mtp_hist[-2], mtp_hist[-1]
-                        for d_s in range(max_ng):
-                            cand = mtp_quad.get((q0, q1, q2, q3))
-                            if cand is None and d_s == 0 and mtp_trig_cnt.get((q1, q2, q3), 0) >= 2:
-                                cand = mtp_trig.get((q1, q2, q3))
-                            if cand is None or cand in eos:
-                                break
-                            ng_drafts.append(cand)
-                            q0, q1, q2, q3 = q1, q2, q3, cand
+                        # Zero-cost CPU 4-gram / repeated-3-gram fast draft bypass (saves 100% of drafter DRAM reads on hits)
+                        ng_drafts: list[int] = []
+                        if ng_backoff > 0:
+                            ng_backoff -= 1
+                        elif len(mtp_hist) >= 4:
+                            max_ng = min(max_k_mtp, rem_budget - 1)
+                            q0, q1, q2, q3 = mtp_hist[-4], mtp_hist[-3], mtp_hist[-2], mtp_hist[-1]
+                            for d_s in range(max_ng):
+                                cand = mtp_quad.get((q0, q1, q2, q3))
+                                if cand is None and d_s == 0 and mtp_trig_cnt.get((q1, q2, q3), 0) >= 2:
+                                    cand = mtp_trig.get((q1, q2, q3))
+                                if cand is None or cand in eos:
+                                    break
+                                ng_drafts.append(cand)
+                                q0, q1, q2, q3 = q1, q2, q3, cand
 
-                    used_ng_bypass = len(ng_drafts) >= 2
-                    if used_ng_bypass:
-                        k_step = len(ng_drafts)
-                        v_in = mx.array([[cur_tok] + ng_drafts], dtype=mx.int32)
-                        v_logits = _logits(model(v_in, cache=cache))
-                        v_preds = mx.argmax(v_logits[0], axis=-1).astype(mx.int32)
-                        h_batch = model._silicon_last_h_norm
-                        mx.eval(v_preds, h_batch)
-                        t_now = time.perf_counter()
-                        draft_list = ng_drafts
-                        pred_list = [int(x) for x in v_preds.tolist()]
-                    else:
-                        k_step = min(k_cur, rem_budget - 1)
-                        v_in = mtp_drafter.build_verify_input_gpu(cur_arr, h_last, cache, num_draft=k_step)
-                        v_logits = _logits(model(v_in, cache=cache))
-                        v_preds = mx.argmax(v_logits[0], axis=-1).astype(mx.int32)
-                        h_batch = model._silicon_last_h_norm
-                        mx.eval(v_in, v_preds, h_batch)
-                        t_now = time.perf_counter()
-                        draft_list = [int(x) for x in v_in[0, 1:].tolist()]
-                        pred_list = [int(x) for x in v_preds.tolist()]
+                        used_ng_bypass = len(ng_drafts) >= 2
+                        if used_ng_bypass:
+                            k_step = len(ng_drafts)
+                            v_in = mx.array([[cur_tok] + ng_drafts], dtype=mx.int32)
+                            v_logits = _logits(model(v_in, cache=cache))
+                            v_preds = mx.argmax(v_logits[0], axis=-1).astype(mx.int32)
+                            h_batch = model._silicon_last_h_norm
+                            mx.eval(v_preds, h_batch)
+                            t_now = time.perf_counter()
+                            draft_list = ng_drafts
+                            pred_list = [int(x) for x in v_preds.tolist()]
+                        else:
+                            k_step = min(k_cur, rem_budget - 1)
+                            mtp_drafter.use_shortlist = use_mtp_sl_local
+                            v_in = mtp_drafter.build_verify_input_gpu(cur_arr, h_last, cache, num_draft=k_step)
+                            mx.async_eval(v_in)
+                            v_logits = _logits(model(v_in, cache=cache))
+                            v_preds = mx.argmax(v_logits[0], axis=-1).astype(mx.int32)
+                            h_batch = model._silicon_last_h_norm
+                            mx.eval(v_in, v_preds, h_batch)
+                            t_now = time.perf_counter()
+                            draft_list = [int(x) for x in v_in[0, 1:].tolist()]
+                            pred_list = [int(x) for x in v_preds.tolist()]
 
-                    accepted = 0
-                    hit_eos = False
-                    emitted_last = cur_tok
-                    for j in range(k_step):
-                        gt = pred_list[j]
-                        if gt == draft_list[j]:
-                            accepted += 1
-                            gen_ids.append(gt)
-                            tok_times.append(t_now)
-                            _push_mtp_hist(gt)
-                            emitted_last = gt
-                            if gt in eos or len(gen_ids) >= max_new_tokens:
-                                hit_eos = True
+                        accepted = 0
+                        hit_eos = False
+                        emitted_last = cur_tok
+                        for j in range(k_step):
+                            gt = pred_list[j]
+                            if gt == draft_list[j]:
+                                accepted += 1
+                                gen_ids.append(gt)
+                                tok_times.append(t_now)
+                                _push_mtp_hist(gt)
+                                emitted_last = gt
+                                if gt in eos or len(gen_ids) >= max_new_tokens:
+                                    hit_eos = True
+                                    break
+                            else:
+                                gen_ids.append(gt)
+                                tok_times.append(t_now)
+                                _push_mtp_hist(gt)
+                                emitted_last = gt
+                                if gt in eos or len(gen_ids) >= max_new_tokens:
+                                    hit_eos = True
                                 break
                         else:
-                            gen_ids.append(gt)
-                            tok_times.append(t_now)
-                            _push_mtp_hist(gt)
-                            emitted_last = gt
-                            if gt in eos or len(gen_ids) >= max_new_tokens:
-                                hit_eos = True
+                            bonus = pred_list[k_step]
+                            if len(gen_ids) < max_new_tokens:
+                                gen_ids.append(bonus)
+                                tok_times.append(t_now)
+                                _push_mtp_hist(bonus)
+                                emitted_last = bonus
+                                if bonus in eos:
+                                    hit_eos = True
+
+                        mtp_attempts += 1
+                        mtp_accepted_total += accepted
+                        if mtp_attempts == 4 and mtp_accepted_total < 3 and use_mtp_sl_local and max_new_tokens > 32:
+                            use_mtp_sl_local = False
+                        elif mtp_attempts >= 6 and (mtp_accepted_total / mtp_attempts) < 0.30:
+                            n_trim_abort = k_step - accepted
+                            if n_trim_abort > 0:
+                                _trim_cache_list_o1(cache, n_trim_abort)
+                            cur_tok = emitted_last
+                            tok_arr = mx.array([cur_tok], dtype=mx.int32)
+                            mtp_aborted_to_l1 = True
                             break
-                    else:
-                        bonus = pred_list[k_step]
-                        if len(gen_ids) < max_new_tokens:
-                            gen_ids.append(bonus)
-                            tok_times.append(t_now)
-                            _push_mtp_hist(bonus)
-                            emitted_last = bonus
-                            if bonus in eos:
-                                hit_eos = True
+                        if used_ng_bypass and accepted == 0:
+                            ng_backoff = 6
+                        if accepted == k_step:
+                            k_cur = min(max_k_mtp, k_cur + 1)
+                        elif accepted == 0:
+                            k_cur = min_k_mtp
+                        else:
+                            k_cur = 3
 
-                    mtp_attempts += 1
-                    mtp_accepted_total += accepted
-                    # Adaptive shortlist / fine-tuned distribution safety guard:
-                    # 1) If shortlist hits <0.75 acceptance over first 4 attempts (e.g. non-prompt rare multilingual tokens),
-                    #    widen automatically to full 262K drafter head.
-                    # 2) If domain-finetuned checkpoint diverges from base assistant head (<0.30 acceptance over 6 attempts),
-                    #    hand off remaining budget to double-buffered L=1 async_eval so decode never regresses.
-                    if mtp_attempts == 4 and mtp_accepted_total < 3 and getattr(mtp_drafter, "use_shortlist", False):
-                        mtp_drafter.use_shortlist = False
-                    elif mtp_attempts >= 6 and (mtp_accepted_total / mtp_attempts) < 0.30:
-                        n_trim_abort = k_step - accepted
-                        if n_trim_abort > 0:
-                            _trim_cache_list_o1(cache, n_trim_abort)
+                        if hit_eos or len(gen_ids) >= max_new_tokens:
+                            break
+
+                        n_trim = k_step - accepted
+                        if n_trim > 0:
+                            _trim_cache_list_o1(cache, n_trim)
+                        else:
+                            _normalize_rotating_cache_excess(cache)
+
                         cur_tok = emitted_last
-                        tok_arr = mx.array([cur_tok], dtype=mx.int32)
-                        mtp_aborted_to_l1 = True
-                        break
-                    if used_ng_bypass and accepted == 0:
-                        ng_backoff = 6
-                    if accepted == k_step:
-                        k_cur = min(max_k_mtp, k_cur + 1)
-                    elif accepted == 0:
-                        k_cur = min_k_mtp
-                    else:
-                        k_cur = 3
-
-                    if hit_eos or len(gen_ids) >= max_new_tokens:
-                        break
-
-                    n_trim = k_step - accepted
-                    if n_trim > 0:
-                        _trim_cache_list_o1(cache, n_trim)
-                    else:
-                        _normalize_rotating_cache_excess(cache)
-
-                    cur_tok = emitted_last
-                    cur_arr = v_preds[accepted : accepted + 1]
-                    h_last = h_batch[:, accepted : accepted + 1, :]
+                        cur_arr = v_preds[accepted : accepted + 1]
+                        h_last = h_batch[:, accepted : accepted + 1, :]
+                finally:
+                    mtp_drafter.use_shortlist = saved_mtp_sl
 
             if (
                 max_new_tokens > 1
@@ -3443,10 +3474,170 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
             g, u = mx.split(gu, 2, axis=-1)
             return nn.silu(g) * u
 
+        def _deq_linear_to_bf16(mod_l: Any) -> mx.array | None:
+            if isinstance(mod_l, nn.Linear) and "bias" not in mod_l:
+                return mod_l.weight.astype(mx.bfloat16)
+            if (
+                isinstance(mod_l, nn.QuantizedLinear)
+                and "bias" not in mod_l
+                and getattr(mod_l, "biases", None) is not None
+                and getattr(mod_l, "mode", "affine") == "affine"
+            ):
+                return mx.dequantize(
+                    mod_l.weight, mod_l.scales, mod_l.biases, mod_l.group_size, mod_l.bits
+                ).astype(mx.bfloat16)
+            return None
+
+        async_moe_checkpoints = {0, 2, 6, 12, 18, 25, 32}
         fused_moe_cnt = 0
-        for ly in inner_m.layers:
+        for ly_idx, ly in enumerate(inner_m.layers):
             _patch_hc_mod(getattr(ly, "attn_hyper_connection", None))
             _patch_hc_mod(getattr(ly, "mlp_hyper_connection", None))
+
+            # 2a. Fuse 4-way Qwen4ExpAttention `[q_proj; k_proj; v_proj; indexer.index_qk_proj]` + exact `1 <= S_q <= 16` QSA fast path!
+            if not getattr(ly, "is_linear", False):
+                sa_m = getattr(ly, "self_attn", None)
+                im_m = getattr(sa_m, "indexer", None) if sa_m is not None else None
+                fqkv_m = getattr(getattr(sa_m, "q_proj", None), "_fused", None) if sa_m is not None else None
+                iqk_m = getattr(im_m, "index_qk_proj", None) if im_m is not None else None
+                if (
+                    sa_m is not None
+                    and im_m is not None
+                    and fqkv_m is not None
+                    and isinstance(iqk_m, nn.QuantizedLinear)
+                    and not getattr(sa_m, "_silicon_q4_qsa4_compiled", False)
+                ):
+                    try:
+                        fw_q = getattr(fqkv_m, "fused_weight", getattr(fqkv_m, "qkv_weight", None))
+                        fs_q = getattr(fqkv_m, "fused_scales", getattr(fqkv_m, "qkv_scales", None))
+                        fb_q = getattr(fqkv_m, "fused_biases", getattr(fqkv_m, "qkv_biases", None))
+                        if (
+                            fw_q is not None
+                            and fs_q is not None
+                            and fb_q is not None
+                            and "fused_bias" not in fqkv_m
+                            and "qkv_bias" not in fqkv_m
+                            and "bias" not in iqk_m
+                            and getattr(iqk_m, "biases", None) is not None
+                            and int(fqkv_m._bits) == int(iqk_m.bits)
+                            and int(fqkv_m._group_size) == int(iqk_m.group_size)
+                        ):
+                            w4 = mx.concatenate([fw_q, iqk_m.weight], axis=0)
+                            s4 = mx.concatenate([fs_q, iqk_m.scales], axis=0)
+                            b4 = mx.concatenate([fb_q, iqk_m.biases], axis=0)
+                            mx.eval(w4, s4, b4)
+                            q_end = int(fqkv_m._split_indices[0])
+                            k_end = int(fqkv_m._split_indices[1])
+                            v_end = int(fw_q.shape[0])
+                            gs_a = int(fqkv_m._group_size)
+                            bt_a = int(fqkv_m._bits)
+                            nh_a = int(sa_m.num_attention_heads)
+                            nkv_a = int(sa_m.num_key_value_heads)
+                            hd_a = int(sa_m.head_dim)
+                            qnw_a = (1.0 + sa_m.q_norm.weight.astype(mx.float32)).astype(mx.bfloat16)
+                            knw_a = (1.0 + sa_m.k_norm.weight.astype(mx.float32)).astype(mx.bfloat16)
+                            qep_a = float(sa_m.q_norm.eps)
+                            kep_a = float(sa_m.k_norm.eps)
+                            mx.eval(qnw_a, knw_a)
+
+                            @mx.compile
+                            def _prep_qkv4(
+                                proj4: mx.array,
+                                _qe: int = q_end,
+                                _ke: int = k_end,
+                                _ve: int = v_end,
+                                _nh: int = nh_a,
+                                _nkv: int = nkv_a,
+                                _hd: int = hd_a,
+                                _qw: mx.array = qnw_a,
+                                _kw: mx.array = knw_a,
+                                _qep: float = qep_a,
+                                _kep: float = kep_a,
+                                _imh: int = int(im_m.n_heads),
+                                _imkv: int = int(im_m.kv_heads),
+                                _imd: int = int(im_m.head_dim),
+                            ):
+                                B_p, L_p, _ = proj4.shape
+                                qp = proj4[..., :_qe].reshape(B_p, L_p, _nh, 2 * _hd)
+                                q_raw, gate = mx.split(qp, 2, axis=-1)
+                                gate = gate.reshape(B_p, L_p, _nh * _hd)
+                                q_n = mx.fast.rms_norm(q_raw, _qw, _qep).transpose(0, 2, 1, 3)
+                                k_n = mx.fast.rms_norm(
+                                    proj4[..., _qe:_ke].reshape(B_p, L_p, _nkv, _hd), _kw, _kep
+                                ).transpose(0, 2, 1, 3)
+                                v_n = proj4[..., _ke:_ve].reshape(B_p, L_p, _nkv, _hd).transpose(0, 2, 1, 3)
+                                rk = proj4[..., _ve:].reshape(B_p, L_p, _imh + _imkv, _imd)[:, :, _imh:].squeeze(2)
+                                return q_n, k_n, v_n, gate, rk
+
+                            @mx.compile
+                            def _gate_qsa_out(attn_o: mx.array, gate: mx.array) -> mx.array:
+                                B_o, _, L_o, _ = attn_o.shape
+                                return attn_o.transpose(0, 2, 1, 3).reshape(B_o, L_o, -1) * mx.sigmoid(gate)
+
+                            orig_sa_cls = type(sa_m)
+
+                            def _fast_qsa_call(
+                                x_q: mx.array,
+                                mask: Any = None,
+                                cache: Any = None,
+                                position_ids: Any = None,
+                                position_embeddings: Any = None,
+                                _sa: Any = sa_m,
+                                _im: Any = im_m,
+                                _oc: Any = orig_sa_cls,
+                                _w4: mx.array = w4,
+                                _s4: mx.array = s4,
+                                _b4: mx.array = b4,
+                                _gs: int = gs_a,
+                                _bt: int = bt_a,
+                                _prep: Any = _prep_qkv4,
+                                _gout: Any = _gate_qsa_out,
+                            ) -> mx.array:
+                                B_q, S_q, _ = x_q.shape
+                                past_len = int(cache.offset) if cache is not None else 0
+                                if (
+                                    1 <= S_q <= 16
+                                    and position_embeddings is None
+                                    and cache is not None
+                                    and (past_len + S_q) // _im.compress_ratio <= _im.block_topk
+                                    and (
+                                        getattr(cache, "left_padding", None) is None
+                                        or not isinstance(cache.left_padding, mx.array)
+                                        or cache.left_padding.ndim == 0
+                                    )
+                                    and (mask is None or (isinstance(mask, str) and mask == "causal"))
+                                ):
+                                    proj4 = mx.quantized_matmul(
+                                        x_q, _w4, _s4, _b4, transpose=True, group_size=_gs, bits=_bt
+                                    )
+                                    q_n, k_n, v_n, gate, rk = _prep(proj4)
+                                    pids = (
+                                        position_ids
+                                        if position_ids is not None
+                                        else _im._default_position_ids(B_q, past_len, S_q)
+                                    )
+                                    cache.update_indexer(rk, pids)
+                                    pids_r = mx.broadcast_to(pids[None], (3, B_q, S_q)) if pids.ndim == 2 else pids
+                                    q_r, k_r = _sa.rotary_emb.apply_rotary(q_n, k_n, pids_r, unsqueeze_dim=1)
+                                    keys, vals = cache.update_and_fetch(k_r, v_n)
+                                    ao = mx.fast.scaled_dot_product_attention(
+                                        q_r, keys, vals, scale=_sa.scale, mask=("causal" if S_q > 1 else None)
+                                    )
+                                    return _sa.o_proj(_gout(ao, gate))
+                                return _oc.__call__(
+                                    _sa,
+                                    x_q,
+                                    mask=mask,
+                                    cache=cache,
+                                    position_ids=position_ids,
+                                    position_embeddings=position_embeddings,
+                                )
+
+                            _set_module_call(sa_m, _fast_qsa_call)
+                            sa_m._silicon_q4_qsa4_compiled = True
+                    except Exception:
+                        pass
+
             mlp = getattr(ly, "mlp", None)
             if (
                 mlp is not None
@@ -3554,19 +3745,15 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                 gate_fn = mlp.gate
                 sh_fn = mlp.shared_expert
                 shg_fn = mlp.shared_expert_gate
-                # Fuse `[mlp.gate; mlp.shared_expert_gate]` (`[257, 2048]`) into 1 Linear dispatch (-40 launches/step!)
+                do_async_moe = ly_idx in async_moe_checkpoints
+                # Fuse `[mlp.gate; dequant(mlp.shared_expert_gate)]` (`[2048, 257]` bf16) into 1 matmul (-40 launches/step!)
                 fused_gsg_w: mx.array | None = None
-                if (
-                    isinstance(gate_fn, nn.Linear)
-                    and isinstance(shg_fn, nn.Linear)
-                    and "bias" not in gate_fn
-                    and "bias" not in shg_fn
-                    and gate_fn.weight.dtype == shg_fn.weight.dtype
-                    and int(gate_fn.weight.shape[1]) == int(shg_fn.weight.shape[1])
-                ):
-                    fused_gsg_w = mx.contiguous(mx.concatenate([gate_fn.weight, shg_fn.weight], axis=0).T)
+                gw_bf16 = _deq_linear_to_bf16(gate_fn)
+                sgw_bf16 = _deq_linear_to_bf16(shg_fn)
+                if gw_bf16 is not None and sgw_bf16 is not None and int(gw_bf16.shape[1]) == int(sgw_bf16.shape[1]):
+                    fused_gsg_w = mx.contiguous(mx.concatenate([gw_bf16, sgw_bf16], axis=0).T)
                     mx.eval(fused_gsg_w)
-                    n_exp_g = int(gate_fn.weight.shape[0])
+                    n_exp_g = int(gw_bf16.shape[0])
 
                     def _fast_q4_moe(
                         x: mx.array,
@@ -3576,12 +3763,16 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                         _ne=n_exp_g,
                         _sw=sw_fn,
                         _sh=sh_fn,
+                        _async=do_async_moe,
                     ) -> mx.array:
-                        gsg = x @ _fwt
+                        gsg = x.astype(_fwt.dtype) @ _fwt
                         inds, sc = _r(gsg[..., :_ne])
                         sw_out = _sw(x, inds)
                         sh_out = _sh(x)
-                        return _c(sw_out, sc, sh_out, gsg[..., _ne:])
+                        out = _c(sw_out, sc, sh_out, gsg[..., _ne:])
+                        if _async and int(x.shape[1]) <= 16:
+                            mx.async_eval(out)
+                        return out
                 else:
                     def _fast_q4_moe(
                         x: mx.array,
@@ -3591,11 +3782,15 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                         _sw=sw_fn,
                         _sh=sh_fn,
                         _sg=shg_fn,
+                        _async=do_async_moe,
                     ) -> mx.array:
                         inds, sc = _r(_gf(x))
                         sw_out = _sw(x, inds)
                         sh_out = _sh(x)
-                        return _c(sw_out, sc, sh_out, _sg(x))
+                        out = _c(sw_out, sc, sh_out, _sg(x))
+                        if _async and int(x.shape[1]) <= 16:
+                            mx.async_eval(out)
+                        return out
 
                 _set_module_call(mlp, _fast_q4_moe)
                 mlp._silicon_q4_moe_compiled = True
@@ -3804,7 +3999,76 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                     Wcols_ple = int(mm0._packed_bytes) // 4
                     Gcols_ple = Rw_ple // Gs_ple
 
+                    # Fast O(1) direct per-head lookup for B=1 small L<=16 when shards are 1-to-1 with heads (0 NumPy flatnonzero!)
+                    can_direct_per_head = (
+                        P_ple == 1
+                        and G_ple == 3
+                        and mm0._interleaved is None
+                        and len(mm0._shards) == Ht_ple
+                        and Mode_ple != "nvfp4"
+                    )
+                    head_ars_1 = [mm0._shards[h][2] for h in range(Ht_ple)] if can_direct_per_head else []
+                    head_sz_1 = [int(x) for x in all_sizes[0].tolist()] if can_direct_per_head else []
+                    m0_1 = int(all_mults[0, 0]) if can_direct_per_head else 0
+                    m1_1 = int(all_mults[0, 1]) if can_direct_per_head else 0
+                    m2_1 = int(all_mults[0, 2]) if can_direct_per_head else 0
+
                     def _fast_batch_ple(in_mx: mx.array, cache_list: list[Any]) -> dict[int, mx.array]:
+                        if can_direct_per_head and int(in_mx.shape[0]) == 1 and int(in_mx.shape[1]) <= 16:
+                            L_p = int(in_mx.shape[1])
+                            v_list = [int(x) for x in in_mx[0].tolist()]
+                            c1_p = cache_list[ple_layer_indices[0]]
+                            prev_list = (
+                                [int(x) for x in c1_p[3][0].tolist()]
+                                if (c1_p is not None and c1_p[3] is not None)
+                                else [Eos_ple] * C_ple
+                            )
+                            seq = prev_list + v_list
+                            hist_mx = mx.array([seq], dtype=mx.int64)
+                            if c1_p is not None:
+                                if getattr(c1_p, "_speculation", None) is not None and hasattr(c1_p, "update_window"):
+                                    c1_p.update_window(3, hist_mx, C_ple)
+                                else:
+                                    c1_p[3] = hist_mx[:, -C_ple:]
+                            w_b1 = np.empty((L_p * Ht_ple, Wcols_ple), dtype=np.uint32)
+                            s_b1 = np.empty((L_p * Ht_ple, Gcols_ple), dtype=np.uint16)
+                            b_b1 = np.empty((L_p * Ht_ple, Gcols_ple), dtype=np.uint16)
+                            last_eos = -1
+                            for i_e in range(C_ple):
+                                if seq[i_e] == Eos_ple:
+                                    last_eos = i_e
+                            for t_i in range(L_p):
+                                pos = C_ple + t_i
+                                pis = pos - (last_eos + 1)
+                                t0 = seq[pos]
+                                t1 = seq[pos - 1] if pis >= 1 else Eos_ple
+                                t2 = seq[pos - 2] if pis >= 2 else Eos_ple
+                                if t0 == Eos_ple:
+                                    last_eos = pos
+                                x2 = (t0 * m0_1) ^ (t1 * m1_1)
+                                x3 = x2 ^ (t2 * m2_1)
+                                base = t_i * Ht_ple
+                                for h_i in range(Hp_ple):
+                                    ar = head_ars_1[h_i]
+                                    rid = x2 % head_sz_1[h_i]
+                                    w_b1[base + h_i] = ar["weight"][rid]
+                                    s_b1[base + h_i] = ar["scales"][rid]
+                                    b_b1[base + h_i] = ar["biases"][rid]
+                                for h_i in range(Hp_ple, Ht_ple):
+                                    ar = head_ars_1[h_i]
+                                    rid = x3 % head_sz_1[h_i]
+                                    w_b1[base + h_i] = ar["weight"][rid]
+                                    s_b1[base + h_i] = ar["scales"][rid]
+                                    b_b1[base + h_i] = ar["biases"][rid]
+                            deq1 = mx.dequantize(
+                                mx.array(w_b1, dtype=mx.uint32),
+                                mx.array(s_b1, dtype=mx.uint16).view(mx.bfloat16),
+                                mx.array(b_b1, dtype=mx.uint16).view(mx.bfloat16),
+                                group_size=Gs_ple,
+                                bits=Bits_ple,
+                            ).reshape(1, L_p, Ht_ple * Rw_ple)
+                            return {ple_layer_indices[0]: deq1}
+
                         in_np = np.asarray(in_mx, dtype=np.int64)
                         B_p, L_p = in_np.shape
                         c0_p = cache_list[ple_layer_indices[0]]
@@ -4014,6 +4278,31 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                 )
                 create_ssm_mask = getattr(q4_lang, "_create_qwen3_5_ssm_mask")
 
+                nax_multi_argmax = None
+                if (
+                    not bool(model.args.tie_word_embeddings)
+                    and hasattr(model, "lm_head")
+                    and isinstance(model.lm_head, nn.QuantizedLinear)
+                    and getattr(model.lm_head, "biases", None) is not None
+                    and "bias" not in model.lm_head
+                ):
+                    lm_h_ref = model.lm_head
+
+                    @mx.compile
+                    def _nax_multi_argmax(h_in: mx.array) -> mx.array:
+                        lg = mx.quantized_matmul(
+                            h_in,
+                            lm_h_ref.weight,
+                            lm_h_ref.scales,
+                            lm_h_ref.biases,
+                            transpose=True,
+                            group_size=lm_h_ref.group_size,
+                            bits=lm_h_ref.bits,
+                        )
+                        return mx.argmax(lg[0], axis=-1).astype(mx.int32)
+
+                    nax_multi_argmax = _nax_multi_argmax
+
                 class _DeferredQwen4SpecTx:
                     def __init__(self, base_tx: Any, total_len: int, gdn_recs: list[tuple[Any, ...]]) -> None:
                         self._base_tx = base_tx
@@ -4024,6 +4313,7 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                         self._base_tx.commit(lengths)
                         n_k = int(lengths[0])
                         keeps_a = mx.array([n_k], dtype=mx.int32) if 0 < n_k < self._total else None
+                        dirty: list[mx.array] = []
                         for lc_r, gp_r, proj_r, cs0_r, st0_r, c_fin_r, win_r, st_fin_r in self._gdn_recs:
                             if n_k <= 0:
                                 lc_r[0] = cs0_r
@@ -4039,8 +4329,12 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                                     st0_r, st_fin_r, keeps_a,
                                     hk=gp_r["hk"], hv=gp_r["hv"], dk=gp_r["dk"], dv=gp_r["dv"],
                                 )
+                                dirty.append(lc_r[0])
+                                dirty.append(lc_r[1])
                             if hasattr(lc_r, "advance") and n_k > 0:
                                 lc_r.advance(n_k)
+                        if dirty:
+                            mx.async_eval(*dirty)
 
                     def abort(self) -> None:
                         self._base_tx.abort()
@@ -4054,8 +4348,6 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                 ):
                     L_blk = int(v_in.shape[1])
                     cap_set = set(capture_ids)
-                    # Only wrap QSA KV layers + the 1 PLE ArraysCache layer in start_speculative_cache;
-                    # the 29 pure GDN layers defer per-step state allocation (saving ~274 MiB DRAM writes/round!).
                     tx_sub_caches = [
                         c for idx, c in enumerate(cache_list)
                         if (not inner_m.layers[idx].is_linear) or (idx in ple_set) or (gdn_metal_plans[idx] is None)
@@ -4063,14 +4355,6 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                     base_tx = start_speculative_cache(tx_sub_caches, L_blk)
                     gdn_recs: list[tuple[Any, ...]] = []
                     try:
-                        if fast_ple_batch_fn is not None:
-                            pre_ple = fast_ple_batch_fn(v_in, cache_list)
-                        else:
-                            pre_ple = {
-                                p_idx: inner_m.layers[p_idx].ple.ple_embedding(v_in, cache_list[p_idx])
-                                for p_idx in ple_layer_indices
-                            }
-
                         h = mx.tile(inner_m.embed_tokens(v_in), (1, 1, hc_count))
                         fa_c = cache_list[inner_m.fa_idx]
                         pos_off = int(getattr(fa_c, "offset", 0)) if fa_c is not None else 0
@@ -4085,7 +4369,67 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
 
                         cap_map: dict[int, mx.array] = {}
                         pending_w: tuple[mx.array, mx.array] | None = None
-                        for idx, (ly, lc) in enumerate(zip(inner_m.layers, cache_list)):
+                        start_idx = 0
+
+                        # Overlap Layer 0 GPU execution right behind DFlash2 drafter BEFORE host PLE lookup reads `v_in`!
+                        if (
+                            0 not in ple_set
+                            and len(inner_m.layers) > 1
+                            and inner_m.layers[0].is_linear
+                            and gdn_metal_plans[0] is not None
+                            and ssm_mask is None
+                            and cache_list[0] is not None
+                            and getattr(cache_list[0], "lengths", None) is None
+                            and 1 <= L_blk <= 16
+                        ):
+                            ly0, lc0, gp0 = inner_m.layers[0], cache_list[0], gdn_metal_plans[0]
+                            ahc0_p = attn_hc_plans[0]
+                            if ahc0_p is not None and ahc0_p.can_fuse_rows(L_blk):
+                                mixed0, h, inj_w0 = ahc0_p.forward(h, None)
+                            else:
+                                mixed0, h, inj_w0 = ly0.attn_hyper_connection(h)
+                            g_m0 = gp0["gdn"]
+                            proj0 = mx.quantized_matmul(
+                                mixed0, gp0["fw"], gp0["fs"], gp0["fb"],
+                                transpose=True, group_size=gp0["fgs"], bits=gp0["fbits"],
+                            )
+                            cs0 = lc0[0] if lc0[0] is not None else mx.zeros((1, 3, gp0["cdim"]), dtype=mixed0.dtype)
+                            st0 = lc0[1] if lc0[1] is not None else mx.zeros((1, gp0["hv"], gp0["dv"], gp0["dk"]), dtype=mx.float32)
+                            co0, wn0, so0, gy0 = silicon_qwen4_gdn_step(
+                                proj0, cs0, gp0["cw"], gp0["qsc"], g_m0.A_log, g_m0.dt_bias, st0, gp0["nw"], gp0["eps"],
+                                hk=gp0["hk"], hv=gp0["hv"], dk=gp0["dk"], dv=gp0["dv"],
+                            )
+                            gdn_recs.append((lc0, gp0, proj0, cs0, st0, co0, wn0, so0))
+                            br0 = g_m0.out_proj(gy0)
+                            mhc0_p = mlp_hc_plans[0]
+                            if mhc0_p is not None and mhc0_p.can_fuse_rows(L_blk):
+                                mixed2_0, h, inj_w2_0 = mhc0_p.forward(h, (br0, inj_w0))
+                            else:
+                                h = _hc_inject(br0, h, inj_w0)
+                                mixed2_0, h, inj_w2_0 = ly0.mlp_hyper_connection(h)
+                            br2_0 = ly0.mlp(mixed2_0)  # triggers mx.async_eval(br2_0) at checkpoint 0!
+                            pending_w = (br2_0, inj_w2_0)
+                            if 0 in cap_set:
+                                if final_hc_plan is not None and final_hc_plan.can_fuse_rows(L_blk):
+                                    cap_map[0], h, _ = final_hc_plan.forward(h, pending_w)
+                                    pending_w = None
+                                else:
+                                    h = _hc_inject(pending_w[0], h, pending_w[1])
+                                    pending_w = None
+                                    cap_map[0] = inner_m.hyper_connection_mixer(h)
+                            start_idx = 1
+
+                        if fast_ple_batch_fn is not None:
+                            pre_ple = fast_ple_batch_fn(v_in, cache_list)
+                        else:
+                            pre_ple = {
+                                p_idx: inner_m.layers[p_idx].ple.ple_embedding(v_in, cache_list[p_idx])
+                                for p_idx in ple_layer_indices
+                            }
+
+                        for idx in range(start_idx, len(inner_m.layers)):
+                            ly = inner_m.layers[idx]
+                            lc = cache_list[idx]
                             l_mask = ssm_mask if ly.is_linear else fa_mask
                             if idx in pre_ple:
                                 if pending_w is not None:
@@ -4155,7 +4499,9 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                                 h = _hc_inject(pending_w[0], h, pending_w[1])
                             logits_h = inner_m.hyper_connection_mixer(h)
                         v_preds = None
-                        if can_q_argmax:
+                        if L_blk >= 2 and nax_multi_argmax is not None:
+                            v_preds = nax_multi_argmax(logits_h)
+                        elif can_q_argmax:
                             sampled = bif.quantized_argmax(model.lm_head, logits_h)
                             if sampled is not None:
                                 v_preds = sampled.reshape(-1).astype(mx.int32)
@@ -4174,12 +4520,20 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                         raise
 
                 drafter = SiliconDFlash2Drafter(df_dir, model, quantize_bits=4)
+                drafter.warmup_kernels((2, 3, 4, 5))
                 model._silicon_dflash2_drafter = drafter
                 model._silicon_dflash2_verify = _fast_verify_dflash_block
                 stats["dflash2_drafter_bound"] = 1
 
-                # Pre-compile Metal kernels for S = 1, 3, 4 at bind time so 0 ms of Metal JIT occurs in benchmarks
+                # Pre-compile Metal kernels for S = 1..6 at bind time so 0 ms of Metal JIT occurs in benchmarks
                 try:
+                    c_warm = model.make_cache()
+                    for lw in (3, 4, 5, 6):
+                        vin_w = mx.ones((1, lw), dtype=mx.int32)
+                        vp_w, hf_w, tx_w = _fast_verify_dflash_block(vin_w, c_warm, drafter.target_layer_ids)
+                        mx.eval(vp_w, hf_w)
+                        tx_w.abort()
+                    del c_warm
                     gp0 = next((g for g in gdn_metal_plans if g is not None), None)
                     ahc0 = next((p for p in attn_hc_plans if p is not None), None)
                     if gp0 is not None:
@@ -4188,7 +4542,7 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                         cs_w = mx.zeros((1, 3, gp0["cdim"]), dtype=dt0)
                         st_w = mx.zeros((1, gp0["hv"], gp0["dv"], gp0["dk"]), dtype=mx.float32)
                         kp_w = mx.array([1], dtype=mx.int32)
-                        for s_w in (1, 3, 4):
+                        for s_w in (1, 3, 4, 5, 6):
                             pr_w = mx.zeros((1, s_w, p_tot), dtype=dt0)
                             co_w, wn_w, so_w, gy_w = silicon_qwen4_gdn_step(
                                 pr_w, cs_w, gp0["cw"], gp0["qsc"],
@@ -4204,7 +4558,7 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                                 )
                                 mx.eval(sr_w)
                     if ahc0 is not None:
-                        for s_w in (1, 3, 4):
+                        for s_w in (1, 3, 4, 5, 6):
                             if ahc0.can_fuse_rows(s_w):
                                 xh_w = mx.zeros((1, s_w, ahc0.width), dtype=ahc0.dtype)
                                 br_w = mx.zeros((1, s_w, ahc0.hidden), dtype=ahc0.dtype)
@@ -4217,6 +4571,23 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
                                     mx.eval(mf_w)
                 except Exception:
                     pass
+        except Exception:
+            pass
+
+        # Enable Metal wired residency + pre-fault 256-expert pages so first decode pass hits 0 VM soft page faults
+        try:
+            dev_info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            max_ws = int(dev_info.get("max_recommended_working_set_size", 0))
+            if max_ws >= 48 * (1024 ** 3) and hasattr(mx, "set_wired_limit"):
+                mx.set_wired_limit(max_ws)
+            prefault_sums = []
+            for ly_pf in inner_m.layers:
+                sw_pf = getattr(getattr(ly_pf, "mlp", None), "switch_mlp", None)
+                if sw_pf is not None and hasattr(sw_pf, "_silicon_fused_gu_plan"):
+                    gw_pf, gs_pf, gb_pf = sw_pf._silicon_fused_gu_plan
+                    prefault_sums.append(mx.sum(gw_pf[:, ::16, 0]) + mx.sum(sw_pf.down_proj["weight"][:, ::16, 0]))
+            if prefault_sums:
+                mx.eval(*prefault_sums)
         except Exception:
             pass
 
@@ -4849,6 +5220,8 @@ def _bind_gemma4_ple_and_head_fast_path(
                         kvs, offset = intermediates[prev_idx]
                         h, kvs, offset = layer(h, mask, c, per_layer_input=pli, shared_kv=kvs, offset=offset)
                         intermediates[idx] = (kvs, offset)
+                        if l_orig <= 16 and (idx % 8 == 0) and idx + 4 < n_layers:
+                            mx.async_eval(h)
                     return target_m.norm(h)
 
                 _set_module_call(target_m, _fast_g4_text_call)
@@ -4904,6 +5277,8 @@ def _bind_gemma4_ple_and_head_fast_path(
                         kvs, offset = intermediates[prev_idx]
                         h, kvs, offset = layer(h, mask, c, per_layer_input=None, shared_kv=kvs, offset=offset)
                         intermediates[idx] = (kvs, offset)
+                        if l_orig <= 16 and (idx % 7 == 0) and idx + 4 < n_layers:
+                            mx.async_eval(h)
                     return target_m.norm(h)
 
                 _set_module_call(target_m, _fast_g4_nople_text_call)
@@ -5554,7 +5929,7 @@ def _load_inkling2_mlx_lm_layout_text_only(
 
 
 class _SiliconFusedGateUpMLP(nn.Module):
-    """Fused 4-bit/8-bit `[W_gate; W_up]` QMM + Metal 4 `fused_swiglu` / `geglu` dense MLP (zero extra weight RAM)."""
+    """Fused 3-bit/4-bit/8-bit `[W_gate; W_up]` QMM + Metal 4 `fused_swiglu` / `fused_swiglu_fwht256_metal` dense MLP."""
 
     def __init__(self, orig_mlp: nn.Module, *, fused_swiglu_fn: Callable[[mx.array], mx.array]) -> None:
         super().__init__()
@@ -5565,15 +5940,30 @@ class _SiliconFusedGateUpMLP(nn.Module):
         self._group_size = int(gp.group_size)
         self._cast_back = gp.scales.dtype == mx.float32
         self._hadamard_rot = bool(getattr(gp, "_is_hadamard_rotated", False))
-        if self._hadamard_rot:
+        self._input_prerotated = False
+        self._gu_signs: mx.array | None = getattr(gp, "signs", None) if self._hadamard_rot else None
+        self._fwht_fn: Callable[[mx.array], mx.array] | None = None
+        if self._hadamard_rot and self._gu_signs is None:
             from compiler.sllm_packager import fwht64_last_dim
 
-            self._fwht_fn: Callable[[mx.array], mx.array] | None = fwht64_last_dim
-        else:
-            self._fwht_fn = None
+            self._fwht_fn = fwht64_last_dim
         self._fused_swiglu = fused_swiglu_fn
+        self._down_signs: mx.array | None = (
+            getattr(self.down_proj, "signs", None)
+            if (
+                bool(getattr(self.down_proj, "_is_hadamard_rotated", False))
+                and hasattr(self.down_proj, "forward_prerotated")
+                and getattr(fused_swiglu_fn, "__name__", "") == "fused_swiglu"
+            )
+            else None
+        )
+        pf_hgu = getattr(orig_mlp, "_sllm_prefused_hadamard_gate_up", None)
         pf_gu = getattr(orig_mlp, "_sllm_prefused_gate_up", None)
-        if pf_gu is not None:
+        if pf_hgu is not None:
+            self.gu_weight, self.gu_scales, self.gu_biases = pf_hgu.weight, pf_hgu.scales, pf_hgu.biases
+            if getattr(pf_hgu, "signs", None) is not None:
+                self._gu_signs = pf_hgu.signs
+        elif pf_gu is not None:
             self.gu_weight, self.gu_scales, self.gu_biases = pf_gu[0], pf_gu[1], pf_gu[2]
         else:
             self.gu_weight = mx.concatenate([gp.weight, up.weight], axis=0)
@@ -5582,7 +5972,17 @@ class _SiliconFusedGateUpMLP(nn.Module):
             mx.eval(self.gu_weight, self.gu_scales, self.gu_biases)
 
     def __call__(self, x: mx.array) -> mx.array:
-        x_in = self._fwht_fn(x) if self._fwht_fn is not None else x
+        if self._hadamard_rot and not self._input_prerotated:
+            if self._gu_signs is not None:
+                from hadamard_metal import fwht256_metal
+
+                x_in = fwht256_metal(x, self._gu_signs)
+            elif self._fwht_fn is not None:
+                x_in = self._fwht_fn(x)
+            else:
+                x_in = x
+        else:
+            x_in = x
         gu = mx.quantized_matmul(
             x_in,
             self.gu_weight,
@@ -5594,8 +5994,14 @@ class _SiliconFusedGateUpMLP(nn.Module):
         )
         if self._cast_back and gu.dtype != x.dtype:
             gu = gu.astype(x.dtype)
-        act = self._fused_swiglu(gu)
-        out = self.down_proj(act)
+        if self._down_signs is not None:
+            from hadamard_metal import fused_swiglu_fwht256_metal
+
+            act_rot = fused_swiglu_fwht256_metal(gu, self._down_signs)
+            out = self.down_proj.forward_prerotated(act_rot)
+        else:
+            act = self._fused_swiglu(gu)
+            out = self.down_proj(act)
         return out.astype(x.dtype) if out.dtype != x.dtype else out
 
 

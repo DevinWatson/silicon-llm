@@ -24,6 +24,7 @@ if str(BENCH_DIR) not in sys.path:
 _HOME_PREFIX = "/" + "Users/"
 _LINUX_HOME = "/" + "home/"
 _LAN_PREFIX = ".".join(["192", "168", ""])
+_TB5_PREFIX = ".".join(["169", "254", ""])
 _HOST_TOKEN = "mc" + "studio"
 _LEAK_RE = re.compile(
     re.escape(_HOME_PREFIX)
@@ -31,6 +32,8 @@ _LEAK_RE = re.compile(
     + re.escape(_LINUX_HOME)
     + r"|"
     + re.escape(_LAN_PREFIX)
+    + r"|"
+    + re.escape(_TB5_PREFIX)
     + r"|"
     + _HOST_TOKEN,
     re.IGNORECASE,
@@ -59,6 +62,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
         dirty = {
             "path": _HOME_PREFIX + "alice/weights/model.gguf",
             "ip": _LAN_PREFIX + "1.42",
+            "tb5": _TB5_PREFIX + "10.2",
             "node": _HOST_TOKEN + "2",
         }
         clean = sanitize_value(dirty)
@@ -179,7 +183,7 @@ class TestHeadToHeadSuite(unittest.TestCase):
         built = mod.build_data()
         self.assertIn("competitors", built)
         self.assertIn("roofline_audit", built)
-        self.assertEqual(built["meta"]["release"], "v5.7.0")
+        self.assertEqual(built["meta"]["release"], "v5.8.0")
 
     def test_no_competitor_proxy_relabeling_in_silicon_adapters(self) -> None:
         """Permanent AST + JSON integrity guard: NO `siliconllm_*` adapter may proxy competitor engines."""

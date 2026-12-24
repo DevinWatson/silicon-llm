@@ -250,8 +250,25 @@ class SiliconMmapBigramEngram:
             f.write(arr.tobytes())
         return cls(bin_path, num_buckets=num_buckets, dim=dim)
 
-    def lookup_bigram(self, input_ids: mx.array, prev_last_tok: int = 0) -> mx.array:
-        """Hash `(prev_tok, cur_tok)` on ARMv9 CPU & gather demand-paged FP16 rows in `<15 us`."""
+    def lookup_bigram(
+        self,
+        input_ids: mx.array,
+        prev_last_tok: int = 0,
+        raw_ids: list[int] | None = None,
+    ) -> mx.array:
+        """Hash `(prev_tok, cur_tok)` on ARMv9 CPU & gather demand-paged FP16 rows in `<5 us` (`0` GPU sync when `raw_ids` given)."""
+        if raw_ids is not None:
+            L = len(raw_ids)
+            cur_u = np.array(raw_ids, dtype=np.uint64)
+            prev_u = np.empty((L,), dtype=np.uint64)
+            prev_u[0] = np.uint64(max(0, int(prev_last_tok)))
+            if L > 1:
+                prev_u[1:] = cur_u[:-1]
+            hashed = (
+                (prev_u * np.uint64(11400714819323198485)) ^ (cur_u * np.uint64(14029467366897019727))
+            ) % np.uint64(self.num_buckets)
+            rows = np.ascontiguousarray(self._table[hashed.astype(np.int64)])[None, :, :]
+            return mx.array(rows)
         ids_np = np.asarray(input_ids, dtype=np.uint64)  # [B, L]
         prev_np = np.empty_like(ids_np)
         prev_np[:, 0] = np.uint64(max(0, int(prev_last_tok)))
@@ -303,6 +320,176 @@ class TrackGatedDeltaState:
         return (self.offset, self.state)
 
 
+_GDN64_METAL_NO_STEPS = None
+_GDN64_METAL_WITH_STEPS = None
+
+
+def _build_gdn64_metal_source(record_steps: bool) -> str:
+    step_write = (
+        """
+                uint st_base = (((b * L_U + t) * uint(H_TOT) + h) * 64u + r) * 64u;
+                step_states[st_base + c0] = s0[i];
+                step_states[st_base + c1] = s1[i];
+        """
+        if record_steps
+        else ""
+    )
+    return f"""
+        uint tid  = thread_position_in_threadgroup.x;
+        uint sg   = tid >> 5;
+        uint lane = tid & 31u;
+        uint bh   = threadgroup_position_in_grid.y;
+
+        constexpr uint H_U = uint(H_TOT);
+        const uint L_U = uint(qkvz_shape[1]);
+        constexpr uint HD_ALL = H_U * 64u;
+        uint b = bh / H_U;
+        uint h = bh % H_U;
+
+        uint c0 = lane << 1;
+        uint c1 = c0 + 1u;
+        uint r_base = sg << 3;
+
+        float s0[8];
+        float s1[8];
+        uint s_bh_off = bh * 4096u;
+        #pragma unroll
+        for (uint i = 0u; i < 8u; ++i) {{
+            uint sr = s_bh_off + ((r_base + i) << 6);
+            s0[i] = float(S_in[sr + c0]);
+            s1[i] = float(S_in[sr + c1]);
+        }}
+
+        float nw0 = float(norm_w[h * 64u + c0]);
+        float nw1 = float(norm_w[h * 64u + c1]);
+        constexpr float EPS_F = float(EPS_NANO) * 1e-9f;
+
+        threadgroup float tg_y[64];
+
+        for (uint t = 0u; t < L_U; ++t) {{
+            uint tok_idx = b * L_U + t;
+            uint q_off = tok_idx * (4u * HD_ALL) + h * 64u;
+            uint k_off = q_off + HD_ALL;
+            uint v_off = k_off + HD_ALL;
+            uint z_off = v_off + HD_ALL;
+
+            float kr0 = float(qkvz[k_off + c0]);
+            float kr1 = float(qkvz[k_off + c1]);
+            float inv_k = metal::precise::rsqrt(simd_sum(kr0 * kr0 + kr1 * kr1) + 1e-6f);
+            float kt0 = kr0 * inv_k;
+            float kt1 = kr1 * inv_k;
+
+            float qt0 = float(qkvz[q_off + c0]) * 0.125f;
+            float qt1 = float(qkvz[q_off + c1]) * 0.125f;
+
+            uint bd_off = (tok_idx * H_U + h) * 2u;
+            float bd0 = float(bd_raw[bd_off]);
+            float bd1 = float(bd_raw[bd_off + 1u]);
+            float bt = 1.0f / (1.0f + metal::exp(-bd0));
+            float gt = 0.85f + 0.149f * (1.0f / (1.0f + metal::exp(-bd1)));
+
+            #pragma unroll
+            for (uint i = 0u; i < 8u; ++i) {{
+                uint r = r_base + i;
+                s0[i] *= gt;
+                s1[i] *= gt;
+                float vp = simd_sum(s0[i] * kt0 + s1[i] * kt1);
+                float dl = (float(qkvz[v_off + r]) - vp) * bt;
+                s0[i] += dl * kt0;
+                s1[i] += dl * kt1;
+                float yr = simd_sum(s0[i] * qt0 + s1[i] * qt1);
+                if (lane == 0u) {{
+                    tg_y[r] = yr;
+                }}
+                {step_write}
+            }}
+
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (sg == 0u) {{
+                float y0 = float(T(tg_y[c0]));
+                float y1 = float(T(tg_y[c1]));
+                float inv_rms = metal::precise::rsqrt(simd_sum(y0 * y0 + y1 * y1) * (1.0f / 64.0f) + EPS_F);
+                float z0 = float(qkvz[z_off + c0]);
+                float z1 = float(qkvz[z_off + c1]);
+                float sz0 = float(T(z0 / (1.0f + metal::exp(-z0))));
+                float sz1 = float(T(z1 / (1.0f + metal::exp(-z1))));
+                uint out_off = (tok_idx * H_U + h) * 64u;
+                out[out_off + c0] = T(T(y0 * inv_rms * nw0) * T(sz0));
+                out[out_off + c1] = T(T(y1 * inv_rms * nw1) * T(sz1));
+            }}
+
+            if (t + 1u < L_U) {{
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }}
+        }}
+
+        #pragma unroll
+        for (uint i = 0u; i < 8u; ++i) {{
+            uint sr = s_bh_off + ((r_base + i) << 6);
+            S_out[sr + c0] = s0[i];
+            S_out[sr + c1] = s1[i];
+        }}
+    """
+
+
+def _gdn64_fused_metal_scan(
+    qkvz: mx.array,
+    bd_raw: mx.array,
+    S_in: mx.array,
+    norm_w_tiled: mx.array,
+    *,
+    B: int,
+    L: int,
+    H_tot: int,
+    eps_nano: int = 1000,
+    record_steps: bool = False,
+) -> tuple[mx.array, mx.array, mx.array | None]:
+    """Single-dispatch Metal `D=64` GatedDeltaNet scan (`8` simdgroups/head, register-resident `64x64` state)."""
+    global _GDN64_METAL_NO_STEPS, _GDN64_METAL_WITH_STEPS
+    out_dt = qkvz.dtype
+    if record_steps:
+        if _GDN64_METAL_WITH_STEPS is None:
+            _GDN64_METAL_WITH_STEPS = mx.fast.metal_kernel(
+                name="gdn64_fused_scan_steps",
+                input_names=["qkvz", "bd_raw", "S_in", "norm_w"],
+                output_names=["out", "S_out", "step_states"],
+                source=_build_gdn64_metal_source(True),
+                ensure_row_contiguous=True,
+            )
+        y_out, s_out, st_all = _GDN64_METAL_WITH_STEPS(
+            inputs=[qkvz, bd_raw, S_in, norm_w_tiled],
+            template=[("T", out_dt), ("H_TOT", H_tot), ("EPS_NANO", eps_nano)],
+            grid=(256, B * H_tot, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(B, L, H_tot * 64), (B, H_tot, 64, 64), (B, L, H_tot, 64, 64)],
+            output_dtypes=[out_dt, mx.float32, mx.float32],
+        )
+        return y_out, s_out, st_all
+
+    if _GDN64_METAL_NO_STEPS is None:
+        _GDN64_METAL_NO_STEPS = mx.fast.metal_kernel(
+            name="gdn64_fused_scan_nosteps",
+            input_names=["qkvz", "bd_raw", "S_in", "norm_w"],
+            output_names=["out", "S_out"],
+            source=_build_gdn64_metal_source(False),
+            ensure_row_contiguous=True,
+        )
+    y_out, s_out = _GDN64_METAL_NO_STEPS(
+        inputs=[qkvz, bd_raw, S_in, norm_w_tiled],
+        template=[("T", out_dt), ("H_TOT", H_tot), ("EPS_NANO", eps_nano)],
+        grid=(256, B * H_tot, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(B, L, H_tot * 64), (B, H_tot, 64, 64)],
+        output_dtypes=[out_dt, mx.float32],
+    )
+    return y_out, s_out, None
+
+
+def _can_fuse_qlinears(mods: tuple[Any, ...]) -> bool:
+    return all(isinstance(m, nn.QuantizedLinear) for m in mods) and len({(m.bits, m.group_size) for m in mods}) == 1
+
+
 @mx.compile
 def _gdn_chunk16_compiled(
     qf: mx.array,
@@ -345,6 +532,34 @@ class TrackGatedDeltaNet(nn.Module):
         self.beta_decay_proj = nn.Linear(track_dim, 2 * self.n_heads, bias=True)
         self.out_norm = nn.RMSNorm(head_dim, eps=cfg.rms_norm_eps)
         self.o_proj = _make_linear(self.inner_dim, track_dim, cfg)
+        self.eps_nano = max(1, int(round(float(cfg.rms_norm_eps) * 1e9)))
+
+    def _invalidate_fast_cache(self) -> None:
+        for attr in ("_fast_qkvz_q", "_fast_qkvz_fp", "_fast_norm_w"):
+            if attr in self.__dict__:
+                object.__delattr__(self, attr)
+
+    def _run_qkvz_fast(self, x: mx.array) -> mx.array:
+        mods = (self.q_proj, self.k_proj, self.v_proj, self.z_proj)
+        if _can_fuse_qlinears(mods):
+            pack = self.__dict__.get("_fast_qkvz_q")
+            if pack is None or pack[5] is not self.q_proj.weight:
+                w_c = mx.concatenate([m.weight for m in mods], axis=0)
+                s_c = mx.concatenate([m.scales for m in mods], axis=0)
+                b_c = mx.concatenate([m.biases for m in mods], axis=0)
+                mx.eval(w_c, s_c, b_c)
+                pack = (w_c, s_c, b_c, self.q_proj.group_size, self.q_proj.bits, self.q_proj.weight)
+                object.__setattr__(self, "_fast_qkvz_q", pack)
+            return mx.quantized_matmul(x, pack[0], scales=pack[1], biases=pack[2], transpose=True, group_size=pack[3], bits=pack[4])
+        if all(not getattr(m, "use_2bit_qat", False) for m in mods):
+            fp_pack = self.__dict__.get("_fast_qkvz_fp")
+            if fp_pack is None or fp_pack[1] is not self.q_proj.weight:
+                w_t = mx.contiguous(mx.concatenate([m.weight for m in mods], axis=0).T)
+                mx.eval(w_t)
+                fp_pack = (w_t, self.q_proj.weight)
+                object.__setattr__(self, "_fast_qkvz_fp", fp_pack)
+            return x @ fp_pack[0].astype(x.dtype)
+        return mx.concatenate([m(x) for m in mods], axis=-1)
 
     def __call__(
         self,
@@ -355,16 +570,62 @@ class TrackGatedDeltaNet(nn.Module):
         B, L, _ = x.shape
         H, D = self.n_heads, self.head_dim
 
-        q = self.q_proj(x).reshape(B, L, H, D) * self.scale
-        k_raw = self.k_proj(x).reshape(B, L, H, D)
-        # L2 normalize keys along head_dim for unconditionally stable delta-rule state updates
-        k = k_raw * mx.rsqrt(mx.sum(k_raw * k_raw, axis=-1, keepdims=True) + 1e-6)
-        v = self.v_proj(x).reshape(B, L, H, D)
-        z = nn.silu(self.z_proj(x).reshape(B, L, H, D))
+        use_metal_fast = (
+            D == 64
+            and not getattr(self, "_autograd_active", False)
+            and not getattr(self.q_proj, "use_2bit_qat", False)
+        )
+        if use_metal_fast:
+            qkvz = self._run_qkvz_fast(x)
+            bd = self.beta_decay_proj(x)
+            S_in = (
+                state_cache.state
+                if (state_cache is not None and state_cache.state is not None)
+                else mx.zeros((B, H, 64, 64), dtype=mx.float32)
+            )
+            nw_t = self.__dict__.get("_fast_norm_w")
+            if nw_t is None or nw_t[1] is not self.out_norm.weight:
+                tiled = mx.tile(self.out_norm.weight, (H,))
+                mx.eval(tiled)
+                nw_t = (tiled, self.out_norm.weight)
+                object.__setattr__(self, "_fast_norm_w", nw_t)
+            want_steps = record_step_states is not None
+            gated_flat, S_out, st_all = _gdn64_fused_metal_scan(
+                qkvz,
+                bd,
+                S_in,
+                nw_t[0],
+                B=B,
+                L=L,
+                H_tot=H,
+                eps_nano=self.eps_nano,
+                record_steps=want_steps,
+            )
+            if want_steps and st_all is not None and record_step_states is not None:
+                for t_idx in range(L):
+                    record_step_states.append(st_all[:, t_idx])
+            if state_cache is not None:
+                state_cache.state = S_out
+                state_cache.offset += L
+            return self.o_proj(gated_flat)
 
-        bd = self.beta_decay_proj(x).reshape(B, L, H, 2)
-        beta = mx.sigmoid(bd[..., 0:1])  # [B, L, H, 1]
-        decay = 0.85 + 0.149 * mx.sigmoid(bd[..., 1:2])  # [B, L, H, 1] in (0.85, 0.999)
+        mods_qkvz = (self.q_proj, self.k_proj, self.v_proj, self.z_proj)
+        if all(not getattr(m, "use_2bit_qat", False) and hasattr(m, "weight") and not isinstance(m, nn.QuantizedLinear) for m in mods_qkvz):
+            w_cat = mx.concatenate([m.weight for m in mods_qkvz], axis=0)
+            qkvz_raw = x @ mx.contiguous(w_cat.T).astype(x.dtype)
+            q_part, k_part, v_part, z_part = mx.split(qkvz_raw, 4, axis=-1)
+        else:
+            q_part, k_part, v_part, z_part = self.q_proj(x), self.k_proj(x), self.v_proj(x), self.z_proj(x)
+        qf = q_part.reshape(B, L, H, D).astype(mx.float32) * self.scale
+        k_raw = k_part.reshape(B, L, H, D).astype(mx.float32)
+        # L2 normalize keys in FP32 along head_dim for unconditionally stable delta-rule state updates
+        kf = k_raw * mx.rsqrt(mx.sum(k_raw * k_raw, axis=-1, keepdims=True) + 1e-6)
+        vf = v_part.reshape(B, L, H, D).astype(mx.float32)
+        z = nn.silu(z_part.reshape(B, L, H, D))
+
+        bd = self.beta_decay_proj(x).reshape(B, L, H, 2).astype(mx.float32)
+        betaf = mx.sigmoid(bd[..., 0:1])  # [B, L, H, 1]
+        decayf = 0.85 + 0.149 * mx.sigmoid(bd[..., 1:2])  # [B, L, H, 1] in (0.85, 0.999)
 
         S = (
             state_cache.state
@@ -373,11 +634,6 @@ class TrackGatedDeltaNet(nn.Module):
         )
 
         outs: list[mx.array] = []
-        qf = q.astype(mx.float32)
-        kf = k.astype(mx.float32)
-        vf = v.astype(mx.float32)
-        betaf = beta.astype(mx.float32)
-        decayf = decay.astype(mx.float32)
 
         t_cur = 0
         if record_step_states is None and L >= 16:
@@ -454,9 +710,26 @@ class TrackStaticRingAttention(nn.Module):
 
     def __call__(self, x: mx.array, ring_cache: SiliconStaticRingKVCache | None = None) -> mx.array:
         B, L, _ = x.shape
-        q = self.q_proj(x).reshape(B, L, self.n_heads, self.head_dim).transpose(0, 2, 1, 3)
-        k = self.k_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
-        v = self.v_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+        mods = (self.q_proj, self.k_proj, self.v_proj)
+        if not getattr(self, "_autograd_active", False) and _can_fuse_qlinears(mods):
+            q_d = self.n_heads * self.head_dim
+            kv_d = self.n_kv_heads * self.head_dim
+            pack = self.__dict__.get("_fast_qkv_q")
+            if pack is None or pack[5] is not self.q_proj.weight:
+                w_c = mx.concatenate([m.weight for m in mods], axis=0)
+                s_c = mx.concatenate([m.scales for m in mods], axis=0)
+                b_c = mx.concatenate([m.biases for m in mods], axis=0)
+                mx.eval(w_c, s_c, b_c)
+                pack = (w_c, s_c, b_c, self.q_proj.group_size, self.q_proj.bits, self.q_proj.weight)
+                object.__setattr__(self, "_fast_qkv_q", pack)
+            qkv = mx.quantized_matmul(x, pack[0], scales=pack[1], biases=pack[2], transpose=True, group_size=pack[3], bits=pack[4])
+            q = qkv[..., :q_d].reshape(B, L, self.n_heads, self.head_dim).transpose(0, 2, 1, 3)
+            k = qkv[..., q_d : q_d + kv_d].reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            v = qkv[..., q_d + kv_d :].reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+        else:
+            q = self.q_proj(x).reshape(B, L, self.n_heads, self.head_dim).transpose(0, 2, 1, 3)
+            k = self.k_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            v = self.v_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
 
         if ring_cache is not None:
             off = ring_cache.offset
@@ -487,11 +760,25 @@ class TrackStaticRingAttention(nn.Module):
 class TrackSwiGLUV3(nn.Module):
     def __init__(self, track_dim: int, inter_dim: int, cfg: SiliconNativeV3Config) -> None:
         super().__init__()
+        self.inter_dim = int(inter_dim)
         self.gate_proj = _make_linear(track_dim, inter_dim, cfg)
         self.up_proj = _make_linear(track_dim, inter_dim, cfg)
         self.down_proj = _make_linear(inter_dim, track_dim, cfg)
 
     def __call__(self, x: mx.array) -> mx.array:
+        mods = (self.gate_proj, self.up_proj)
+        if not getattr(self, "_autograd_active", False) and _can_fuse_qlinears(mods):
+            pack = self.__dict__.get("_fast_gu_q")
+            if pack is None or pack[5] is not self.gate_proj.weight:
+                w_c = mx.concatenate([m.weight for m in mods], axis=0)
+                s_c = mx.concatenate([m.scales for m in mods], axis=0)
+                b_c = mx.concatenate([m.biases for m in mods], axis=0)
+                mx.eval(w_c, s_c, b_c)
+                pack = (w_c, s_c, b_c, self.gate_proj.group_size, self.gate_proj.bits, self.gate_proj.weight)
+                object.__setattr__(self, "_fast_gu_q", pack)
+            gu = mx.quantized_matmul(x, pack[0], scales=pack[1], biases=pack[2], transpose=True, group_size=pack[3], bits=pack[4])
+            d = self.inter_dim
+            return self.down_proj(nn.silu(gu[..., :d]) * gu[..., d:])
         return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
 
 
@@ -582,16 +869,81 @@ class ParallelTrackHybridBlockV3(nn.Module):
         slot_caches: list[Any] | None = None,
         gdn_step_records: list[list[mx.array]] | None = None,
     ) -> list[mx.array]:
-        out_tracks: list[mx.array] = []
+        fast_gdn = (
+            not self.is_anchor_attn
+            and self.num_tracks > 1
+            and not getattr(self, "_autograd_active", False)
+            and all(
+                m.head_dim == 64 and not getattr(m.q_proj, "use_2bit_qat", False)
+                for m in self.mixers
+            )
+        )
+        if fast_gdn:
+            B, L, _ = tracks[0].shape
+            H = int(self.mixers[0].n_heads)
+            HD = H * 64
+            xns = [mx.fast.rms_norm(tracks[t_i], self.in_norms[t_i].weight, self.in_norms[t_i].eps) for t_i in range(self.num_tracks)]
+            qkvzs = [self.mixers[t_i]._run_qkvz_fast(xns[t_i]).reshape(B, L, 4, HD) for t_i in range(self.num_tracks)]
+            qkvz_all = mx.concatenate(qkvzs, axis=-1).reshape(B, L, 4 * self.num_tracks * HD)
+            bd_all = mx.concatenate([self.mixers[t_i].beta_decay_proj(xns[t_i]) for t_i in range(self.num_tracks)], axis=-1)
+            s_ins = [
+                (
+                    slot_caches[t_i].state
+                    if (slot_caches is not None and slot_caches[t_i] is not None and slot_caches[t_i].state is not None)
+                    else mx.zeros((B, H, 64, 64), dtype=mx.float32)
+                )
+                for t_i in range(self.num_tracks)
+            ]
+            s_all_in = mx.concatenate(s_ins, axis=1)
+            nw_all = self.__dict__.get("_fast_nw_all")
+            if nw_all is None or nw_all[1] is not self.mixers[0].out_norm.weight:
+                nw_cat = mx.concatenate([mx.tile(self.mixers[t_i].out_norm.weight, (H,)) for t_i in range(self.num_tracks)], axis=0)
+                mx.eval(nw_cat)
+                nw_all = (nw_cat, self.mixers[0].out_norm.weight)
+                object.__setattr__(self, "_fast_nw_all", nw_all)
+            want_steps = gdn_step_records is not None
+            y_all, s_all_out, st_all = _gdn64_fused_metal_scan(
+                qkvz_all,
+                bd_all,
+                s_all_in,
+                nw_all[0],
+                B=B,
+                L=L,
+                H_tot=self.num_tracks * H,
+                eps_nano=self.mixers[0].eps_nano,
+                record_steps=want_steps,
+            )
+            y_parts = mx.split(y_all, self.num_tracks, axis=-1)
+            s_parts = mx.split(s_all_out, self.num_tracks, axis=1)
+            st_parts = mx.split(st_all, self.num_tracks, axis=2) if (want_steps and st_all is not None) else None
+            out_tracks: list[mx.array] = []
+            for t_i in range(self.num_tracks):
+                if st_parts is not None and gdn_step_records is not None:
+                    for t_idx in range(L):
+                        gdn_step_records[t_i].append(st_parts[t_i][:, t_idx])
+                if slot_caches is not None and slot_caches[t_i] is not None:
+                    slot_caches[t_i].state = s_parts[t_i]
+                    slot_caches[t_i].offset += L
+                xt = tracks[t_i] + self.mixers[t_i].o_proj(y_parts[t_i])
+                pn = self.post_norms[t_i]
+                xpn = mx.fast.rms_norm(xt, pn.weight, pn.eps)
+                out_tracks.append(xt + self.ffns[t_i](xpn))
+            return out_tracks
+
+        out_tracks = []
         for t_i in range(self.num_tracks):
             xt = tracks[t_i]
             ct = slot_caches[t_i] if slot_caches is not None else None
+            in_n = self.in_norms[t_i]
+            xn = mx.fast.rms_norm(xt, in_n.weight, in_n.eps) if not getattr(self, "_autograd_active", False) else in_n(xt)
             if self.is_anchor_attn:
-                xt = xt + self.mixers[t_i](self.in_norms[t_i](xt), ring_cache=ct)
+                xt = xt + self.mixers[t_i](xn, ring_cache=ct)
             else:
                 rec_list = gdn_step_records[t_i] if gdn_step_records is not None else None
-                xt = xt + self.mixers[t_i](self.in_norms[t_i](xt), state_cache=ct, record_step_states=rec_list)
-            xt = xt + self.ffns[t_i](self.post_norms[t_i](xt))
+                xt = xt + self.mixers[t_i](xn, state_cache=ct, record_step_states=rec_list)
+            pn = self.post_norms[t_i]
+            xpn = mx.fast.rms_norm(xt, pn.weight, pn.eps) if not getattr(self, "_autograd_active", False) else pn(xt)
+            xt = xt + self.ffns[t_i](xpn)
             out_tracks.append(xt)
         return out_tracks
 
@@ -641,6 +993,21 @@ class SiliconNativeLMv3(nn.Module):
     def attach_mmap_engram(self, engram: SiliconMmapBigramEngram) -> None:
         object.__setattr__(self, "_engram_bank", engram)
 
+    def set_autograd_mode(self, enabled: bool) -> None:
+        """Toggle strict differentiable MLX graph mode (True during training/grad, False for fused Metal inference)."""
+        flag = bool(enabled)
+
+        def _walk(obj: Any) -> None:
+            if isinstance(obj, list):
+                for item in obj:
+                    _walk(item)
+            elif isinstance(obj, nn.Module):
+                object.__setattr__(obj, "_autograd_active", flag)
+                for child in obj.children().values():
+                    _walk(child)
+
+        _walk(self)
+
     def effective_blocks_sequence(self) -> list[ tuple[ParallelTrackHybridBlockV3, int | None] ]:
         seq: list[tuple[ParallelTrackHybridBlockV3, int | None]] = []
         for b in self.prelude:
@@ -670,11 +1037,13 @@ class SiliconNativeLMv3(nn.Module):
         prev_last_tok: int = 0,
         return_r1_tap: bool = False,
         gdn_tx_records: dict[int, list[list[mx.array]]] | None = None,
+        raw_token_ids: list[int] | None = None,
+        last_token_only: bool = False,
     ) -> tuple[mx.array, mx.array | None]:
         h = self.embed_tokens(input_ids)
         engram: SiliconMmapBigramEngram | None = getattr(self, "_engram_bank", None)
         if engram is not None:
-            eg = engram.lookup_bigram(input_ids, prev_last_tok=prev_last_tok).astype(h.dtype)
+            eg = engram.lookup_bigram(input_ids, prev_last_tok=prev_last_tok, raw_ids=raw_token_ids).astype(h.dtype)
             h = h + self.engram_gate.astype(h.dtype) * self.engram_proj(eg)
 
         tracks = self._split_tracks(h)
@@ -682,6 +1051,7 @@ class SiliconNativeLMv3(nn.Module):
         sync_idx = 0
         r1_hidden: mx.array | None = None
         r1_end_step = self.cfg.num_prelude_layers + self.cfg.num_core_layers - 1
+        fast_infer = not getattr(self, "_autograd_active", False)
 
         for step_i, (blk, loop_r) in enumerate(seq):
             if loop_r is not None:
@@ -705,19 +1075,61 @@ class SiliconNativeLMv3(nn.Module):
                 tracks = self._split_tracks(joined)
 
             if return_r1_tap and step_i == r1_end_step:
-                r1_hidden = self.final_norm(self._join_tracks(tracks))
+                j_r1 = self._join_tracks(tracks)
+                if last_token_only:
+                    j_r1 = j_r1[:, -1:, :]
+                r1_hidden = (
+                    mx.fast.rms_norm(j_r1, self.final_norm.weight, self.final_norm.eps)
+                    if fast_infer
+                    else self.final_norm(j_r1)
+                )
 
-        h_final = self.final_norm(self._join_tracks(tracks))
+        j_fin = self._join_tracks(tracks)
+        if last_token_only:
+            j_fin = j_fin[:, -1:, :]
+        h_final = (
+            mx.fast.rms_norm(j_fin, self.final_norm.weight, self.final_norm.eps)
+            if fast_infer
+            else self.final_norm(j_fin)
+        )
         return h_final, r1_hidden
 
     def __call__(self, input_ids: mx.array, cache: list[list[Any]] | None = None) -> mx.array:
         h_final, _ = self.forward_hidden(input_ids, cache=cache)
         return self.lm_head(h_final)
 
+    def _get_cached_mtp_shortlist_q(self) -> tuple[mx.array, mx.array, mx.array, int, int] | None:
+        if not isinstance(self.lm_head, nn.QuantizedLinear):
+            return None
+        pack = self.__dict__.get("_fast_mtp_sl_q")
+        if pack is None or pack[5] is not self.lm_head.weight:
+            sl_ids = mx.stop_gradient(self._mtp_shortlist_ids)
+            sl_w = self.lm_head.weight[sl_ids]
+            sl_s = self.lm_head.scales[sl_ids]
+            sl_b = self.lm_head.biases[sl_ids]
+            mx.eval(sl_w, sl_s, sl_b)
+            pack = (sl_w, sl_s, sl_b, self.lm_head.group_size, self.lm_head.bits, self.lm_head.weight)
+            object.__setattr__(self, "_fast_mtp_sl_q", pack)
+        return pack[:5]
+
     def predict_mtp_logits(self, h_final: mx.array) -> list[mx.array]:
-        """Predict `mtp_heads` future token logits over `mtp_shortlist_ids`."""
+        """Predict `mtp_heads` future token logits over `mtp_shortlist_ids` (`0` per-step weight gather copies when baked)."""
         outs: list[mx.array] = []
         h_cur = h_final
+        fast_infer = not getattr(self, "_autograd_active", False)
+        if fast_infer and isinstance(self.lm_head, nn.QuantizedLinear):
+            qpack = self._get_cached_mtp_shortlist_q()
+            assert qpack is not None
+            sl_w, sl_s, sl_b, gs, bits = qpack
+            for proj, nrm in zip(self.mtp_projs, self.mtp_norms):
+                h_cur = mx.fast.rms_norm(h_cur + proj(h_cur), nrm.weight, nrm.eps)
+                outs.append(
+                    mx.quantized_matmul(
+                        h_cur, sl_w, scales=sl_s, biases=sl_b,
+                        transpose=True, group_size=gs, bits=bits,
+                    )
+                )
+            return outs
         # Share target `lm_head` shortlisted rows (`0` extra large vocabulary head weights!)
         sl_ids = mx.stop_gradient(self._mtp_shortlist_ids)
         if isinstance(self.lm_head, nn.QuantizedLinear):
@@ -747,11 +1159,22 @@ class SiliconNativeLMv3(nn.Module):
         mtp_logs = self.predict_mtp_logits(h_last)
         sl_ids = self._mtp_shortlist_ids
         picks: list[mx.array] = []
+        qpack = self._get_cached_mtp_shortlist_q() if not getattr(self, "_autograd_active", False) else None
         for i in range(k):
             lg = mtp_logs[i][:, -1, :]
             if i == 0 and r1_last is not None:
                 # Blend zero-cost `R=1` shallow-loop `LoopFill` tap into position +1 proposal
-                if isinstance(self.lm_head, nn.QuantizedLinear):
+                if qpack is not None:
+                    r1_lg = mx.quantized_matmul(
+                        r1_last[:, -1:, :],
+                        qpack[0],
+                        scales=qpack[1],
+                        biases=qpack[2],
+                        transpose=True,
+                        group_size=qpack[3],
+                        bits=qpack[4],
+                    )[:, 0, :]
+                elif isinstance(self.lm_head, nn.QuantizedLinear):
                     r1_lg = mx.quantized_matmul(
                         r1_last[:, -1:, :],
                         self.lm_head.weight[sl_ids],
@@ -775,9 +1198,10 @@ class SiliconNativeLMv3(nn.Module):
         cache = self.make_cache()
         t0 = time.perf_counter()
         p_arr = mx.array([prompt_ids], dtype=mx.int32)
-        h_p, _ = self.forward_hidden(p_arr, cache=cache, prev_last_tok=0)
-        logits_p = self.lm_head(h_p[:, -1:, :])
-        first_tok = int(mx.argmax(logits_p[0, -1, :]).item())
+        h_p, _ = self.forward_hidden(p_arr, cache=cache, prev_last_tok=0, raw_token_ids=prompt_ids, last_token_only=True)
+        logits_p = self.lm_head(h_p)
+        nxt_arr = mx.argmax(logits_p[0, -1, :])
+        first_tok = int(nxt_arr.item())
         t_pre = time.perf_counter() - t0
 
         gen_ids = [first_tok]
@@ -786,9 +1210,11 @@ class SiliconNativeLMv3(nn.Module):
         t_dec0 = time.perf_counter()
         while len(gen_ids) < max_new_tokens:
             x1 = mx.array([[cur_tok]], dtype=mx.int32)
-            h1, _ = self.forward_hidden(x1, cache=cache, prev_last_tok=prev_tok)
+            h1, _ = self.forward_hidden(x1, cache=cache, prev_last_tok=prev_tok, raw_token_ids=[cur_tok])
             lg1 = self.lm_head(h1)
-            nxt = int(mx.argmax(lg1[0, -1, :]).item())
+            nxt_arr = mx.argmax(lg1[0, -1, :])
+            mx.async_eval(nxt_arr)
+            nxt = int(nxt_arr.item())
             prev_tok = cur_tok
             cur_tok = nxt
             gen_ids.append(nxt)
@@ -815,8 +1241,10 @@ class SiliconNativeLMv3(nn.Module):
 
         t0 = time.perf_counter()
         p_arr = mx.array([prompt_ids], dtype=mx.int32)
-        h_p, r1_p = self.forward_hidden(p_arr, cache=cache, prev_last_tok=0, return_r1_tap=True)
-        lg_p = self.lm_head(h_p[:, -1:, :])
+        h_p, r1_p = self.forward_hidden(
+            p_arr, cache=cache, prev_last_tok=0, return_r1_tap=True, raw_token_ids=prompt_ids, last_token_only=True
+        )
+        lg_p = self.lm_head(h_p)
         first_tok = int(mx.argmax(lg_p[0, -1, :]).item())
         t_pre = time.perf_counter() - t0
 
@@ -824,8 +1252,8 @@ class SiliconNativeLMv3(nn.Module):
         sam.ingest([first_tok])
         prev_tok = prompt_ids[-1] if prompt_ids else 0
         cur_tok = first_tok
-        last_h = h_p[:, -1:, :]
-        last_r1 = r1_p[:, -1:, :] if r1_p is not None else None
+        last_h = h_p
+        last_r1 = r1_p
 
         sweeps = 0
         accepted_sum = 0
@@ -835,7 +1263,7 @@ class SiliconNativeLMv3(nn.Module):
             rem = max_new_tokens - len(gen_ids)
             if rem <= 1:
                 x1 = mx.array([[cur_tok]], dtype=mx.int32)
-                h1, _ = self.forward_hidden(x1, cache=cache, prev_last_tok=prev_tok)
+                h1, _ = self.forward_hidden(x1, cache=cache, prev_last_tok=prev_tok, raw_token_ids=[cur_tok])
                 nxt = int(mx.argmax(self.lm_head(h1)[0, -1, :]).item())
                 gen_ids.append(nxt)
                 break
@@ -869,6 +1297,7 @@ class SiliconNativeLMv3(nn.Module):
                 prev_last_tok=prev_tok,
                 return_r1_tap=True,
                 gdn_tx_records=gdn_step_recs,
+                raw_token_ids=v_tokens,
             )
             v_logits = self.lm_head(h_v)
             v_preds = mx.argmax(v_logits[0], axis=-1)
@@ -1013,5 +1442,6 @@ def bake_v3_to_hardware_2bit(model: SiliconNativeLMv3, bits: int = 2) -> int:
     _convert_container(model)
     model.cfg.baked_bits = int(bits)
     model.cfg.use_2bit_qat = False
+    model.set_autograd_mode(False)
     mx.eval(model.parameters())
     return converted

@@ -787,7 +787,7 @@ class SiliconFusedHCPlan:
         self.up_threads = self.up_chunks * (320 // self.up_chunks)
 
     def can_fuse_rows(self, rows: int) -> bool:
-        if rows < 1 or rows > 6 or self.hc != 4:
+        if rows < 1 or rows > 16 or self.hc != 4:
             return False
         rps = (1 if rows == 1 else (2 if rows < 4 else 4)) if _is_m5_max_class() else (1 if rows <= 2 else 2)
         ndg = self.lowrank // (8 * rps) + int(self.has_inj)
