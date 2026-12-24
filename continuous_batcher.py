@@ -572,6 +572,373 @@ class _FastBatchKVCache(BatchKVCache):
         max_len = max(lengths) if lengths else 0
         bc._all_zero_left_pad = all(l == max_len for l in lengths)
         return bc
+
+
+@mx.compile
+def _cascade_decode_sdpa_nomask(
+    queries: mx.array,
+    k_shared_t: mx.array,
+    v_shared_0: mx.array,
+    kd: mx.array,
+    vd: mx.array,
+    post_scale_arr: mx.array,
+) -> mx.array:
+    B, nh, _, hd = queries.shape
+    nkv = int(k_shared_t.shape[0])
+    gqa = nh // nkv
+    orig_dt = queries.dtype
+
+    # Exact power-of-two 0.125 (2^-3) pre-scale prevents Qwen2 FP16 GEMM overflow with ZERO mantissa rounding!
+    q_sc = queries * mx.array(0.125, dtype=orig_dt)
+    q_bg = q_sc.reshape(B, nkv, gqa, hd)
+    q_grp = q_bg.transpose(1, 0, 2, 3).reshape(nkv, B * gqa, hd)
+
+    s_sh = (q_grp @ k_shared_t).astype(mx.float32) * post_scale_arr
+    m_sh = mx.max(s_sh, axis=-1, keepdims=True)
+    p_sh = mx.exp(s_sh - m_sh)
+    l_sh = mx.sum(p_sh, axis=-1, keepdims=True)
+    o_sh = p_sh.astype(orig_dt) @ v_shared_0
+
+    m_sh_b = m_sh.reshape(nkv, B, gqa, 1).transpose(1, 0, 2, 3)
+    l_sh_b = l_sh.reshape(nkv, B, gqa, 1).transpose(1, 0, 2, 3)
+    o_sh_b = o_sh.reshape(nkv, B, gqa, -1).transpose(1, 0, 2, 3).astype(mx.float32)
+
+    s_dl = (q_bg @ kd.swapaxes(-1, -2)).astype(mx.float32) * post_scale_arr
+    m_dl = mx.max(s_dl, axis=-1, keepdims=True)
+    p_dl = mx.exp(s_dl - m_dl)
+    l_dl = mx.sum(p_dl, axis=-1, keepdims=True)
+    o_dl = (p_dl.astype(orig_dt) @ vd).astype(mx.float32)
+
+    m_tot = mx.maximum(m_sh_b, m_dl)
+    alpha_sh = mx.exp(m_sh_b - m_tot)
+    alpha_dl = mx.exp(m_dl - m_tot)
+    l_tot = l_sh_b * alpha_sh + l_dl * alpha_dl
+
+    out = ((o_sh_b * alpha_sh + o_dl * alpha_dl) / l_tot).astype(orig_dt)
+    return out.reshape(B, nh, 1, -1)
+
+
+@mx.compile
+def _cascade_decode_sdpa_masked(
+    queries: mx.array,
+    k_shared_t: mx.array,
+    v_shared_0: mx.array,
+    kd: mx.array,
+    vd: mx.array,
+    post_scale_arr: mx.array,
+    delta_left_pad: mx.array,
+) -> mx.array:
+    B, nh, _, hd = queries.shape
+    nkv = int(k_shared_t.shape[0])
+    gqa = nh // nkv
+    d_len = int(kd.shape[2])
+    orig_dt = queries.dtype
+
+    q_sc = queries * mx.array(0.125, dtype=orig_dt)
+    q_bg = q_sc.reshape(B, nkv, gqa, hd)
+    q_grp = q_bg.transpose(1, 0, 2, 3).reshape(nkv, B * gqa, hd)
+
+    s_sh = (q_grp @ k_shared_t).astype(mx.float32) * post_scale_arr
+    m_sh = mx.max(s_sh, axis=-1, keepdims=True)
+    p_sh = mx.exp(s_sh - m_sh)
+    l_sh = mx.sum(p_sh, axis=-1, keepdims=True)
+    o_sh = p_sh.astype(orig_dt) @ v_shared_0
+
+    m_sh_b = m_sh.reshape(nkv, B, gqa, 1).transpose(1, 0, 2, 3)
+    l_sh_b = l_sh.reshape(nkv, B, gqa, 1).transpose(1, 0, 2, 3)
+    o_sh_b = o_sh.reshape(nkv, B, gqa, -1).transpose(1, 0, 2, 3).astype(mx.float32)
+
+    s_dl = (q_bg @ kd.swapaxes(-1, -2)).astype(mx.float32) * post_scale_arr
+    d_valid = (mx.arange(d_len, dtype=mx.int32)[None, :] >= delta_left_pad[:, None])[:, None, None, :]
+    s_dl = mx.where(d_valid, s_dl, -1e9)
+    m_dl = mx.max(s_dl, axis=-1, keepdims=True)
+    p_dl = mx.where(d_valid, mx.exp(s_dl - m_dl), 0.0)
+    l_dl = mx.sum(p_dl, axis=-1, keepdims=True)
+    o_dl = (p_dl.astype(orig_dt) @ vd).astype(mx.float32)
+
+    m_tot = mx.maximum(m_sh_b, m_dl)
+    alpha_sh = mx.exp(m_sh_b - m_tot)
+    alpha_dl = mx.exp(m_dl - m_tot)
+    l_tot = l_sh_b * alpha_sh + l_dl * alpha_dl
+
+    out = ((o_sh_b * alpha_sh + o_dl * alpha_dl) / l_tot).astype(orig_dt)
+    return out.reshape(B, nh, 1, -1)
+
+
+class CascadeBatchKVCache:
+    """Zero-duplication Cascade Shared-Prefix NAX Matrix-Matrix KV cache for multi-user RAG (`B >= 2`).
+
+    Stores the shared prefix `[1, n_kv_heads, S_shared, head_dim]` ONCE in SLC/DRAM (eliminating `32x`
+    `mx.repeat` prefix KV copies!) and folds `[B, n_heads, L, head_dim]` queries into `[n_kv_heads, B*gqa*L, head_dim]`
+    NAX Tensor-Core GEMMs merged with per-request delta KV via exact FP32 2-segment `logsumexp`.
+    """
+
+    step: int = 128
+
+    def __init__(self, k_shared: mx.array, v_shared: mx.array, batch_size: int) -> None:
+        self.k_shared = mx.contiguous(k_shared)
+        self.v_shared = mx.contiguous(v_shared)
+        self.k_shared_t = mx.contiguous(self.k_shared[0].swapaxes(-1, -2))
+        self.v_shared_0 = self.v_shared[0]
+        mx.eval(self.k_shared, self.v_shared, self.k_shared_t)
+        self.shared_len = int(self.k_shared.shape[2])
+        self.batch_size = int(batch_size)
+        self.k_delta: mx.array | None = None
+        self.v_delta: mx.array | None = None
+        self._delta_idx: int = 0
+        self.left_padding = mx.zeros((self.batch_size,), dtype=mx.int32)
+        self._all_zero_delta_pad: bool = True
+        self.offset = mx.full((self.batch_size,), self.shared_len, dtype=mx.int32)
+        self._right_padding: mx.array | None = None
+        self._degraded: _FastBatchKVCache | None = None
+
+    def _materialize_degraded(self) -> _FastBatchKVCache:
+        if self._degraded is not None:
+            return self._degraded
+        mx.eval(self.left_padding)
+        lps = [int(x) for x in self.left_padding.tolist()]
+        bc = _FastBatchKVCache(lps)
+        k_rep = mx.repeat(self.k_shared, self.batch_size, axis=0)
+        v_rep = mx.repeat(self.v_shared, self.batch_size, axis=0)
+        if self.k_delta is not None and self.v_delta is not None and self._delta_idx > 0:
+            kd = self.k_delta[..., : self._delta_idx, :]
+            vd = self.v_delta[..., : self._delta_idx, :]
+            full_k = mx.concatenate([k_rep, kd], axis=2)
+            full_v = mx.concatenate([v_rep, vd], axis=2)
+            if not self._all_zero_delta_pad:
+                # Roll left-padded delta slots to the very front of the combined sequence if degraded
+                valid_k = []
+                valid_v = []
+                tot_len = self.shared_len + self._delta_idx
+                for i, lp in enumerate(lps):
+                    if lp > 0:
+                        pad_k = mx.zeros((1, int(full_k.shape[1]), lp, int(full_k.shape[3])), dtype=full_k.dtype)
+                        pad_v = mx.zeros((1, int(full_v.shape[1]), lp, int(full_v.shape[3])), dtype=full_v.dtype)
+                        valid_k.append(mx.concatenate([pad_k, k_rep[i : i + 1], kd[i : i + 1, :, lp:, :]], axis=2))
+                        valid_v.append(mx.concatenate([pad_v, v_rep[i : i + 1], vd[i : i + 1, :, lp:, :]], axis=2))
+                    else:
+                        valid_k.append(full_k[i : i + 1, :, :tot_len, :])
+                        valid_v.append(full_v[i : i + 1, :, :tot_len, :])
+                full_k = mx.concatenate(valid_k, axis=0)
+                full_v = mx.concatenate(valid_v, axis=0)
+            bc.keys = full_k
+            bc.values = full_v
+            bc._idx = self.shared_len + self._delta_idx
+        else:
+            bc.keys = k_rep
+            bc.values = v_rep
+            bc._idx = self.shared_len
+        bc.offset = self.offset
+        bc.left_padding = self.left_padding
+        bc._all_zero_left_pad = self._all_zero_delta_pad
+        self._degraded = bc
+        return bc
+
+    def prepare(
+        self,
+        *,
+        left_padding: list[int] | None = None,
+        lengths: list[int] | None = None,
+        right_padding: list[int] | None = None,
+    ) -> None:
+        if self._degraded is not None:
+            self._degraded.prepare(left_padding=left_padding, lengths=lengths, right_padding=right_padding)
+            self.offset = self._degraded.offset
+            self.left_padding = self._degraded.left_padding
+            return
+        if left_padding is not None and any(int(l) != 0 for l in left_padding):
+            lp = mx.array(left_padding, dtype=mx.int32)
+            self.left_padding = self.left_padding + lp
+            self.offset = self.offset - lp
+            self._all_zero_delta_pad = False
+        if right_padding is not None and max(right_padding) > 0:
+            self._right_padding = mx.array(right_padding, dtype=mx.int32)
+
+    def finalize(self) -> None:
+        if self._degraded is not None:
+            self._degraded.finalize()
+            self.offset = self._degraded.offset
+            self.left_padding = self._degraded.left_padding
+            return
+        if self._right_padding is not None:
+            padding = self._right_padding
+            if self.k_delta is not None and self.v_delta is not None and self._delta_idx > 0:
+                kd = dynamic_roll(self.k_delta[..., : self._delta_idx, :], padding[:, None], axis=2)
+                vd = dynamic_roll(self.v_delta[..., : self._delta_idx, :], padding[:, None], axis=2)
+                self.k_delta[..., : self._delta_idx, :] = kd
+                self.v_delta[..., : self._delta_idx, :] = vd
+            self.offset = self.offset - padding
+            self.left_padding = self.left_padding + padding
+            self._all_zero_delta_pad = False
+            self._right_padding = None
+
+    def update(self, keys: mx.array, values: mx.array) -> None:
+        if self._degraded is not None:
+            self._degraded.update_and_fetch(keys, values)
+            self.offset = self._degraded.offset
+            return
+        prev = self._delta_idx
+        l_new = int(keys.shape[2])
+        bsz, h_kv, _, d_k = keys.shape
+        d_v = int(values.shape[3])
+        if self.k_delta is None or (prev + l_new) > int(self.k_delta.shape[2]):
+            n_steps = (self.step + l_new - 1) // self.step
+            add_len = n_steps * self.step
+            k_new = mx.zeros((bsz, h_kv, add_len, d_k), dtype=keys.dtype)
+            v_new = mx.zeros((bsz, h_kv, add_len, d_v), dtype=values.dtype)
+            if self.k_delta is not None and self.v_delta is not None:
+                if prev < int(self.k_delta.shape[2]):
+                    self.k_delta = self.k_delta[..., :prev, :]
+                    self.v_delta = self.v_delta[..., :prev, :]
+                self.k_delta = mx.concatenate([self.k_delta, k_new], axis=2)
+                self.v_delta = mx.concatenate([self.v_delta, v_new], axis=2)
+            else:
+                self.k_delta = k_new
+                self.v_delta = v_new
+        self._delta_idx = prev + l_new
+        self.offset = self.offset + l_new
+        self.k_delta[..., prev : self._delta_idx, :] = keys
+        self.v_delta[..., prev : self._delta_idx, :] = values
+
+    def update_and_fetch(self, keys: mx.array, values: mx.array) -> tuple[mx.array, mx.array]:
+        bc = self._materialize_degraded()
+        out = bc.update_and_fetch(keys, values)
+        self.offset = bc.offset
+        return out
+
+    def fused_sdpa(self, queries: mx.array, scale: float, mask: Any = None) -> mx.array:
+        if self._degraded is not None:
+            k_full = self._degraded.keys[..., : self._degraded._idx, :]
+            v_full = self._degraded.values[..., : self._degraded._idx, :]
+            eff_m = self._degraded.make_mask(int(queries.shape[2])) if int(queries.shape[2]) == 1 else mask
+            return scaled_dot_product_attention(queries, k_full, v_full, cache=self._degraded, scale=scale, mask=eff_m)
+
+        assert self.k_delta is not None and self.v_delta is not None
+        B, nh, L, hd = queries.shape
+        kd = self.k_delta[..., : self._delta_idx, :]
+        vd = self.v_delta[..., : self._delta_idx, :]
+        post_sc_arr = _get_scale_arr(scale * 8.0)
+
+        if L == 1:
+            if self._all_zero_delta_pad:
+                return _cascade_decode_sdpa_nomask(queries, self.k_shared_t, self.v_shared_0, kd, vd, post_sc_arr)
+            return _cascade_decode_sdpa_masked(
+                queries, self.k_shared_t, self.v_shared_0, kd, vd, post_sc_arr, self.left_padding
+            )
+
+        # Batched suffix prefill (`L > 1`): fold `(B, gqa, L)` into ONE `M = B * gqa * L` NAX GEMM on `k_shared_t`!
+        nkv = int(self.k_shared.shape[1])
+        gqa = nh // nkv
+        orig_dt = queries.dtype
+        q_sc = queries * mx.array(0.125, dtype=orig_dt)
+        q_bgl = q_sc.reshape(B, nkv, gqa, L, hd)
+        q_grp = q_bgl.transpose(1, 0, 2, 3, 4).reshape(nkv, B * gqa * L, hd)
+
+        s_sh = (q_grp @ self.k_shared_t).astype(mx.float32) * post_sc_arr
+        m_sh = mx.max(s_sh, axis=-1, keepdims=True)
+        p_sh = mx.exp(s_sh - m_sh)
+        l_sh = mx.sum(p_sh, axis=-1, keepdims=True)
+        o_sh = p_sh.astype(orig_dt) @ self.v_shared_0
+
+        m_sh_b = m_sh.reshape(nkv, B, gqa, L, 1).transpose(1, 0, 2, 3, 4)
+        l_sh_b = l_sh.reshape(nkv, B, gqa, L, 1).transpose(1, 0, 2, 3, 4)
+        o_sh_b = o_sh.reshape(nkv, B, gqa, L, -1).transpose(1, 0, 2, 3, 4).astype(mx.float32)
+
+        d_len = int(kd.shape[2])
+        q_dl = q_bgl.reshape(B, nkv, gqa * L, hd)
+        s_dl = ((q_dl @ kd.swapaxes(-1, -2)).astype(mx.float32) * post_sc_arr).reshape(B, nkv, gqa, L, d_len)
+        q_pos = (d_len - L) + mx.arange(L, dtype=mx.int32)[:, None]
+        k_pos = mx.arange(d_len, dtype=mx.int32)[None, :]
+        c_valid = (k_pos <= q_pos)[None, None, None, :, :]
+        if not self._all_zero_delta_pad:
+            p_valid = (k_pos >= self.left_padding[:, None])[:, None, None, None, :]
+            c_valid = c_valid & p_valid
+        s_dl = mx.where(c_valid, s_dl, -1e9)
+        m_dl = mx.max(s_dl, axis=-1, keepdims=True)
+        p_dl = mx.where(c_valid, mx.exp(s_dl - m_dl), 0.0)
+        l_dl = mx.sum(p_dl, axis=-1, keepdims=True)
+        o_dl = (p_dl.reshape(B, nkv, gqa * L, d_len).astype(orig_dt) @ vd).reshape(B, nkv, gqa, L, -1).astype(mx.float32)
+
+        m_tot = mx.maximum(m_sh_b, m_dl)
+        alpha_sh = mx.exp(m_sh_b - m_tot)
+        alpha_dl = mx.exp(m_dl - m_tot)
+        l_tot = l_sh_b * alpha_sh + l_dl * alpha_dl
+
+        out = ((o_sh_b * alpha_sh + o_dl * alpha_dl) / l_tot).astype(orig_dt)
+        return out.reshape(B, nh, L, -1)
+
+    def make_mask(self, N: int, return_array: bool = False, **kwargs: Any) -> Any:
+        if self._degraded is not None:
+            return self._degraded.make_mask(N, return_array=return_array, **kwargs)
+        if not return_array:
+            return None if N == 1 else "causal"
+        return create_causal_mask(N, offset=self.shared_len + self._delta_idx, left_padding=self.left_padding, **kwargs)
+
+    def filter(self, batch_indices: mx.array) -> None:
+        if self._degraded is not None:
+            self._degraded.filter(batch_indices)
+            self.offset = self._degraded.offset
+            self.left_padding = self._degraded.left_padding
+            return
+        if self.k_delta is not None and self.v_delta is not None:
+            self.k_delta = self.k_delta[batch_indices]
+            self.v_delta = self.v_delta[batch_indices]
+        self.offset = self.offset[batch_indices]
+        self.left_padding = self.left_padding[batch_indices]
+        self.batch_size = int(self.offset.shape[0])
+        lps = self.left_padding.tolist()
+        min_lp = min(lps) if lps else 0
+        if min_lp > 0:
+            if self.k_delta is not None and self.v_delta is not None:
+                self.k_delta = self.k_delta[..., min_lp:, :]
+                self.v_delta = self.v_delta[..., min_lp:, :]
+            self._delta_idx -= min_lp
+            self.left_padding = self.left_padding - min_lp
+        self._all_zero_delta_pad = all(int(x) == 0 for x in self.left_padding.tolist())
+
+    def extend(self, other: Any) -> None:
+        bc = self._materialize_degraded()
+        if isinstance(other, CascadeBatchKVCache):
+            other = other._materialize_degraded()
+        bc.extend(other)
+        self.offset = bc.offset
+        self.left_padding = bc.left_padding
+
+    def extract(self, idx: int) -> KVCache:
+        if self._degraded is not None:
+            return self._degraded.extract(idx)
+        mx.eval(self.left_padding)
+        lp = int(self.left_padding.tolist()[idx])
+        cache = KVCache()
+        if self.k_delta is not None and self.v_delta is not None and self._delta_idx > lp:
+            kd = self.k_delta[idx : idx + 1, :, lp : self._delta_idx, :]
+            vd = self.v_delta[idx : idx + 1, :, lp : self._delta_idx, :]
+            cache.keys = mx.concatenate([self.k_shared, kd], axis=2)
+            cache.values = mx.concatenate([self.v_shared, vd], axis=2)
+        else:
+            cache.keys = mx.contiguous(self.k_shared)
+            cache.values = mx.contiguous(self.v_shared)
+        cache.offset = int(cache.keys.shape[2])
+        return cache
+
+    def size(self) -> int:
+        if self._degraded is not None:
+            return self._degraded.size()
+        return self.shared_len + self._delta_idx
+
+    def empty(self) -> bool:
+        if self._degraded is not None:
+            return self._degraded.empty()
+        return self.shared_len == 0 and self._delta_idx == 0
+
+    @property
+    def nbytes(self) -> int:
+        if self._degraded is not None:
+            return int(getattr(self._degraded, "nbytes", 0))
+        tot = int(self.k_shared.nbytes + self.v_shared.nbytes)
+        if self.k_delta is not None and self.v_delta is not None:
+            tot += int(self.k_delta[..., : self._delta_idx, :].nbytes + self.v_delta[..., : self._delta_idx, :].nbytes)
+        return tot
 def _infer_model_head_dim(model: Any) -> int:
     """Best-effort detection of attention `head_dim` from an MLX-LM model."""
     inner = getattr(model, "model", model)
@@ -4128,14 +4495,20 @@ class ContinuousBatchScheduler:
                         BatchPolarQuantKVCache.from_raw_polar_broadcast(kp, km, vp, vm, dt, bsz)
                     )
             else:
+                all_fused_qkv = len(layers) > 0 and all(
+                    getattr(getattr(ly, "self_attn", None), "_silicon_qkv_fused", False) for ly in layers
+                )
                 for l_idx in range(n_layers):
                     k0, v0 = pref0[l_idx]
-                    bc = _FastBatchKVCache([0] * bsz)
-                    bc.keys = mx.repeat(k0, bsz, axis=0)
-                    bc.values = mx.repeat(v0, bsz, axis=0)
-                    bc.offset = mx.full((bsz,), max_pref, dtype=mx.int32)
-                    bc._idx = max_pref
-                    batch_caches.append(bc)
+                    if all_fused_qkv and bsz >= 2:
+                        batch_caches.append(CascadeBatchKVCache(k0, v0, bsz))
+                    else:
+                        bc = _FastBatchKVCache([0] * bsz)
+                        bc.keys = mx.repeat(k0, bsz, axis=0)
+                        bc.values = mx.repeat(v0, bsz, axis=0)
+                        bc.offset = mx.full((bsz,), max_pref, dtype=mx.int32)
+                        bc._idx = max_pref
+                        batch_caches.append(bc)
         else:
             # Mixed prefix lengths: assemble per-layer BatchKV with left-padding
             if self.use_polar:
@@ -4327,6 +4700,8 @@ class ContinuousBatchScheduler:
             self._batch_caches = new_batch_caches
         else:
             for bc, nc in zip(self._batch_caches, new_batch_caches):
+                if isinstance(nc, CascadeBatchKVCache) and not isinstance(bc, CascadeBatchKVCache):
+                    nc = nc._materialize_degraded()
                 bc.extend(nc)
         self._active.extend(new_reqs)
 
@@ -4781,7 +5156,7 @@ class ContinuousBatchScheduler:
                                 target_len = len(cached_seq)
                                 if target_len > len(req.prompt_ids):
                                     pad_i = int(lps[idx])
-                                    if self.use_polar:
+                                    if self.use_polar or not hasattr(self._batch_caches[0], "keys"):
                                         extracted = [bc.extract(idx) for bc in self._batch_caches]
                                         full_kvs = [
                                             (c.keys[..., :target_len, :], c.values[..., :target_len, :])

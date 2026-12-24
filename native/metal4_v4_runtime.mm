@@ -813,6 +813,109 @@ kernel void m4_qkv_qmm4_sg1_2x(
     cOut.store(sOut);
 }
 
+// v6.0 4-Simdgroup (128 cols/TG, 16.0 KB = 2x Occupancy) Combined Q/K/V Prefill (2x X-tile reuse!)
+kernel void m4_qkv_qmm4_sg1_4x(
+    device const half*       x      [[buffer(0)]],
+    device const uint*       qw     [[buffer(1)]],
+    device const half*       qs     [[buffer(2)]],
+    device const half*       qb     [[buffer(3)]],
+    device const half*       q_bias [[buffer(4)]],
+    device const uint*       kw     [[buffer(5)]],
+    device const half*       ks     [[buffer(6)]],
+    device const half*       kb     [[buffer(7)]],
+    device const half*       k_bias [[buffer(8)]],
+    device const uint*       vw     [[buffer(9)]],
+    device const half*       vs     [[buffer(10)]],
+    device const half*       vb     [[buffer(11)]],
+    device const half*       v_bias [[buffer(12)]],
+    device half*             out_q  [[buffer(13)]],
+    device half*             out_k  [[buffer(14)]],
+    device half*             out_v  [[buffer(15)]],
+    constant FusedQkvParams& p      [[buffer(16)]],
+    constant uint&           M      [[buffer(17)]],
+    uint                     sg     [[simdgroup_index_in_threadgroup]],
+    uint                     lane   [[thread_index_in_simdgroup]],
+    uint3                    tgpig3 [[threadgroup_position_in_grid]]
+) {
+    threadgroup half Bs[4][32u * 64u]; // 16.0 KB total -> 2 concurrent TGs/core!
+    const uint nq_tiles = (p.q_dim + 31u) >> 5;
+    const uint nk_tiles = (p.kv_dim + 31u) >> 5;
+    const uint tx = tgpig3.x * 4u + sg;
+    const uint m_start = tgpig3.y * 64u;
+    if (m_start >= M || tx >= nq_tiles + 2u * nk_tiles) return;
+    const uint m_len = min(64u, M - m_start);
+
+    device const uint* w_ptr = qw;
+    device const half* s_ptr = qs;
+    device const half* b_ptr = qb;
+    device const half* lb    = q_bias;
+    device half*       o_ptr = out_q;
+    uint has_bias = p.has_q_bias;
+    uint col_base = tx * 32u;
+    uint N        = p.q_dim;
+
+    if (tx >= nq_tiles + nk_tiles) {
+        w_ptr = vw; s_ptr = vs; b_ptr = vb; lb = v_bias; o_ptr = out_v;
+        has_bias = p.has_v_bias;
+        col_base = (tx - nq_tiles - nk_tiles) * 32u;
+        N = p.kv_dim;
+    } else if (tx >= nq_tiles) {
+        w_ptr = kw; s_ptr = ks; b_ptr = kb; lb = k_bias; o_ptr = out_k;
+        has_bias = p.has_k_bias;
+        col_base = (tx - nq_tiles) * 32u;
+        N = p.kv_dim;
+    }
+
+    const uint K = p.K;
+    const uint K_PACKED = K >> 3;
+    const uint K_GROUPS = K >> 6;
+
+    auto tX = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(x), dextents<int32_t, 2>(int32_t(K), int32_t(m_start + m_len)));
+    auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
+        Bs[sg], extents<int32_t, 64, 32>());
+    constexpr auto desc = matmul2d_descriptor(
+        64, 32, 64, false, true, false,
+        matmul2d_descriptor::mode::multiply_accumulate
+    );
+    matmul2d<desc, execution_simdgroup> op;
+    auto sX0 = tX.slice(0, int32_t(m_start));
+    auto acc = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
+    #pragma clang loop unroll(full)
+    for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+        if (acc.is_valid_element(i)) acc[i] = 0.0f;
+    }
+
+    for (uint g = 0u; g < K_GROUPS; ++g) {
+        unpack_32x64_u4_sg(w_ptr, s_ptr, b_ptr, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        auto sX = tX.slice(int32_t(g << 6), int32_t(m_start));
+        op.run(sX, tB, acc);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    auto cOut = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+    if (has_bias == 0u) {
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) cOut[i] = half(acc[i]);
+        }
+    } else {
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) {
+                auto coord = acc.get_multidimensional_index(i);
+                const uint c = col_base + uint(coord[0]);
+                cOut[i] = half(acc[i] + ((c < N) ? float(lb[c]) : 0.0f));
+            }
+        }
+    }
+    auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        o_ptr, dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+    auto sOut = tOut.slice(int32_t(col_base), int32_t(m_start));
+    cOut.store(sOut);
+}
+
 // -----------------------------------------------------------------------------
 // 2. Fused Single-Dispatch Metal 4 gate_up + SiLU (ZERO spill, single 8 KB Bs!)
 //    Reuses ONE 8 KB Bs[64, 64] sequentially for gate then up -> 2x occupancy
@@ -1111,12 +1214,12 @@ kernel void m4_fused_gate_up_silu4_sg1_2x(
     uint                   lane   [[thread_index_in_simdgroup]],
     uint3                  tgpig3 [[threadgroup_position_in_grid]]
 ) {
-    threadgroup half Bs[2][32u * 64u]; // 8 KB total
+    threadgroup half Bs[2][32u * 64u]; // 8 KB total (reused as 64x32 float epilogue scratch!)
     const uint M = p.M, N = p.N, K = p.K;
-    const uint col_base = (tgpig3.x * 2u + sg) * 32u;
-    const uint m_start  = tgpig3.y * 32u;
+    const uint col_base = tgpig3.x * 32u;
+    const uint m_start  = tgpig3.y * 64u;
     if (m_start >= M || col_base >= N) return;
-    const uint m_len    = min(32u, M - m_start);
+    const uint m_len    = min(64u, M - m_start);
     const uint K_PACKED = K >> 3;
     const uint K_GROUPS = K >> 6;
 
@@ -1125,49 +1228,139 @@ kernel void m4_fused_gate_up_silu4_sg1_2x(
     auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
         Bs[sg], extents<int32_t, 64, 32>());
     constexpr auto desc = matmul2d_descriptor(
-        32, 32, 64, false, true, false,
+        64, 32, 64, false, true, false,
         matmul2d_descriptor::mode::multiply_accumulate
     );
     matmul2d<desc, execution_simdgroup> op;
     auto sX0 = tX.slice(0, int32_t(m_start));
-    auto acc_g = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
-    auto acc_u = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
+    auto acc = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
     #pragma clang loop unroll(full)
-    for (uint16_t i = 0; i < acc_g.get_capacity(); ++i) {
-        if (acc_g.is_valid_element(i)) { acc_g[i] = 0.0f; acc_u[i] = 0.0f; }
+    for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+        if (acc.is_valid_element(i)) { acc[i] = 0.0f; }
     }
+
+    device const uint* w_ptr = (sg == 0u) ? gate_w : up_w;
+    device const half* s_ptr = (sg == 0u) ? gate_s : up_s;
+    device const half* b_ptr = (sg == 0u) ? gate_b : up_b;
 
     for (uint g = 0u; g < K_GROUPS; ++g) {
         auto sX = tX.slice(int32_t(g << 6), int32_t(m_start));
-        unpack_32x64_u4_sg(gate_w, gate_s, gate_b, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
+        unpack_32x64_u4_sg(w_ptr, s_ptr, b_ptr, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        op.run(sX, tB, acc_g);
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        unpack_32x64_u4_sg(up_w, up_s, up_b, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        op.run(sX, tB, acc_u);
+        op.run(sX, tB, acc);
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    auto cOut = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto tScratch = tensor<threadgroup float, extents<int32_t, 32, 64>, tensor_inline>(
+        reinterpret_cast<threadgroup float*>(&Bs[0][0]), extents<int32_t, 32, 64>());
+    if (sg == 1u) {
+        acc.store(tScratch);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0u) {
+        auto cUp = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
+        cUp.load(tScratch);
+        auto cOut = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) {
+                const float gv = acc[i];
+                cOut[i] = half((gv / (1.0f + metal::exp(-gv))) * cUp[i]);
+            }
+        }
+        auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            out, dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sOut = tOut.slice(int32_t(col_base), int32_t(m_start));
+        cOut.store(sOut);
+    }
+}
+
+// v6.0 4-Simdgroup (2 Pairs = 64 cols/TG, 16.0 KB = 2x Occupancy) Fused Gate+Up+SiLU (2x X-tile reuse!)
+kernel void m4_fused_gate_up_silu4_sg1_4x(
+    device const half*     x      [[buffer(0)]],
+    device const uint*     gate_w [[buffer(1)]],
+    device const half*     gate_s [[buffer(2)]],
+    device const half*     gate_b [[buffer(3)]],
+    device const uint*     up_w   [[buffer(4)]],
+    device const half*     up_s   [[buffer(5)]],
+    device const half*     up_b   [[buffer(6)]],
+    device half*           out    [[buffer(7)]],
+    constant GateUpParams& p      [[buffer(8)]],
+    uint                   sg     [[simdgroup_index_in_threadgroup]],
+    uint                   lane   [[thread_index_in_simdgroup]],
+    uint3                  tgpig3 [[threadgroup_position_in_grid]]
+) {
+    threadgroup half Bs[4][32u * 64u]; // 16.0 KB total (reused as 2 x 32x64 float epilogue scratch!)
+    const uint M = p.M, N = p.N, K = p.K;
+    const uint pair_id  = sg >> 1;
+    const uint sub_sg   = sg & 1u;
+    const uint col_base = (tgpig3.x * 2u + pair_id) * 32u;
+    const uint m_start  = tgpig3.y * 64u;
+    const bool valid_pair = (m_start < M && col_base < N);
+    const uint m_len    = valid_pair ? min(64u, M - m_start) : 0u;
+    const uint K_PACKED = K >> 3;
+    const uint K_GROUPS = K >> 6;
+
+    auto tX = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+        const_cast<device half*>(x), dextents<int32_t, 2>(int32_t(K), int32_t(m_start + max(m_len, 1u))));
+    auto tB = tensor<threadgroup half, extents<int32_t, 64, 32>, tensor_inline>(
+        Bs[sg], extents<int32_t, 64, 32>());
+    constexpr auto desc = matmul2d_descriptor(
+        64, 32, 64, false, true, false,
+        matmul2d_descriptor::mode::multiply_accumulate
+    );
+    matmul2d<desc, execution_simdgroup> op;
+    auto sX0 = tX.slice(0, int32_t(m_start));
+    auto acc = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
     #pragma clang loop unroll(full)
-    for (uint16_t i = 0; i < acc_g.get_capacity(); ++i) {
-        if (acc_g.is_valid_element(i)) {
-            const float gv = acc_g[i];
-            cOut[i] = half((gv / (1.0f + metal::exp(-gv))) * acc_u[i]);
+    for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+        if (acc.is_valid_element(i)) { acc[i] = 0.0f; }
+    }
+
+    if (valid_pair) {
+        device const uint* w_ptr = (sub_sg == 0u) ? gate_w : up_w;
+        device const half* s_ptr = (sub_sg == 0u) ? gate_s : up_s;
+        device const half* b_ptr = (sub_sg == 0u) ? gate_b : up_b;
+
+        for (uint g = 0u; g < K_GROUPS; ++g) {
+            auto sX = tX.slice(int32_t(g << 6), int32_t(m_start));
+            unpack_32x64_u4_sg(w_ptr, s_ptr, b_ptr, Bs[sg], col_base, N, g, K_PACKED, K_GROUPS, lane);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            op.run(sX, tB, acc);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
-    auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
-        out, dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
-    auto sOut = tOut.slice(int32_t(col_base), int32_t(m_start));
-    cOut.store(sOut);
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto tScratch = tensor<threadgroup float, extents<int32_t, 32, 64>, tensor_inline>(
+        reinterpret_cast<threadgroup float*>(&Bs[pair_id * 2u][0]), extents<int32_t, 32, 64>());
+    if (valid_pair && sub_sg == 1u) {
+        acc.store(tScratch);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (valid_pair && sub_sg == 0u) {
+        auto cUp = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), float>();
+        cUp.load(tScratch);
+        auto cOut = op.template get_destination_cooperative_tensor<decltype(sX0), decltype(tB), half>();
+        #pragma clang loop unroll(full)
+        for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
+            if (acc.is_valid_element(i)) {
+                const float gv = acc[i];
+                cOut[i] = half((gv / (1.0f + metal::exp(-gv))) * cUp[i]);
+            }
+        }
+        auto tOut = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+            out, dextents<int32_t, 2>(int32_t(N), int32_t(m_start + m_len)));
+        auto sOut = tOut.slice(int32_t(col_base), int32_t(m_start));
+        cOut.store(sOut);
+    }
 }
 
 // -----------------------------------------------------------------------------
-// 3. v5.2 Direct-Device NAX FlashAttention (38.4 TFLOPS D=128, 3.5x faster!)
-//    Reads Q/K/V directly via device tensor_inline (ZERO TG Q/K/V copy!),
-//    cuts barriers from 6 -> 2 per BKV=64 tile, and uses reverse causal grid!
+// 3. v6.0 16.0 KB Zero-Spill Direct-Device NAX FlashAttention (2x GPU Occupancy!)
+//    Aliases Ps[BQ*BKV] + alpha_s[BQ] + l_s[BQ] inside S_f[BQ*BKV] (24.5 KB -> 16.0 KB!),
+//    unlocking 2 concurrent threadgroups (256 threads) per M5 Max GPU core!
 // -----------------------------------------------------------------------------
 template <uint HEAD_DIM, uint BQ, uint BKV>
 static inline void flash_attn_m4_direct_impl(
@@ -1177,14 +1370,14 @@ static inline void flash_attn_m4_direct_impl(
     device half*              Out,
     constant FlashAttnParams& p,
     threadgroup float*        S_f,
-    threadgroup half*         Ps,
-    threadgroup float*        alpha_s,
-    threadgroup float*        l_s,
     uint                      simd_id,
     uint                      lane_id,
     uint2                     tgpig,
     uint2                     ntg
 ) {
+    threadgroup half*  Ps      = reinterpret_cast<threadgroup half*>(S_f);
+    threadgroup float* alpha_s = S_f + ((BQ * BKV) >> 1);
+    threadgroup float* l_s     = alpha_s + BQ;
     constexpr uint ROWS_PER_SG = BQ / 4u; // 8 for BQ=32, 16 for BQ=64
     const uint q_blk   = (ntg.x - 1u) - tgpig.x; // reverse causal scheduling!
     const uint q_start = q_blk * BQ;
@@ -1254,6 +1447,8 @@ static inline void flash_attn_m4_direct_impl(
         acc_S.store(tS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
+        half2 p_reg[ROWS_PER_SG];
+        float alpha_reg[ROWS_PER_SG];
         const bool is_full = (kv_start + BKV <= q_start) && (q_start + BQ <= L);
         if (is_full) {
             #pragma unroll
@@ -1270,12 +1465,8 @@ static inline void flash_attn_m4_direct_impl(
                 const float row_sum = simd_sum(p0 + p1);
                 m_row[rr] = new_m;
                 l_row[rr] = l_row[rr] * alpha + row_sum;
-                Ps[r * 64u + lane_id]       = half(p0);
-                Ps[r * 64u + lane_id + 32u] = half(p1);
-                if (lane_id == 0u) {
-                    alpha_s[r] = alpha;
-                    l_s[r]     = l_row[rr];
-                }
+                p_reg[rr] = half2(half(p0), half(p1));
+                alpha_reg[rr] = alpha;
             }
         } else {
             const uint k0 = kv_start + lane_id;
@@ -1297,12 +1488,20 @@ static inline void flash_attn_m4_direct_impl(
                 const float row_sum = simd_sum(p0 + p1);
                 m_row[rr] = new_m;
                 l_row[rr] = l_row[rr] * alpha + row_sum;
-                Ps[r * 64u + lane_id]       = half(p0);
-                Ps[r * 64u + lane_id + 32u] = half(p1);
-                if (lane_id == 0u) {
-                    alpha_s[r] = alpha;
-                    l_s[r]     = l_row[rr];
-                }
+                p_reg[rr] = half2(half(p0), half(p1));
+                alpha_reg[rr] = alpha;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint rr = 0u; rr < ROWS_PER_SG; ++rr) {
+            const uint r = simd_id * ROWS_PER_SG + rr;
+            Ps[r * 64u + lane_id]       = p_reg[rr].x;
+            Ps[r * 64u + lane_id + 32u] = p_reg[rr].y;
+            if (lane_id == 0u) {
+                alpha_s[r] = alpha_reg[rr];
+                l_s[r]     = l_row[rr];
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1347,11 +1546,8 @@ kernel void m4_flash_attn_d128_64x64(
     uint3                     tgpig3  [[threadgroup_position_in_grid]],
     uint3                     ntg3    [[threadgroups_per_grid]]
 ) {
-    threadgroup float S_f[64u * 64u];
-    threadgroup half  Ps[64u * 64u];
-    threadgroup float alpha_s[64u];
-    threadgroup float l_s[64u];
-    flash_attn_m4_direct_impl<128u, 64u, 64u>(Q, K, V, Out, p, S_f, Ps, alpha_s, l_s,
+    threadgroup float S_f[64u * 64u]; // 16,384 B exact -> 2 TGs/core on M5 Max!
+    flash_attn_m4_direct_impl<128u, 64u, 64u>(Q, K, V, Out, p, S_f,
                                               simd_id, lane_id, tgpig3.xy, ntg3.xy);
 }
 
@@ -1366,11 +1562,8 @@ kernel void m4_flash_attn_d128_32x64(
     uint3                     tgpig3  [[threadgroup_position_in_grid]],
     uint3                     ntg3    [[threadgroups_per_grid]]
 ) {
-    threadgroup float S_f[32u * 64u];
-    threadgroup half  Ps[32u * 64u];
-    threadgroup float alpha_s[32u];
-    threadgroup float l_s[32u];
-    flash_attn_m4_direct_impl<128u, 32u, 64u>(Q, K, V, Out, p, S_f, Ps, alpha_s, l_s,
+    threadgroup float S_f[32u * 64u]; // 8,192 B exact -> 4 TGs/core on M5 Max!
+    flash_attn_m4_direct_impl<128u, 32u, 64u>(Q, K, V, Out, p, S_f,
                                               simd_id, lane_id, tgpig3.xy, ntg3.xy);
 }
 
@@ -1385,11 +1578,8 @@ kernel void m4_flash_attn_d64_64x64(
     uint3                     tgpig3  [[threadgroup_position_in_grid]],
     uint3                     ntg3    [[threadgroups_per_grid]]
 ) {
-    threadgroup float S_f[64u * 64u];
-    threadgroup half  Ps[64u * 64u];
-    threadgroup float alpha_s[64u];
-    threadgroup float l_s[64u];
-    flash_attn_m4_direct_impl<64u, 64u, 64u>(Q, K, V, Out, p, S_f, Ps, alpha_s, l_s,
+    threadgroup float S_f[64u * 64u]; // 16,384 B exact -> 2 TGs/core on M5 Max!
+    flash_attn_m4_direct_impl<64u, 64u, 64u>(Q, K, V, Out, p, S_f,
                                              simd_id, lane_id, tgpig3.xy, ntg3.xy);
 }
 
@@ -1404,11 +1594,8 @@ kernel void m4_flash_attn_d64_32x64(
     uint3                     tgpig3  [[threadgroup_position_in_grid]],
     uint3                     ntg3    [[threadgroups_per_grid]]
 ) {
-    threadgroup float S_f[32u * 64u];
-    threadgroup half  Ps[32u * 64u];
-    threadgroup float alpha_s[32u];
-    threadgroup float l_s[32u];
-    flash_attn_m4_direct_impl<64u, 32u, 64u>(Q, K, V, Out, p, S_f, Ps, alpha_s, l_s,
+    threadgroup float S_f[32u * 64u]; // 8,192 B exact -> 4 TGs/core on M5 Max!
+    flash_attn_m4_direct_impl<64u, 32u, 64u>(Q, K, V, Out, p, S_f,
                                              simd_id, lane_id, tgpig3.xy, ntg3.xy);
 }
 
@@ -1754,6 +1941,41 @@ kernel void m4_rmsnorm_f16(
     const float inv_rms = tg_sum[0];
     for (uint i = tid; i < D; i += 256u) {
         out[base + i] = half(float(x[base + i]) * inv_rms * float(w[i]));
+    }
+}
+
+// Zero-barrier 1-simdgroup/row register-cached half4 RMSNorm for D <= 2048 (4 rows/TG, 0 barriers, 1x read!)
+kernel void m4_rmsnorm_sg1_f16(
+    device const half*      x       [[buffer(0)]],
+    device const half*      w       [[buffer(1)]],
+    device half*            out     [[buffer(2)]],
+    constant RmsNormParams& p       [[buffer(3)]],
+    uint                    sg      [[simdgroup_index_in_threadgroup]],
+    uint                    lane    [[thread_index_in_simdgroup]],
+    uint                    tgpig   [[threadgroup_position_in_grid]]
+) {
+    const uint row = tgpig * 4u + sg;
+    if (row >= p.M) return;
+    const uint D = p.D;
+    const uint D4 = D >> 2;
+    device const half4* x4 = reinterpret_cast<device const half4*>(x + size_t(row) * size_t(D));
+    device const half4* w4 = reinterpret_cast<device const half4*>(w);
+    device half4*       o4 = reinterpret_cast<device half4*>(out + size_t(row) * size_t(D));
+
+    float4 xv[16];
+    float sum_sq = 0.0f;
+    uint k = 0u;
+    for (uint i = lane; i < D4 && k < 16u; i += 32u, ++k) {
+        const float4 v = float4(x4[i]);
+        xv[k] = v;
+        sum_sq += dot(v, v);
+    }
+    sum_sq = simd_sum(sum_sq);
+    const float inv_rms = metal::fast::rsqrt(sum_sq / float(D) + p.eps);
+
+    k = 0u;
+    for (uint i = lane; i < D4 && k < 16u; i += 32u, ++k) {
+        o4[i] = half4(xv[k] * inv_rms * float4(w4[i]));
     }
 }
 
@@ -3071,6 +3293,98 @@ kernel void m4_rope_qknorm_kv_write_f16(
                 K[base + tid]          = r0;
                 K[base + tid + half_d] = r1;
             }
+        }
+    }
+}
+
+// Zero-barrier 1-simdgroup/position all-heads RoPE + QKNorm + KV-write for head_dim == 128 (96x fewer TGs, 24x fewer sin/cos!)
+kernel void m4_rope_qknorm_kv_sg1_d128_f16(
+    device half*                  Q        [[buffer(0)]],
+    device half*                  K        [[buffer(1)]],
+    device const half*            V        [[buffer(2)]],
+    device half*                  kv_k     [[buffer(3)]],
+    device half*                  kv_v     [[buffer(4)]],
+    device const float*           inv_freq [[buffer(5)]],
+    device const half*            q_norm   [[buffer(6)]],
+    device const half*            k_norm   [[buffer(7)]],
+    constant RopeQkNormKvParams&  p        [[buffer(8)]],
+    uint                          sg       [[simdgroup_index_in_threadgroup]],
+    uint                          lane     [[thread_index_in_simdgroup]],
+    uint                          tgpig    [[threadgroup_position_in_grid]]
+) {
+    const uint pos = tgpig * 4u + sg;
+    if (pos >= p.L) return;
+
+    const uint i0 = lane;
+    const uint i1 = lane + 32u;
+    const float fpos = float(pos + p.pos_offset);
+    const float th0 = fpos * inv_freq[i0];
+    const float th1 = fpos * inv_freq[i1];
+    const float c0 = metal::fast::cos(th0);
+    const float s0 = metal::fast::sin(th0);
+    const float c1 = metal::fast::cos(th1);
+    const float s1 = metal::fast::sin(th1);
+
+    const bool has_qn = (p.has_qk_norm & 1u) != 0u;
+    const bool q_last_only = (p.has_qk_norm & 2u) != 0u;
+    float qn0 = 1.0f, qn1 = 1.0f, qn2 = 1.0f, qn3 = 1.0f;
+    float kn0 = 1.0f, kn1 = 1.0f, kn2 = 1.0f, kn3 = 1.0f;
+    if (has_qn) {
+        qn0 = float(q_norm[i0]);       qn1 = float(q_norm[i1]);
+        qn2 = float(q_norm[i0 + 64u]); qn3 = float(q_norm[i1 + 64u]);
+        kn0 = float(k_norm[i0]);       kn1 = float(k_norm[i1]);
+        kn2 = float(k_norm[i0 + 64u]); kn3 = float(k_norm[i1 + 64u]);
+    }
+
+    if (!q_last_only || (pos + 1u == p.L)) {
+        const size_t q_row = size_t(pos) * size_t(p.n_heads) * 128ul;
+        for (uint h = 0u; h < p.n_heads; ++h) {
+            device half* qh = Q + q_row + size_t(h) * 128ul;
+            float x0 = float(qh[i0]);
+            float x1 = float(qh[i1]);
+            float y0 = float(qh[i0 + 64u]);
+            float y1 = float(qh[i1 + 64u]);
+            if (has_qn) {
+                const float sq = simd_sum(x0 * x0 + x1 * x1 + y0 * y0 + y1 * y1);
+                const float inv = metal::fast::rsqrt(sq * (1.0f / 128.0f) + p.eps);
+                x0 *= inv * qn0; x1 *= inv * qn1;
+                y0 *= inv * qn2; y1 *= inv * qn3;
+            }
+            qh[i0]       = half(x0 * c0 - y0 * s0);
+            qh[i1]       = half(x1 * c1 - y1 * s1);
+            qh[i0 + 64u] = half(y0 * c0 + x0 * s0);
+            qh[i1 + 64u] = half(y1 * c1 + x1 * s1);
+        }
+    }
+
+    const size_t k_row = size_t(pos) * size_t(p.n_kv_heads) * 128ul;
+    const size_t kv_pos = size_t(p.pos_offset + pos);
+    for (uint kh = 0u; kh < p.n_kv_heads; ++kh) {
+        device half*       k_ptr = K + k_row + size_t(kh) * 128ul;
+        device const half* v_ptr = V + k_row + size_t(kh) * 128ul;
+        float x0 = float(k_ptr[i0]);
+        float x1 = float(k_ptr[i1]);
+        float y0 = float(k_ptr[i0 + 64u]);
+        float y1 = float(k_ptr[i1 + 64u]);
+        if (has_qn) {
+            const float sq = simd_sum(x0 * x0 + x1 * x1 + y0 * y0 + y1 * y1);
+            const float inv = metal::fast::rsqrt(sq * (1.0f / 128.0f) + p.eps);
+            x0 *= inv * kn0; x1 *= inv * kn1;
+            y0 *= inv * kn2; y1 *= inv * kn3;
+        }
+        const half r0  = half(x0 * c0 - y0 * s0);
+        const half r1  = half(x1 * c1 - y1 * s1);
+        const half ry0 = half(y0 * c0 + x0 * s0);
+        const half ry1 = half(y1 * c1 + x1 * s1);
+        if (p.write_kv) {
+            device half* dst_k = kv_k + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul;
+            device half* dst_v = kv_v + (size_t(kh) * size_t(p.max_seq) + kv_pos) * 128ul;
+            dst_k[i0] = r0;  dst_k[i1] = r1;  dst_k[i0 + 64u] = ry0; dst_k[i1 + 64u] = ry1;
+            dst_v[i0] = v_ptr[i0]; dst_v[i1] = v_ptr[i1];
+            dst_v[i0 + 64u] = v_ptr[i0 + 64u]; dst_v[i1 + 64u] = v_ptr[i1 + 64u];
+        }
+        if (!p.write_kv || p.L > 1u) {
+            k_ptr[i0] = r0; k_ptr[i1] = r1; k_ptr[i0 + 64u] = ry0; k_ptr[i1 + 64u] = ry1;
         }
     }
 }
@@ -4613,7 +4927,9 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_qmm4_sg1_2x = nil;
     id<MTLComputePipelineState> pso_qmm4_sg1_4x = nil;
     id<MTLComputePipelineState> pso_qkv_qmm4_sg1_2x = nil;
+    id<MTLComputePipelineState> pso_qkv_qmm4_sg1_4x = nil;
     id<MTLComputePipelineState> pso_gate_up_sg1_2x = nil;
+    id<MTLComputePipelineState> pso_gate_up_sg1_4x = nil;
     id<MTLComputePipelineState> pso_w4a8_sg1_2x = nil;
     id<MTLComputePipelineState> pso_flash_d128_64x64 = nil;
     id<MTLComputePipelineState> pso_flash_d128_32x64 = nil;
@@ -4625,6 +4941,8 @@ struct Metal4Context {
     id<MTLComputePipelineState> pso_gate_up_qmv4_mv_f16 = nil;
     id<MTLComputePipelineState> pso_lm_head_argmax_mv_tg16 = nil;
     id<MTLComputePipelineState> pso_argmax_pairs_mv = nil;
+    id<MTLComputePipelineState> pso_rmsnorm_sg1 = nil;
+    id<MTLComputePipelineState> pso_rope_qknorm_kv_sg1_d128 = nil;
 
     id<MTLBuffer> dummy_buf = nil;
     std::string device_name;
@@ -4726,7 +5044,9 @@ struct Metal4Context {
             pso_qmm4_sg1_2x                    = make_pso(@"m4_dense_qmm4_sg1_2x");
             pso_qmm4_sg1_4x                    = make_pso(@"m4_dense_qmm4_sg1_4x");
             pso_qkv_qmm4_sg1_2x                = make_pso(@"m4_qkv_qmm4_sg1_2x");
+            pso_qkv_qmm4_sg1_4x                = make_pso(@"m4_qkv_qmm4_sg1_4x");
             pso_gate_up_sg1_2x                 = make_pso(@"m4_fused_gate_up_silu4_sg1_2x");
+            pso_gate_up_sg1_4x                 = make_pso(@"m4_fused_gate_up_silu4_sg1_4x");
             pso_w4a8_sg1_2x                    = make_pso(@"m4_w4a8_int8_nax_qmm_sg1_2x");
             pso_flash_d128_64x64               = make_pso(@"m4_flash_attn_d128_64x64");
             pso_flash_d128_32x64               = make_pso(@"m4_flash_attn_d128_32x64");
@@ -4737,6 +5057,8 @@ struct Metal4Context {
             pso_gate_up_qmv4_mv_f16            = make_pso(@"m4_gate_up_silu_qmv4_mv_f16");
             pso_lm_head_argmax_mv_tg16         = make_pso(@"m4_lm_head_argmax_mv_tg16");
             pso_argmax_pairs_mv                = make_pso(@"m4_argmax_pairs_mv");
+            pso_rmsnorm_sg1                    = make_pso(@"m4_rmsnorm_sg1_f16");
+            pso_rope_qknorm_kv_sg1_d128        = make_pso(@"m4_rope_qknorm_kv_sg1_d128_f16");
 
             if (!pso_qmm4_bm16 || !pso_qmm4_bm32 || !pso_qmm4_bm64 || !pso_qmm4_bm128 || !pso_qmm4_bm128_bn128 ||
                 !pso_gate_up_bm16 || !pso_gate_up_bm32 || !pso_gate_up_bm64 || !pso_gate_up_bm128 ||
@@ -4750,10 +5072,11 @@ struct Metal4Context {
                 !pso_qmv4_f16_tg16 || !pso_rmsnorm_qkv_qmv4_tg16_1k || !pso_rmsnorm_qkv_qmv4_tg16 || !pso_rmsnorm_qkv_qmv4_tg16_8k ||
                 !pso_rmsnorm_gate_up_qmv4_tg8_1k || !pso_rmsnorm_gate_up_qmv4_tg8 || !pso_rmsnorm_gate_up_qmv4_tg8_8k ||
                 !pso_rmsnorm_lm_head_argmax_tg16_1k || !pso_rmsnorm_lm_head_argmax_tg16_2k || !pso_rmsnorm_lm_head_argmax_tg16 || !pso_rmsnorm_lm_head_argmax_tg16_8k || !pso_argmax_pairs ||
-                !pso_qmm4_sg1_2x || !pso_qmm4_sg1_4x || !pso_qkv_qmm4_sg1_2x || !pso_gate_up_sg1_2x ||
+                !pso_qmm4_sg1_2x || !pso_qmm4_sg1_4x || !pso_qkv_qmm4_sg1_2x || !pso_qkv_qmm4_sg1_4x || !pso_gate_up_sg1_2x || !pso_gate_up_sg1_4x ||
                 !pso_w4a8_sg1_2x || !pso_flash_d128_64x64 || !pso_flash_d128_32x64 || !pso_flash_d64_64x64 || !pso_flash_d64_32x64 ||
                 !pso_split_kv_mq || !pso_qmv4_mv_f16 || !pso_gate_up_qmv4_mv_f16 ||
-                !pso_lm_head_argmax_mv_tg16 || !pso_argmax_pairs_mv) {
+                !pso_lm_head_argmax_mv_tg16 || !pso_argmax_pairs_mv ||
+                !pso_rmsnorm_sg1 || !pso_rope_qknorm_kv_sg1_d128) {
                 return false;
             }
 
@@ -5021,7 +5344,7 @@ static inline void encode_qmm4(
     id<MTLComputePipelineState> pso = nil;
     MTLSize grid, tg;
     if (M > 32u) {
-        if (w.N >= 1024u && M >= 64u) {
+        if ((w.N > 1024u && M >= 64u) || (w.N == 1024u && M > 1024u)) {
             pso  = ctx->pso_qmm4_sg1_4x;
             grid = MTLSizeMake((w.N + 127u) / 128u, (M + 63u) / 64u, 1);
             tg   = MTLSizeMake(128, 1, 1);
@@ -5101,9 +5424,13 @@ static inline void encode_gate_up_silu4(
     GateUpParamsC p{M, gate.N, gate.K};
     id<MTLComputePipelineState> pso = nil;
     MTLSize grid, tg;
-    if (M > 16u) {
+    if (M > 1024u && gate.N >= 2048u) {
+        pso  = ctx->pso_gate_up_sg1_4x;
+        grid = MTLSizeMake((gate.N + 63u) / 64u, (M + 63u) / 64u, 1);
+        tg   = MTLSizeMake(128, 1, 1);
+    } else if (M > 16u) {
         pso  = ctx->pso_gate_up_sg1_2x;
-        grid = MTLSizeMake((gate.N + 63u) / 64u, (M + 31u) / 32u, 1);
+        grid = MTLSizeMake((gate.N + 31u) / 32u, (M + 63u) / 64u, 1);
         tg   = MTLSizeMake(64, 1, 1);
     } else {
         pso  = ctx->pso_gate_up_bm16;
@@ -5185,15 +5512,18 @@ static inline void encode_rmsnorm(
     float eps
 ) {
     RmsNormParamsC p{M, D, eps};
-    [enc setComputePipelineState:ctx->pso_rmsnorm];
+    const bool use_sg1 = (D <= 2048u) && ((D & 3u) == 0u) && (M >= 16u);
+    [enc setComputePipelineState:(use_sg1 ? ctx->pso_rmsnorm_sg1 : ctx->pso_rmsnorm)];
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:w.buf offset:w.off atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
 
-    MTLSize grid = MTLSizeMake(M, 1, 1);
-    MTLSize tg   = MTLSizeMake(256, 1, 1);
-    [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+    if (use_sg1) {
+        [enc dispatchThreadgroups:MTLSizeMake((M + 3u) / 4u, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    } else {
+        [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    }
 }
 
 static inline void encode_rope_qk(
@@ -5238,14 +5568,17 @@ static inline void encode_rope_qknorm_kv(
     uint32_t pos_offset,
     uint32_t max_seq,
     bool write_kv,
-    float eps
+    float eps,
+    bool q_last_only = false
 ) {
     const bool has_qn = bool(q_norm) && bool(k_norm);
+    const uint32_t qn_flags = (has_qn ? 1u : 0u) | (q_last_only ? 2u : 0u);
     RopeQkNormKvParamsC p{
         L, n_heads, n_kv_heads, head_dim, pos_offset, max_seq,
-        has_qn ? 1u : 0u, write_kv ? 1u : 0u, eps
+        qn_flags, write_kv ? 1u : 0u, eps
     };
-    [enc setComputePipelineState:ctx->pso_rope_qknorm_kv];
+    const bool use_sg1 = (head_dim == 128u) && (L >= 16u);
+    [enc setComputePipelineState:(use_sg1 ? ctx->pso_rope_qknorm_kv_sg1_d128 : ctx->pso_rope_qknorm_kv)];
     [enc setBuffer:q offset:0 atIndex:0];
     [enc setBuffer:k offset:0 atIndex:1];
     [enc setBuffer:(v ? v : ctx->dummy_buf) offset:0 atIndex:2];
@@ -5255,8 +5588,13 @@ static inline void encode_rope_qknorm_kv(
     [enc setBuffer:(has_qn ? q_norm.buf : ctx->dummy_buf) offset:(has_qn ? q_norm.off : 0) atIndex:6];
     [enc setBuffer:(has_qn ? k_norm.buf : ctx->dummy_buf) offset:(has_qn ? k_norm.off : 0) atIndex:7];
     [enc setBytes:&p length:sizeof(p) atIndex:8];
-    [enc dispatchThreadgroups:MTLSizeMake(L, n_heads + n_kv_heads, 1)
-        threadsPerThreadgroup:MTLSizeMake(head_dim / 2u, 1, 1)];
+    if (use_sg1) {
+        [enc dispatchThreadgroups:MTLSizeMake((L + 3u) / 4u, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    } else {
+        [enc dispatchThreadgroups:MTLSizeMake(L, n_heads + n_kv_heads, 1)
+            threadsPerThreadgroup:MTLSizeMake(head_dim / 2u, 1, 1)];
+    }
 }
 
 static inline void encode_split_kv_decode(
@@ -5274,7 +5612,8 @@ static inline void encode_split_kv_decode(
     uint32_t n_heads,
     uint32_t n_kv_heads,
     uint32_t head_dim,
-    float scale
+    float scale,
+    size_t q_off = 0
 ) {
     const uint32_t gqa = n_heads / std::max(n_kv_heads, 1u);
     const uint32_t n_gchunks = (gqa + 3u) / 4u;
@@ -5282,7 +5621,7 @@ static inline void encode_split_kv_decode(
     const uint32_t n_splits = compute_kv_splits(seq_len, grid_x, ctx->is_max_or_ultra);
     SplitKvParamsC sp{seq_len, max_seq, n_heads, n_kv_heads, head_dim, n_splits, scale};
     [enc setComputePipelineState:ctx->pso_split_kv_stage1];
-    [enc setBuffer:q offset:0 atIndex:0];
+    [enc setBuffer:q offset:q_off atIndex:0];
     [enc setBuffer:kv_k offset:0 atIndex:1];
     [enc setBuffer:kv_v offset:0 atIndex:2];
     [enc setBuffer:split_m offset:0 atIndex:3];
@@ -6106,8 +6445,14 @@ double metal4_v4_forward_model_prefill(
                     [enc setBytes:&fqp length:sizeof(fqp) atIndex:16];
                     [enc setBytes:&L length:sizeof(L) atIndex:17];
                     const uint32_t tx_tot = (q_dim + 31u) / 32u + 2u * ((kv_dim + 31u) / 32u);
-                    [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 1u) / 2u, (L + 63u) / 64u, 1)
-                        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                    if (L > 1024u && tx_tot >= 64u) {
+                        [enc setComputePipelineState:m->ctx->pso_qkv_qmm4_sg1_4x];
+                        [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 3u) / 4u, (L + 63u) / 64u, 1)
+                            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                    } else {
+                        [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 1u) / 2u, (L + 63u) / 64u, 1)
+                            threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                    }
                 } else {
                     encode_qmm4(m->ctx, enc, m->buf_norm, ly.q_proj, nil, m->buf_q, L);
                     encode_qmm4(m->ctx, enc, m->buf_norm, ly.k_proj, nil, m->buf_k, L);
@@ -6212,17 +6557,17 @@ int metal4_v4_generate_greedy(
         const bool w4a8 = m->use_w4a8_prefill && (L >= 32u);
         const bool can_fuse_norm = (m->hidden_size <= 8192u);
 
-        auto encode_qmv_f16 = [&](id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, const Q4Weight& w, id<MTLBuffer> opt_res, id<MTLBuffer> out, uint32_t sq_slot) {
+        auto encode_qmv_f16 = [&](id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, const Q4Weight& w, id<MTLBuffer> opt_res, id<MTLBuffer> out, uint32_t sq_slot, size_t x_off = 0, size_t res_off = 0, size_t out_off = 0) {
             Qmv4F16ParamsC qp{w.N, w.K, w.linear_bias ? 1u : 0u, opt_res ? 1u : 0u, sq_slot};
             const bool use_tg16 = (w.N >= 2560u && w.K >= 2560u);
             [enc setComputePipelineState:(use_tg16 ? m->ctx->pso_qmv4_f16_tg16 : m->ctx->pso_qmv4_f16)];
-            [enc setBuffer:x offset:0 atIndex:0];
+            [enc setBuffer:x offset:x_off atIndex:0];
             [enc setBuffer:w.w.buf offset:w.w.off atIndex:1];
             [enc setBuffer:w.s.buf offset:w.s.off atIndex:2];
             [enc setBuffer:w.b.buf offset:w.b.off atIndex:3];
             [enc setBuffer:(w.linear_bias ? w.linear_bias.buf : m->ctx->dummy_buf) offset:(w.linear_bias ? w.linear_bias.off : 0) atIndex:4];
-            [enc setBuffer:(opt_res ? opt_res : m->ctx->dummy_buf) offset:0 atIndex:5];
-            [enc setBuffer:out offset:0 atIndex:6];
+            [enc setBuffer:(opt_res ? opt_res : m->ctx->dummy_buf) offset:(opt_res ? res_off : 0) atIndex:5];
+            [enc setBuffer:out offset:out_off atIndex:6];
             [enc setBuffer:(m->buf_sum_sq ? m->buf_sum_sq : m->ctx->dummy_buf) offset:0 atIndex:7];
             [enc setBytes:&qp length:sizeof(qp) atIndex:8];
             if (use_tg16) {
@@ -6253,7 +6598,78 @@ int metal4_v4_generate_greedy(
 
             for (uint32_t i = 0; i < m->n_layers; ++i) {
                 const auto& ly = m->layers[i];
+                const bool is_last_prefill_layer = (i + 1u == m->n_layers) && (L > 32u);
                 encode_rmsnorm(m->ctx, enc, m->buf_h, ly.input_norm, m->buf_norm, L, m->hidden_size, m->rms_eps);
+                if (is_last_prefill_layer) {
+                    // Final layer last-token prefill pruning: populate KV cache for all L tokens,
+                    // but run Q, Split-KV attention, O, GateUp, and Down ONLY on row L - 1!
+                    const uint32_t q_dim = m->n_heads * m->head_dim;
+                    const size_t last_h_off = size_t(L - 1u) * size_t(m->hidden_size) * 2;
+                    const size_t last_q_off = size_t(L - 1u) * size_t(q_dim) * 2;
+                    if (w4a8) {
+                        encode_w4a8_qmm(m->ctx, enc, m->buf_norm, m->buf_act_i8, m->buf_act_sx, m->buf_act_sum,
+                                        ly.k_proj, nil, m->buf_k, L, true);
+                        encode_w4a8_qmm(m->ctx, enc, m->buf_norm, m->buf_act_i8, m->buf_act_sx, m->buf_act_sum,
+                                        ly.v_proj, nil, m->buf_v, L, false);
+                    } else {
+                        // Single-dispatch fused [K; V] NAX QMM (`q_dim = 0` skips Q tiles completely!)
+                        const uint32_t kv_dim = m->n_kv_heads * m->head_dim;
+                        FusedQkvParamsC fkv{
+                            0u, kv_dim, m->hidden_size,
+                            0u,
+                            ly.k_proj.linear_bias ? 1u : 0u,
+                            ly.v_proj.linear_bias ? 1u : 0u, 0.0f, 0u
+                        };
+                        const uint32_t tx_kv = 2u * ((kv_dim + 31u) / 32u);
+                        const bool use_kv4 = (L >= 256u && tx_kv >= 32u);
+                        [enc setComputePipelineState:(use_kv4 ? m->ctx->pso_qkv_qmm4_sg1_4x : m->ctx->pso_qkv_qmm4_sg1_2x)];
+                        [enc setBuffer:m->buf_norm offset:0 atIndex:0];
+                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:1];
+                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:2];
+                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:3];
+                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:4];
+                        [enc setBuffer:ly.k_proj.w.buf offset:ly.k_proj.w.off atIndex:5];
+                        [enc setBuffer:ly.k_proj.s.buf offset:ly.k_proj.s.off atIndex:6];
+                        [enc setBuffer:ly.k_proj.b.buf offset:ly.k_proj.b.off atIndex:7];
+                        [enc setBuffer:(ly.k_proj.linear_bias ? ly.k_proj.linear_bias.buf : m->ctx->dummy_buf) offset:(ly.k_proj.linear_bias ? ly.k_proj.linear_bias.off : 0) atIndex:8];
+                        [enc setBuffer:ly.v_proj.w.buf offset:ly.v_proj.w.off atIndex:9];
+                        [enc setBuffer:ly.v_proj.s.buf offset:ly.v_proj.s.off atIndex:10];
+                        [enc setBuffer:ly.v_proj.b.buf offset:ly.v_proj.b.off atIndex:11];
+                        [enc setBuffer:(ly.v_proj.linear_bias ? ly.v_proj.linear_bias.buf : m->ctx->dummy_buf) offset:(ly.v_proj.linear_bias ? ly.v_proj.linear_bias.off : 0) atIndex:12];
+                        [enc setBuffer:m->ctx->dummy_buf offset:0 atIndex:13];
+                        [enc setBuffer:m->buf_k offset:0 atIndex:14];
+                        [enc setBuffer:m->buf_v offset:0 atIndex:15];
+                        [enc setBytes:&fkv length:sizeof(fkv) atIndex:16];
+                        [enc setBytes:&L length:sizeof(L) atIndex:17];
+                        if (use_kv4) {
+                            [enc dispatchThreadgroups:MTLSizeMake((tx_kv + 3u) / 4u, (L + 63u) / 64u, 1)
+                                threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                        } else {
+                            [enc dispatchThreadgroups:MTLSizeMake((tx_kv + 1u) / 2u, (L + 63u) / 64u, 1)
+                                threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                        }
+                    }
+                    encode_qmv_f16(enc, m->buf_norm, ly.q_proj, nil, m->buf_q, 0u, last_h_off, 0, last_q_off);
+                    encode_rope_qknorm_kv(m->ctx, enc, m->buf_q, m->buf_k, m->buf_v, m->kv_k[i], m->kv_v[i],
+                                          m->rope_inv_freq, ly.q_norm, ly.k_norm,
+                                          L, m->n_heads, m->n_kv_heads, m->head_dim, 0u, m->kv_max_seq, true, m->rms_eps, true);
+                    encode_split_kv_decode(m->ctx, enc, m->buf_q, m->kv_k[i], m->kv_v[i],
+                                           m->buf_split_m, m->buf_split_l, m->buf_split_o, m->buf_attn,
+                                           L, m->kv_max_seq, m->n_heads, m->n_kv_heads, m->head_dim, m->attn_scale, last_q_off);
+                    encode_qmv_f16(enc, m->buf_attn, ly.o_proj, m->buf_h, m->buf_h, 0u, 0, last_h_off, last_h_off);
+                    {
+                        RmsNormParamsC p1{1u, m->hidden_size, m->rms_eps};
+                        [enc setComputePipelineState:m->ctx->pso_rmsnorm];
+                        [enc setBuffer:m->buf_h offset:last_h_off atIndex:0];
+                        [enc setBuffer:ly.post_attn_norm.buf offset:ly.post_attn_norm.off atIndex:1];
+                        [enc setBuffer:m->buf_norm offset:0 atIndex:2];
+                        [enc setBytes:&p1 length:sizeof(p1) atIndex:3];
+                        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    }
+                    encode_gate_up_silu4(m->ctx, enc, m->buf_norm, ly.gate_proj, ly.up_proj, m->buf_mlp, 1u);
+                    encode_qmv_f16(enc, m->buf_mlp, ly.down_proj, m->buf_h, m->buf_h, 0u, 0, last_h_off, last_h_off);
+                    continue;
+                }
                 if (w4a8) {
                     encode_w4a8_qmm(m->ctx, enc, m->buf_norm, m->buf_act_i8, m->buf_act_sx, m->buf_act_sum,
                                     ly.q_proj, nil, m->buf_q, L, true);
@@ -6290,8 +6706,14 @@ int metal4_v4_generate_greedy(
                     [enc setBytes:&fqp length:sizeof(fqp) atIndex:16];
                     [enc setBytes:&L length:sizeof(L) atIndex:17];
                     const uint32_t tx_tot = (q_dim + 31u) / 32u + 2u * ((kv_dim + 31u) / 32u);
-                    [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 1u) / 2u, (L + 63u) / 64u, 1)
-                        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                    if (L > 1024u && tx_tot >= 64u) {
+                        [enc setComputePipelineState:m->ctx->pso_qkv_qmm4_sg1_4x];
+                        [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 3u) / 4u, (L + 63u) / 64u, 1)
+                            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                    } else {
+                        [enc dispatchThreadgroups:MTLSizeMake((tx_tot + 1u) / 2u, (L + 63u) / 64u, 1)
+                            threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                    }
                 } else {
                     encode_qmm4(m->ctx, enc, m->buf_norm, ly.q_proj, nil, m->buf_q, L);
                     encode_qmm4(m->ctx, enc, m->buf_norm, ly.k_proj, nil, m->buf_k, L);

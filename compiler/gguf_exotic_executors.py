@@ -467,8 +467,26 @@ def _stream_3d_experts_to_qswitch(
 # ===========================================================================
 # 1. Pack-of-Pups (`arch='qwen4exp'`, `PTQ1_S` + On-Demand `mmap` `PTQ1_0` PLE)
 # ===========================================================================
+@mx.compile
+def _compiled_hadamard_post_512(x: mx.array, signs: mx.array) -> mx.array:
+    orig_shape, orig_dtype = x.shape, x.dtype
+    xf = x.astype(mx.float32).reshape(-1, 512)
+    xh = mx.hadamard_transform(xf, scale=1.0 / math.sqrt(512.0)).reshape(orig_shape)
+    return (xh * signs).astype(orig_dtype)
+
+
+@mx.compile
+def _compiled_split_swiglu_rot(gu: mx.array) -> mx.array:
+    half = gu.shape[-1] // 2
+    g = gu[..., :half]
+    u = gu[..., half:]
+    return nn.silu(g) * u
+
+
 def _hadamard_explicit_post(x: mx.array, signs: mx.array, block: int = 512) -> mx.array:
     """Apply `explicit-post` normalized block-512 Walsh-Hadamard transform `(x @ H_block) * signs`."""
+    if block == 512:
+        return _compiled_hadamard_post_512(x, signs)
     orig_shape, orig_dtype = x.shape, x.dtype
     xf = x.astype(mx.float32).reshape(-1, block)
     xh = mx.hadamard_transform(xf, scale=1.0 / math.sqrt(block)).reshape(orig_shape)
@@ -476,7 +494,7 @@ def _hadamard_explicit_post(x: mx.array, signs: mx.array, block: int = 512) -> m
 
 
 class _HadamardRotatedSwitchGLU(nn.Module):
-    """`SwitchGLU` keeping `PTQ1_S` experts in their rotated basis and rotating activations in O(D)."""
+    """Fused `[gate; up]` `SwitchGLU` keeping `PTQ1_S` experts in rotated basis with compiled O(D) FWHT."""
 
     def __init__(
         self,
@@ -488,12 +506,43 @@ class _HadamardRotatedSwitchGLU(nn.Module):
         block: int = 512,
     ) -> None:
         super().__init__()
-        self.gate_proj = gate_proj
-        self.up_proj = up_proj
+        try:
+            from mlx_lm.layers.moe import QuantizedSwitchLinear
+        except ImportError:
+            from mlx_lm.models.switch_layers import QuantizedSwitchLinear
         self.down_proj = down_proj
         self.signs_in = signs_in
         self.signs_mid = signs_mid
         self.block = int(block)
+        if (
+            isinstance(gate_proj, QuantizedSwitchLinear)
+            and isinstance(up_proj, QuantizedSwitchLinear)
+            and gate_proj.bits == up_proj.bits
+            and gate_proj.group_size == up_proj.group_size
+        ):
+            n_exp = int(gate_proj.weight.shape[0])
+            out_gu = int(gate_proj.weight.shape[1]) + int(up_proj.weight.shape[1])
+            in_f = int(gate_proj.input_dims)
+            gu = QuantizedSwitchLinear(
+                in_f,
+                out_gu,
+                n_exp,
+                bias=False,
+                group_size=int(gate_proj.group_size),
+                bits=int(gate_proj.bits),
+                mode=getattr(gate_proj, "mode", "affine"),
+            )
+            gu.weight = mx.concatenate([gate_proj.weight, up_proj.weight], axis=1)
+            gu.scales = mx.concatenate([gate_proj.scales, up_proj.scales], axis=1)
+            gu.biases = mx.concatenate([gate_proj.biases, up_proj.biases], axis=1)
+            mx.eval(gu.weight, gu.scales, gu.biases)
+            self.gate_up_proj: nn.Module | None = gu
+            self.gate_proj = None
+            self.up_proj = None
+        else:
+            self.gate_up_proj = None
+            self.gate_proj = gate_proj
+            self.up_proj = up_proj
 
     def __call__(self, x: mx.array, indices: mx.array) -> mx.array:
         x_rot = _hadamard_explicit_post(x, self.signs_in, self.block)
@@ -502,9 +551,14 @@ class _HadamardRotatedSwitchGLU(nn.Module):
         idx = indices
         if do_sort:
             idx, x_exp, inv_order = self._gather_sort(x_exp, indices)
-        g = self.gate_proj(x_exp, idx, sorted_indices=do_sort)
-        u = self.up_proj(x_exp, idx, sorted_indices=do_sort)
-        h_mid = nn.silu(g) * u
+        if self.gate_up_proj is not None:
+            gu = self.gate_up_proj(x_exp, idx, sorted_indices=do_sort)
+            h_mid = _compiled_split_swiglu_rot(gu)
+        else:
+            assert self.gate_proj is not None and self.up_proj is not None
+            g = self.gate_proj(x_exp, idx, sorted_indices=do_sort)
+            u = self.up_proj(x_exp, idx, sorted_indices=do_sort)
+            h_mid = nn.silu(g) * u
         h_mid_rot = _hadamard_explicit_post(h_mid, self.signs_mid, self.block)
         y = self.down_proj(h_mid_rot, idx, sorted_indices=do_sort)
         if do_sort:
@@ -525,10 +579,12 @@ class _HadamardRotatedSwitchGLU(nn.Module):
 
 
 class _OnDemandGGUFNGramEmbedding(nn.Module):
-    """Zero-copy on-demand `mmap` slice dequantizer for `per_layer_token_embd.weight` (`160M` rows).
+    """Shared zero-copy on-demand `mmap` slice dequantizer for `per_layer_token_embd.weight` (`160M` rows).
 
-    Reads only the `16` hashed 128-dim rows per token (`448 B` of `PTQ1_0` trits) with an 8,192-row
-    host LRU cache -> `0` bytes of wired GPU PLE table RAM (saving `40 GiB` vs FP16 expansion!).
+    Shared across all 30 PLE layers and precomputed ONCE per forward pass before Layer 0:
+      - Eliminates `30x` redundant `PTQ1_0` C++ dequantizations per token (`983,040 -> <=32,768` row lookups on `pp2048`)!
+      - Eliminates all `30` mid-layer `mx.eval(history)` CPU-GPU synchronization stalls!
+      - Uses a 65,536-row F16 host cache (`16 MiB` host RAM, `0` bytes wired Metal PLE table RAM, saving `40 GiB`).
     """
 
     def __init__(
@@ -554,36 +610,28 @@ class _OnDemandGGUFNGramEmbedding(nn.Module):
         self._mults_np = np.asarray(mults, dtype=np.uint64)
         self._offsets_np = np.asarray(offsets, dtype=np.int64)
         self._sizes_np = np.asarray(sizes, dtype=np.uint64)
-        self._row_lru: OrderedDict[int, np.ndarray] = OrderedDict()
-        self._lru_cap = 8192
+        self._row_cache: dict[int, np.ndarray] = {}
+        self._cache_cap = 65536
         self._tmp_row = np.empty((1, self.head_dim), dtype=np.float32)
+        self._step_ids_ref: Any = None
+        self._step_ple_mx: mx.array | None = None
 
     def _fetch_row_f16(self, global_row: int) -> np.ndarray:
-        hit = self._row_lru.get(global_row)
+        hit = self._row_cache.get(global_row)
         if hit is not None:
-            self._row_lru.move_to_end(global_row)
             return hit
         self._ple_insp.dequantize_slice_f32("per_layer_token_embd.weight", global_row, 1, out_buf=self._tmp_row)
         arr16 = self._tmp_row[0].astype(np.float16, copy=True)
-        self._row_lru[global_row] = arr16
-        if len(self._row_lru) > self._lru_cap:
-            self._row_lru.popitem(last=False)
+        if len(self._row_cache) >= self._cache_cap:
+            # Evict oldest quarter in O(N/4) using Python dict insertion order
+            it = iter(self._row_cache)
+            for _ in range(self._cache_cap >> 2):
+                del self._row_cache[next(it)]
+        self._row_cache[global_row] = arr16
         return arr16
 
-    def __call__(self, ids: mx.array, cache: Any | None = None) -> mx.array:
-        from mlx_lm.models.qwen4_exp.layers import _keep_last
-
+    def _compute_from_hist_np(self, hist_np: np.ndarray) -> mx.array:
         n, eos = self.ngram_size, self.eos_token_id
-        if cache is not None and cache[3] is not None:
-            prev = cache[3] ^ eos
-        else:
-            prev = mx.full((ids.shape[0], n - 1), eos, ids.dtype)
-        history = mx.concatenate([prev, ids], axis=1)
-        if cache is not None:
-            cache[3] = _keep_last(history, n=n - 1, lengths=cache.lengths) ^ eos
-
-        mx.eval(history)
-        hist_np = np.asarray(history, dtype=np.int64)
         B, H_len = hist_np.shape
         S = H_len - (n - 1)
 
@@ -603,15 +651,77 @@ class _OnDemandGGUFNGramEmbedding(nn.Module):
             head_rows.append(rem)
         global_rows = np.concatenate(head_rows, axis=-1)  # [B, S, 16]
 
-        out_np = np.empty((B, S, self.ngram_heads * self.head_dim), dtype=np.float16)
         hd = self.head_dim
-        for b_i in range(B):
-            for s_i in range(S):
-                r16 = global_rows[b_i, s_i]
-                dst = out_np[b_i, s_i]
-                for h_i in range(self.ngram_heads):
-                    dst[h_i * hd : (h_i + 1) * hd] = self._fetch_row_f16(int(r16[h_i]))
+        nh = self.ngram_heads
+        flat_rows = global_rows.reshape(-1)
+        if flat_rows.size <= 32:
+            out_flat = np.empty((flat_rows.size, hd), dtype=np.float16)
+            for idx_r, r_id in enumerate(flat_rows.tolist()):
+                out_flat[idx_r] = self._fetch_row_f16(int(r_id))
+            return mx.array(out_flat.reshape(B, S, nh * hd))
+
+        # Large prefill batch: deduplicate via np.unique so repeated n-grams dequantize ONCE!
+        uniq_rows, inv_idx = np.unique(flat_rows, return_inverse=True)
+        uniq_table = np.empty((uniq_rows.size, hd), dtype=np.float16)
+        for u_i, r_id in enumerate(uniq_rows.tolist()):
+            uniq_table[u_i] = self._fetch_row_f16(int(r_id))
+        out_np = uniq_table[inv_idx].reshape(B, S, nh * hd)
         return mx.array(out_np)
+
+    def prepare_forward(self, ids: mx.array, cache_list: Any | None, ple_layer_indices: list[int]) -> mx.array:
+        """Precompute shared `[B, S, 2048]` PLE tensor ONCE before Layer 0 (`0` mid-layer `mx.eval` stalls!)."""
+        n, eos = self.ngram_size, self.eos_token_id
+        n_keep = n - 1
+        ids_np = np.asarray(ids, dtype=np.int64)
+        B = int(ids_np.shape[0])
+
+        c0 = (
+            cache_list[ple_layer_indices[0]]
+            if (isinstance(cache_list, (list, tuple)) and ple_layer_indices and ple_layer_indices[0] < len(cache_list))
+            else None
+        )
+        prev_np = getattr(c0, "_silicon_ple_prev_np", None) if c0 is not None else None
+        if prev_np is None:
+            if c0 is not None and c0[3] is not None:
+                prev_np = np.asarray(c0[3] ^ eos, dtype=np.int64)
+            else:
+                prev_np = np.full((B, n_keep), eos, dtype=np.int64)
+
+        hist_np = np.concatenate([prev_np, ids_np], axis=1)
+        new_prev_np = np.ascontiguousarray(hist_np[:, -n_keep:])
+        new_cache3_mx = mx.array((new_prev_np ^ eos).astype(np.int32))
+        if isinstance(cache_list, (list, tuple)):
+            for p_idx in ple_layer_indices:
+                if p_idx < len(cache_list) and cache_list[p_idx] is not None:
+                    ci = cache_list[p_idx]
+                    ci[3] = new_cache3_mx
+                    setattr(ci, "_silicon_ple_prev_np", new_prev_np)
+
+        ple_mx = self._compute_from_hist_np(hist_np)
+        self._step_ids_ref = ids
+        self._step_ple_mx = ple_mx
+        return ple_mx
+
+    def clear_step_cache(self) -> None:
+        self._step_ids_ref = None
+        self._step_ple_mx = None
+
+    def __call__(self, ids: mx.array, cache: Any | None = None) -> mx.array:
+        if self._step_ids_ref is ids and self._step_ple_mx is not None:
+            return self._step_ple_mx
+
+        from mlx_lm.models.qwen4_exp.layers import _keep_last
+
+        n, eos = self.ngram_size, self.eos_token_id
+        if cache is not None and cache[3] is not None:
+            prev = cache[3] ^ eos
+        else:
+            prev = mx.full((ids.shape[0], n - 1), eos, ids.dtype)
+        history = mx.concatenate([prev, ids], axis=1)
+        if cache is not None:
+            cache[3] = _keep_last(history, n=n - 1, lengths=cache.lengths) ^ eos
+        hist_np = np.asarray(history, dtype=np.int64)
+        return self._compute_from_hist_np(hist_np)
 
 
 def load_gguf_qwen4exp_ptq1s(
@@ -759,6 +869,20 @@ def load_gguf_qwen4exp_ptq1s(
         val_dim = ssm_inner
         conv_dim = 2 * key_dim + val_dim
 
+        shared_ple_emb: _OnDemandGGUFNGramEmbedding | None = None
+        ple_layer_indices: list[int] = []
+        if any(model.model.layers[idx].ple is not None for idx in range(L)):
+            shared_ple_emb = _OnDemandGGUFNGramEmbedding(
+                insp.path,
+                ngram_size=ngram_size,
+                heads_per_ngram=heads_per_ngram,
+                head_dim=ple_head_dim,
+                eos_token_id=ple_eos,
+                mults=ple_mults,
+                offsets=ple_offsets,
+                sizes=ple_sizes,
+            )
+
         for i in range(L):
             ly = model.model.layers[i]
 
@@ -786,16 +910,9 @@ def load_gguf_qwen4exp_ptq1s(
             )
 
             if ly.ple is not None:
-                ly.ple.ple_embedding = _OnDemandGGUFNGramEmbedding(
-                    insp.path,
-                    ngram_size=ngram_size,
-                    heads_per_ngram=heads_per_ngram,
-                    head_dim=ple_head_dim,
-                    eos_token_id=ple_eos,
-                    mults=ple_mults,
-                    offsets=ple_offsets,
-                    sizes=ple_sizes,
-                )
+                assert shared_ple_emb is not None
+                ly.ple.ple_embedding = shared_ple_emb
+                ple_layer_indices.append(i)
                 ly.ple.key_proj = _make_quant_linear_from_f16(
                     insp.load_tensor_f16(f"blk.{i}.ple_key.weight"), quantize_bits=quantize_bits, group_size=group_size
                 )
@@ -950,6 +1067,26 @@ def load_gguf_qwen4exp_ptq1s(
                 gc.collect()
                 mx.clear_cache()
 
+        model._silicon_disable_prelaunch_on_mmap_ple = True
+        if shared_ple_emb is not None and ple_layer_indices:
+            model._silicon_shared_ple_emb = shared_ple_emb
+            model._silicon_ple_layer_indices = list(ple_layer_indices)
+
+        def _q4exp_pf_last(x_in: mx.array, cache_in: Any, need_logits: bool) -> mx.array | None:
+            if shared_ple_emb is not None and ple_layer_indices:
+                shared_ple_emb.prepare_forward(x_in, cache_in, ple_layer_indices)
+            try:
+                h = model.model(x_in, cache=cache_in)
+            finally:
+                if shared_ple_emb is not None:
+                    shared_ple_emb.clear_step_cache()
+            if not need_logits:
+                return None
+            h_last = h[:, -1:, :]
+            tie_q4 = bool(getattr(model.args, "tie_word_embeddings", getattr(model, "lm_head", None) is None))
+            return model.model.embed_tokens.as_linear(h_last) if tie_q4 else model.lm_head(h_last)
+
+        model._silicon_prefill_last_fn = _q4exp_pf_last
         gc.collect()
         mx.clear_cache()
         return model, {"loader": "libgguf_loader_ptq1s_qwen4exp", "ple_wired_mib": 0.0}
@@ -1142,20 +1279,64 @@ class _NemoChonkLatentMoE(nn.Module):
         w = w * self.routed_scale
 
         lat = self.latent_down(x_routed)
-        lat_exp = mx.expand_dims(lat, (-2, -3))
         if self.ep_group is not None and self.expert_end is not None:
-            local_mask = (idx >= self.expert_start) & (idx < self.expert_end)
-            local_idx = mx.where(local_mask, idx - self.expert_start, mx.zeros_like(idx))
-            h_e = _clamped_relu2_16(self.up_exps(lat_exp, local_idx, sorted_indices=False))
-            y_e = self.down_exps(h_e, local_idx, sorted_indices=False).squeeze(-2)
-            w_masked = mx.where(local_mask, w, mx.zeros_like(w))
-            routed_lat_f32 = (y_e.astype(mx.float32) * w_masked[..., None]).sum(axis=-2)
-            if hasattr(self.ep_group, "all_sum_mlx"):
-                routed_lat_f32 = self.ep_group.all_sum_mlx(routed_lat_f32)
+            orig_shape = lat.shape[:-1]
+            lat_dim = int(lat.shape[-1])
+            k_top = int(idx.shape[-1])
+            n_tok = int(np.prod(orig_shape)) if orig_shape else 1
+            if n_tok <= 8:
+                # Zero-extra-CB decode/verify fast path: keep Attention+Router+RoutedMoE in ONE Metal Command Buffer!
+                lat_exp = mx.expand_dims(lat, (-2, -3))
+                owned = (idx >= self.expert_start) & (idx < self.expert_end)
+                loc_idx = mx.where(owned, idx - self.expert_start, 0).astype(mx.uint32)
+                h_e = _clamped_relu2_16(self.up_exps(lat_exp, loc_idx, sorted_indices=False))
+                y_e = self.down_exps(h_e, loc_idx, sorted_indices=False).squeeze(-2)
+                w_loc = mx.where(owned, w, 0.0)
+                routed_lat_part = (y_e.astype(mx.float32) * w_loc[..., None]).sum(axis=-2).astype(x_routed.dtype)
             else:
-                routed_lat_f32 = mx.distributed.all_sum(routed_lat_f32, group=self.ep_group)
-            routed_lat = routed_lat_f32.astype(x_routed.dtype)
+                lat_flat = lat.reshape(n_tok, lat_dim)
+                idx_flat = idx.reshape(n_tok * k_top)
+                w_flat = w.reshape(n_tok * k_top)
+                mx.eval(lat_flat, idx_flat, w_flat)
+
+                idx_np = np.asarray(idx_flat)
+                active_pos = np.flatnonzero((idx_np >= self.expert_start) & (idx_np < self.expert_end))
+                if active_pos.size == 0:
+                    routed_lat_part = mx.zeros((*orig_shape, lat_dim), dtype=x_routed.dtype)
+                else:
+                    loc_exp_np = (idx_np[active_pos] - self.expert_start).astype(np.uint32)
+                    tok_idx_np = (active_pos // k_top).astype(np.uint32)
+                    do_sort = bool(active_pos.size >= 16)
+                    if do_sort:
+                        order = np.argsort(loc_exp_np, kind="stable")
+                        loc_exp_np = loc_exp_np[order]
+                        tok_idx_np = tok_idx_np[order]
+                        active_pos = active_pos[order]
+                    tok_mx = mx.array(tok_idx_np)
+                    rhs_mx = mx.array(loc_exp_np)
+                    lat_act = lat_flat[tok_mx][:, None, :]
+                    h_e = _clamped_relu2_16(self.up_exps(lat_act, rhs_mx, sorted_indices=do_sort))
+                    y_e = self.down_exps(h_e, rhs_mx, sorted_indices=do_sort).squeeze(-2)
+                    w_act = w_flat[mx.array(active_pos.astype(np.uint32))][:, None]
+                    y_w = (y_e.astype(mx.float32) * w_act)
+                    out_f32 = mx.zeros((n_tok, lat_dim), dtype=mx.float32).at[tok_mx].add(y_w)
+                    routed_lat_part = out_f32.reshape(*orig_shape, lat_dim).astype(x_routed.dtype)
+
+            # Overlap `shared_expert(x_shared)` on Metal 4 GPU concurrently with TB5 RDMA `all_sum`!
+            y_shared = self.shared_expert(x_shared)
+            if hasattr(self.ep_group, "all_sum_overlapped_mlx"):
+                routed_lat, y_shared = self.ep_group.all_sum_overlapped_mlx(
+                    routed_lat_part, overlap_gpu=y_shared
+                )
+            elif hasattr(self.ep_group, "all_sum_mlx"):
+                mx.async_eval(y_shared)
+                routed_lat = self.ep_group.all_sum_mlx(routed_lat_part)
+            else:
+                routed_lat = mx.distributed.all_sum(routed_lat_part, group=self.ep_group)
+            routed_lat = mx.fast.rms_norm(routed_lat, self.routed_norm.astype(routed_lat.dtype), self.rms_eps)
+            return y_shared + self.latent_up(routed_lat)
         else:
+            lat_exp = mx.expand_dims(lat, (-2, -3))
             do_sort = idx.size >= 64
             s_idx = idx
             if do_sort:
@@ -1166,8 +1347,8 @@ class _NemoChonkLatentMoE(nn.Module):
                 y_e = mx.take(y_e, inv_order, axis=0).reshape(*idx.shape, 1, -1)
             y_e = y_e.squeeze(-2)
             routed_lat = (y_e * w[..., None]).sum(axis=-2).astype(x_routed.dtype)
-        routed_lat = mx.fast.rms_norm(routed_lat, self.routed_norm.astype(routed_lat.dtype), self.rms_eps)
-        return self.shared_expert(x_shared) + self.latent_up(routed_lat)
+            routed_lat = mx.fast.rms_norm(routed_lat, self.routed_norm.astype(routed_lat.dtype), self.rms_eps)
+            return self.shared_expert(x_shared) + self.latent_up(routed_lat)
 
 
 class _NemoChonkLayer(nn.Module):
@@ -1292,10 +1473,9 @@ class SiliconNemoChonkModel(nn.Module):
         for ly, c in zip(self.layers, cache):
             streams = ly(streams, attn_mask=attn_mask, conv_mask=conv_mask, cache=c)
 
-        # Last-token slice before final head norm & 262K-row lm_head during prefill!
-        if streams.shape[1] > 1 and cache[0] is not None:
-            # Keep full sequence only if caller did not pass a decode cache; with cache prefill,
-            # `generate_greedy` only reads `logits[:, -1, :]`!
+        # Last-token slice before final head norm & 262K-row lm_head during prefill chunks (>32 tokens),
+        # while preserving all M logits during M<=32 speculative verification!
+        if streams.shape[1] > 32 and cache[0] is not None:
             streams = streams[:, -1:, :, :]
 
         final_h = (streams.astype(mx.float32) * self.hc_head_read).sum(axis=-1).astype(streams.dtype)

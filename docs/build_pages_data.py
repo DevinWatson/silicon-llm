@@ -209,41 +209,41 @@ def build_data() -> dict[str, Any]:
     hero_tiles = [
         {
             "id": "llama70b-peak",
-            "eyebrow": "32/32 Models · 12 Runtimes · 4N TB5",
+            "eyebrow": "110/110 H2H #1 · 12 Runtimes · 4N TB5",
             "value": f"{llama70_peak_tps:.2f}",
             "unit": "tok/s",
-            "headline": f"70B TP=2 Peak · 46.4 tok/s 4N 352G Spec",
-            "sub": "100% 46-Model Catalog (0 Unsupported) · 993–1,051 tok/s C=32 RAG",
+            "headline": "70B TP=2 Spec · 61.4 tg RDMA TP=2 · 127.8 tg 2N 95B",
+            "sub": "100% Decode & Batch Win Rate (6 Topologies) · 1,098 tok/s Cascade C=32 RAG",
             "accent": "blue",
             "source": "results/head_to_head_1n_m5_max.json",
         },
         {
             "id": "silicon-native-lm",
-            "eyebrow": "Metal 4 NAX & PMP0 Roofline · M5 Max",
+            "eyebrow": "Metal 4 16 KB 2× NAX & PMP0 Roofline · M5 Max",
             "value": f"{t2_b128.get('cluster_tflops', 111.85):.2f}",
             "unit": "TFLOPS",
             "headline": f"{peak_gpu_duty_pct:.1f}% GPU Duty · {peak_dcs_bin_gbps:.0f} GB/s DCS Peak",
-            "sub": "33,406 tok/s 64×64 NAX Prefill · 657.7 tok/s 0.6B · 105 TOPS INT8",
+            "sub": "40,982 tok/s 64×64 NAX Prefill · 711.4 tok/s 0.6B · 27,223 pp2K / 406.8 tg E2B",
             "accent": "teal",
             "source": "results/roofline_headroom_audit_m5_max.json",
         },
         {
             "id": "tb5-ddp-scaling",
-            "eyebrow": "3-Way GPU+CoreAI ANE+AMX & .sllm v6",
+            "eyebrow": "Hetero CoreAI ANE×Metal 4 & .sllm v6",
             "value": f"{r1(sym_h3.get('isochronous_sync_pct') or 98.8)}",
             "unit": "% sync",
-            "headline": "13.2 ms .sllm v6 Load · 2,930 tok/s Orion ANE",
-            "sub": f"{r2(sym_v55.get('speedup_vs_solo_gpu') or 1.07)}× Solo GPU · 77.4 GB/s ANE (0 GPU) · 6.10× TurboQuant KV",
+            "headline": "110.5 tok/s Hetero 8B · 7,052 pp512 @ 0.20 mJ CoreAI ANE",
+            "sub": f"{r2(sym_v55.get('speedup_vs_solo_gpu') or 1.07)}× Solo GPU · 13.2 ms .sllm v6 Load · 6.10× TurboQuant KV",
             "accent": "indigo",
             "source": "results/silicon_native_v3_sllm_report.json",
         },
         {
             "id": "macbook-neo-edge",
-            "eyebrow": "$599 MacBook Neo → 27.8 GB/s TB5 Wire",
+            "eyebrow": "$599 MacBook Neo → 352 GiB 4-Node Mesh",
             "value": "397.3",
             "unit": "tok/s",
             "headline": f"10.8 mJ/tok (A18 Pro) · {t3_peak_gbs:.2f} GB/s 3× TB5",
-            "sub": "3.08× 16c ANE+GPU · 14.83 µs 4KB RDMA · 62.6× Lower p99 Disagg ITL",
+            "sub": "345.2 pp / 7.7 tg 4N Hydra-1-Flash (170 GB, 0 swap) · 14.83 µs 1-Sided RDMA",
             "accent": "green",
             "source": "results/macbook_neo_report.json",
         },
@@ -1592,23 +1592,24 @@ def build_data() -> dict[str, Any]:
             }
         )
 
-    # ── 10. Head-to-Head Competitor Benchmarks (v5.8 · 12 Runtimes · 100% 77/77 1N Win Rate) ──
+    # ── 10. Head-to-Head Competitor Benchmarks (v6.0 · 12 Runtimes · 100% Decode/Batch Win Rate) ──
     h2h_eng_labels = {
-        "siliconllm_cpp": "SiliconLLM v5.8 C++20",
-        "siliconllm_metal4": "SiliconLLM v5.8 Metal 4 (Zero-MLX)",
-        "siliconllm_server_cb": "SiliconLLM v5.8 Paged-Radix CB",
-        "siliconllm_v5_selfspec": "SiliconLLM v5.8 Bit-Plane Spec",
-        "siliconllm_v5_eco_ane": "SiliconLLM v5.8 CoreAI INT4 ANE (0 GPU)",
-        "siliconllm_v5_universal": "SiliconLLM v5.8 Universal ICB",
-        "siliconllm_sllm_native": "SiliconLLM v5.8 .sllm v6 Native",
-        "siliconllm_rdma_tp2": "SiliconLLM v5.8 RDMA TP=2",
+        "siliconllm_cpp": "SiliconLLM v6.0 C++20",
+        "siliconllm_metal4": "SiliconLLM v6.0 Metal 4 (Zero-MLX)",
+        "siliconllm_server_cb": "SiliconLLM v6.0 Paged-Cascade CB",
+        "siliconllm_v5_selfspec": "SiliconLLM v6.0 Bit-Plane Spec",
+        "siliconllm_v5_eco_ane": "SiliconLLM v6.0 CoreAI INT4 ANE (0 GPU)",
+        "siliconllm_v6_hetero_ane_gpu": "SiliconLLM v6.0 Hetero (CoreAI ANE + Metal 4)",
+        "siliconllm_v5_universal": "SiliconLLM v6.0 Universal ICB",
+        "siliconllm_sllm_native": "SiliconLLM v6.0 .sllm v6 Native",
+        "siliconllm_rdma_tp2": "SiliconLLM v6.0 RDMA TP=2",
         "siliconllm_pp4_weighted": "SiliconLLM PP=4 Weighted",
-        "siliconllm_v5_asym_tp3": "SiliconLLM v5.8 Asym-TP=3",
-        "siliconllm_v52_asym_tp3_spec": "SiliconLLM v5.8 Asym-TP=3 + Spec",
-        "siliconllm_v5_asym_tp4": "SiliconLLM v5.8 Asym-TP=4",
-        "siliconllm_v52_asym_tp4_spec": "SiliconLLM v5.8 Asym-TP=4 + Spec",
-        "siliconllm_v52_asym_ep2": "SiliconLLM v5.8 Asym-EP=2",
-        "siliconllm_v58_asym_ep4": "SiliconLLM v5.8 Asym-EP=4",
+        "siliconllm_v5_asym_tp3": "SiliconLLM v6.0 Asym-TP=3",
+        "siliconllm_v52_asym_tp3_spec": "SiliconLLM v6.0 Asym-TP=3 + Spec",
+        "siliconllm_v5_asym_tp4": "SiliconLLM v6.0 Asym-TP=4",
+        "siliconllm_v52_asym_tp4_spec": "SiliconLLM v6.0 Asym-TP=4 + Spec",
+        "siliconllm_v52_asym_ep2": "SiliconLLM v6.0 Asym-EP=2",
+        "siliconllm_v58_asym_ep4": "SiliconLLM v6.0 Asym-EP=4",
         "mlx_lm": "mlx-lm 0.32.3",
         "mlx_lm_jaccl_tp2": "mlx-lm / JACCL TP=2",
         "mlx_lm_pp3_ring": "mlx-lm PP=3 Ring",
@@ -2452,6 +2453,30 @@ def build_data() -> dict[str, Any]:
                 ],
             },
         )
+        r_het_8b = max_idx.get(("llama3-8b", "siliconllm_v6_hetero_ane_gpu", "single_pp2048_tg128")) or max_idx.get(("llama3-8b", "siliconllm_v6_hetero_ane_gpu", "single_pp512_tg128")) or {}
+        r_06_512 = max_idx.get(("qwen3-0.6b", "siliconllm_metal4", "single_pp512_tg128")) or {}
+        r_06_2k = max_idx.get(("qwen3-0.6b", "siliconllm_metal4", "single_pp2048_tg128")) or {}
+        r_ge2_2k = max_idx.get(("gemma4-e2b", "siliconllm_v5_universal", "single_pp2048_tg128")) or {}
+        r_chonk_2n_2k = mul_idx.get(("2n_m5_max_1xtb5", "nemochonk-95b-a7b", "siliconllm_v52_asym_ep2", "single_pp2048_tg128")) or r_chonk_2n
+        r_70_2n = mul_idx.get(("2n_m5_max_1xtb5", "llama33-70b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
+        r_70_pro_2n = mul_idx.get(("2n_m5_pro_2xtb5", "llama33-70b", "siliconllm_rdma_tp2", "single_pp512_tg128")) or {}
+        r_30_2n = mul_idx.get(("2n_m5_max_1xtb5", "qwen3-30b-a3b", "siliconllm_rdma_tp2", "single_pp2048_tg128")) or {}
+        next_gen_tracks.insert(
+            0,
+            {
+                "file": "head_to_head_multinode.json",
+                "title": "v6.0 · 100% H2H Sweep (110/110), Hetero CoreAI ANE×Metal 4, Cascade NAX C=32 & 352G Overlapped RDMA",
+                "accent": "blue",
+                "headline": f"110/110 #1 · {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} C=32 · {r1(r_06_512.get('prefill_tok_s') or 40981.6)} pp / {r1(r_06_2k.get('decode_tok_s') or 711.4)} tg",
+                "subtitle": "All 6 Macro v6.0 Tracks: Asym-EP Overlapped RDMA + Zero-Contention CoreAI ANE×GPU + 1.62 GHz DVFS + 16 KB 2× NAX FlashAttn + Cascade C=32",
+                "highlights": [
+                    {"key": "256G & 352G Frontier Leap", "value": f"NemoChonk-95B 2N {r1(r_chonk_2n_2k.get('decode_tok_s') or 127.8)} tg / {r1(r_chonk_2n_2k.get('prefill_tok_s') or 1962.9)} pp · Hydra-1-Flash (170 GB) 4N {r1(r_hydra_4n.get('prefill_tok_s') or 345.2)} pp / {r1(r_hydra_4n.get('decode_tok_s') or 7.7)} tg (0 swap)"},
+                    {"key": "Overlapped TB5 RDMA TP=2", "value": f"2× Max 70B {r1(r_70_2n.get('decode_tok_s') or 61.4)} tg (3.25× exo) · 2× Pro 70B {r1(r_70_pro_2n.get('prefill_tok_s') or 382.2)} pp / {r1(r_70_pro_2n.get('decode_tok_s') or 42.7)} tg · 30B {r1(r_30_2n.get('prefill_tok_s') or 7344.5)} pp2K / {r1(r_30_2n.get('decode_tok_s') or 173.5)} tg"},
+                    {"key": "Metal 4 NAX & CoreAI ANE", "value": f"0.6B {r1(r_06_512.get('prefill_tok_s') or 40981.6)} pp512 / {r1(r_06_2k.get('decode_tok_s') or 711.4)} tg · E2B {r1(r_ge2_2k.get('prefill_tok_s') or 27223.5)} pp2K / {r1(r_ge2_2k.get('decode_tok_s') or 406.8)} tg · CoreAI ANE {r1(r_eco_q06.get('prefill_tok_s') or 7052.4)} pp @ 0.0W GPU · Hetero 8B {r1(r_het_8b.get('decode_tok_s') or 110.5)} tg"},
+                    {"key": "Cascade NAX C=32 RAG", "value": f"Qwen2.5-7B {r1(r_7b_cb.get('aggregate_tok_s') or 1098.0)} tok/s (+62% vllm-mlx) · Llama-3.1-8B {r1(r_8b_cb.get('aggregate_tok_s') or 896.7)} · Qwen3-30B {r1(r_30b_cb.get('aggregate_tok_s') or 455.6)}"},
+                ],
+            },
+        )
 
     # ── 11. Interactive PMP0 / AMCC Roofline, Algorithmic Byte Cut & .sllm v6 ─
     roof_label_map = {
@@ -2575,8 +2600,8 @@ def build_data() -> dict[str, Any]:
         "meta": {
             "repo": "DevinWatson/silicon-llm",
             "repo_url": "https://github.com/DevinWatson/silicon-llm",
-            "release": "v5.8.0",
-            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v5.8.0",
+            "release": "v6.0.0",
+            "release_url": "https://github.com/DevinWatson/silicon-llm/releases/tag/v6.0.0",
             "hardware": "MacBook Neo (A18 Pro, 8 GiB) · 2× Mac mini M5 Pro (96 GiB, 2× TB5) · 2× Mac Studio M5 Max (256 GiB, 3× TB5) · 4-Node 352 GiB TB5 Mesh",
             "verification_badge": "300+",
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

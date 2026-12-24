@@ -165,6 +165,29 @@ class SiliconUniversalCompiler:
         self.known_mlx_archs = discover_mlx_lm_architectures()
         self._gen_stream = mx.new_stream(mx.default_device())
 
+    @staticmethod
+    def _safe_wired_cap(max_rec: int) -> tuple[int, bool]:
+        """Cap Metal wired working set below co-resident >=1 GiB services + 18 GiB OS reserve."""
+        try:
+            import psutil
+
+            vm = psutil.virtual_memory()
+            my_pid = os.getpid()
+            other_rss = 0
+            for p in psutil.process_iter(["pid", "memory_info"]):
+                try:
+                    if p.info["pid"] != my_pid and p.info["memory_info"] is not None:
+                        r = int(p.info["memory_info"].rss)
+                        if r >= int(1024 * 1024**2):
+                            other_rss += r
+                except Exception:
+                    pass
+            has_big_service = other_rss >= int(16 * 1024**3)
+            safe_cap = max(int(16 * 1024**3), int(vm.total) - other_rss - int(18 * 1024**3))
+            return (min(max_rec, safe_cap) if max_rec > 0 else safe_cap), has_big_service
+        except Exception:
+            return max_rec, False
+
     @contextlib.contextmanager
     def _silicon_wired_stream_context(self):
         """Pin Metal wired working-set limit and execute on a dedicated MLX stream (matches mlx-lm)."""
@@ -173,8 +196,11 @@ class SiliconUniversalCompiler:
             try:
                 dev_info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
                 max_rec = int(dev_info.get("max_recommended_working_set_size", 0) or 0)
-                if max_rec > 0:
-                    old_limit = int(mx.set_wired_limit(max_rec))
+                cap_rec, big_svc = self._safe_wired_cap(max_rec)
+                if big_svc and hasattr(mx, "set_cache_limit"):
+                    mx.set_cache_limit(int(256 * 1024**2))
+                if cap_rec > 0:
+                    old_limit = int(mx.set_wired_limit(cap_rec))
             except Exception:
                 old_limit = None
         try:
@@ -1149,6 +1175,8 @@ class SiliconUniversalCompiler:
             if isinstance(loopres_cfg, dict):
                 setattr(model, "_silicon_loopres_config", loopres_cfg)
 
+        if hasattr(model, "eval"):
+            model.eval()
         if not lazy:
             mx.eval(model.parameters())
             gc.collect()
@@ -1647,6 +1675,8 @@ class SiliconUniversalCompiler:
             "model_type": ir.model_type,
         }
 
+        if hasattr(model, "eval"):
+            model.eval()
         # 0. Normalize float32 affine QMM scales/biases to bfloat16 on bfloat16-activation checkpoints
         #    (e.g. MiniCPM5-15B-A2.5B: identical 8-bit IEEE exponent range, eliminates 197 f32->bf16 cast
         #    dispatches/tok and unlocks native bf16 SIMD gather_qmm/qmv: 138.3 -> 180.7+ tok/s!).
@@ -1943,8 +1973,12 @@ class SiliconUniversalCompiler:
             if hc_final is not None:
                 _bind_fast_norm_module(getattr(hc_final, "hc_norm", None), stats)
         _wrap_f32_scale_qlinear(model, "lm_head")
-        # Compile Muse-Glimmer final 202K-vocab multiplier + tanh softcap into 1 fused Metal kernel
+        # Compile Muse-Glimmer final 202K-vocab multiplier + tanh softcap + 4-way QKVG fusion
         _bind_muse_glimmer_softcap(model, stats)
+        # Compile PRISM 2-bit Hadamard sibling projections & @mx.compile(shapeless=True) FWHT (loyal-6gb, ternary-bonsai-27b)
+        _bind_prism_hadamard_fast_path(model, stats)
+        # Compile Inkling-2 R=3 looped MessageController + DynamicShortConvolution + prefill last-token head
+        _bind_inkling2_fast_path(model, stats)
         # Eliminate MiniCPM5-MoE 150K-vocab float32 logits copy during greedy decode
         _bind_minicpm5_model_fast_head(model, stats)
         # Fuse Gemma-4 Per-Layer Embedding (PLE) backbone projection + KV-shared prefill pruning + native MTP drafter
@@ -1983,6 +2017,7 @@ class SiliconUniversalCompiler:
                 stats,
                 source_path=src_p_resolved,
             )
+        _bind_nemotron_h_fast_path(model, stats)
         _bind_last_token_prefill_head(model)
 
         # 4. Mark compiled opaque fallback if model has custom layers not matched above
@@ -2127,10 +2162,9 @@ class SiliconUniversalCompiler:
             dflash_cap_chunks.clear()
 
             tok_arr = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
+            mx.async_eval(tok_arr)
             if dflash_h_ctx is not None:
-                mx.async_eval(tok_arr, dflash_h_ctx)
-            else:
-                mx.async_eval(tok_arr)
+                mx.async_eval(dflash_h_ctx)
             first_tok = int(tok_arr.item())
             t_first = time.perf_counter()
             prefill_s = max(1e-6, t_first - t_start)
@@ -2490,7 +2524,7 @@ class SiliconUniversalCompiler:
                         mtp_accepted_total += accepted
                         if mtp_attempts == 4 and mtp_accepted_total < 3 and use_mtp_sl_local and max_new_tokens > 32:
                             use_mtp_sl_local = False
-                        elif mtp_attempts >= 6 and (mtp_accepted_total / mtp_attempts) < 0.30:
+                        elif mtp_attempts >= 5 and (mtp_accepted_total / mtp_attempts) < 0.85:
                             n_trim_abort = k_step - accepted
                             if n_trim_abort > 0:
                                 _trim_cache_list_o1(cache, n_trim_abort)
@@ -4178,7 +4212,12 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
         )
 
         def _fast_1tok_forward_hidden(inputs_1: mx.array, cache_list: list[Any]) -> mx.array:
-            if fast_ple_batch_fn is not None:
+            shared_ple_emb = getattr(model, "_silicon_shared_ple_emb", None)
+            if shared_ple_emb is not None:
+                shared_val = shared_ple_emb.prepare_forward(inputs_1, cache_list, ple_layer_indices)
+                shared_ple_emb.clear_step_cache()
+                pre_ple = {p_idx: shared_val for p_idx in ple_layer_indices}
+            elif fast_ple_batch_fn is not None:
                 pre_ple = fast_ple_batch_fn(inputs_1, cache_list)
             else:
                 pre_ple = {
@@ -4578,8 +4617,11 @@ def _bind_qwen4_single_cb_fast_decode(model: Any, stats: dict[str, Any], source_
         try:
             dev_info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
             max_ws = int(dev_info.get("max_recommended_working_set_size", 0))
-            if max_ws >= 48 * (1024 ** 3) and hasattr(mx, "set_wired_limit"):
-                mx.set_wired_limit(max_ws)
+            cap_ws, big_svc_q4 = SiliconUniversalCompiler._safe_wired_cap(max_ws)
+            if big_svc_q4 and hasattr(mx, "set_cache_limit"):
+                mx.set_cache_limit(int(256 * 1024**2))
+            if max_ws >= 48 * (1024 ** 3) and cap_ws > 0 and hasattr(mx, "set_wired_limit"):
+                mx.set_wired_limit(cap_ws)
             prefault_sums = []
             for ly_pf in inner_m.layers:
                 sw_pf = getattr(getattr(ly_pf, "mlp", None), "switch_mlp", None)
@@ -4934,8 +4976,10 @@ def _bind_gemma4_router_fast_path(router: Any) -> bool:
 
 
 def _bind_muse_glimmer_softcap(model: Any, stats: dict[str, Any]) -> bool:
+    from functools import partial as _partial
+
     args = getattr(model, "args", None)
-    if args is None or str(getattr(args, "model_type", "")) != "muse_glimmer":
+    if args is None or "muse_glimmer" not in str(getattr(args, "model_type", "")).lower():
         return False
     if getattr(model, "_silicon_softcap_compiled", False):
         return False
@@ -4943,19 +4987,226 @@ def _bind_muse_glimmer_softcap(model: Any, stats: dict[str, Any]) -> bool:
     cap = float(getattr(args, "final_logit_softcapping", 20.0))
     inv_cap_mult = mult / cap
 
-    @mx.compile
+    @_partial(mx.compile, shapeless=True)
     def _fused_softcap(logits: mx.array) -> mx.array:
         return mx.tanh(logits * inv_cap_mult) * cap
 
-    inner_m = model.model
+    raw_inner = getattr(model, "model", None)
+    lm_text = getattr(raw_inner, "language_model", raw_inner)
+    if lm_text is None or not callable(lm_text):
+        return False
     tie = bool(getattr(model, "tie_word_embeddings", False))
 
+    # Fuse 4-way [q_proj; k_proj; v_proj; gate_proj] + QKNorm + output sigmoid gate + 4 ZeroCenteredRMSNorms
+    # across all 52 MuseGlimmer layers, plus final-layer (layers[-1]) last-token prefill pruning!
+    mg_layers = list(getattr(lm_text, "layers", ()))
+    n_mg_layers = len(mg_layers)
+    for li_mg, ly in enumerate(mg_layers):
+        att = getattr(ly, "self_attn", None)
+        if att is not None and not getattr(att, "_silicon_mg_attn_fused", False):
+            qp, kp, vp, gp = (
+                getattr(att, "q_proj", None),
+                getattr(att, "k_proj", None),
+                getattr(att, "v_proj", None),
+                getattr(att, "gate_proj", None),
+            )
+            qkvg_w = qkvg_s = qkvg_b = None
+            gs_a = bt_a = 0
+            # Case A: compile_and_bind wrapped [q, k, v, gate] into _FusedMultiSlice -> _SiliconFusedMultiLinear
+            fmulti = getattr(qp, "_parent", None)
+            fqkv = getattr(qp, "_fused", None)
+            if (
+                fmulti is not None
+                and hasattr(fmulti, "fused_weight")
+                and getattr(fmulti, "_count", 0) == 4
+                and "fused_bias" not in fmulti
+            ):
+                qkvg_w, qkvg_s, qkvg_b = fmulti.fused_weight, fmulti.fused_scales, fmulti.fused_biases
+                gs_a, bt_a = int(fmulti._group_size), int(fmulti._bits)
+            elif (
+                fqkv is not None
+                and isinstance(gp, nn.QuantizedLinear)
+                and fqkv._bits == gp.bits
+                and fqkv._group_size == gp.group_size
+                and "qkv_bias" not in fqkv
+                and "bias" not in gp
+            ):
+                qkvg_w = mx.concatenate([fqkv.qkv_weight, gp.weight], axis=0)
+                qkvg_s = mx.concatenate([fqkv.qkv_scales, gp.scales], axis=0)
+                qkvg_b = mx.concatenate([fqkv.qkv_biases, gp.biases], axis=0)
+                mx.eval(qkvg_w, qkvg_s, qkvg_b)
+                gs_a, bt_a = int(gp.group_size), int(gp.bits)
+
+            if qkvg_w is not None:
+                nh, nkv, hd = int(att.n_heads), int(att.n_kv_heads), int(att.head_dim)
+                qd = nh * hd
+                kvd = nkv * hd
+                sp_idx = [qd, qd + kvd, qd + 2 * kvd]
+                eps_a = float(att.eps)
+                qks = float(att.qk_scale_factor)
+                sc_a = float(att.scale)
+                use_rp = bool(att.use_rope)
+                rp_mod = getattr(att, "rope", None)
+                op_mod = att.o_proj
+                pack_f = 32 // bt_a
+                kv_w_sl = qkvg_w[qd : qd + 2 * kvd]
+                kv_s_sl = qkvg_s[qd : qd + 2 * kvd]
+                kv_b_sl = qkvg_b[qd : qd + 2 * kvd]
+
+                @mx.compile
+                def _mg_prep_qkv(qkvg: mx.array, _sp=sp_idx, _nh=nh, _nkv=nkv, _hd=hd, _eps=eps_a, _qks=qks):
+                    B, L, _ = qkvg.shape
+                    q, k, v, g = mx.split(qkvg, _sp, axis=-1)
+                    qh = (mx.fast.rms_norm(q.reshape(B, L, _nh, _hd), None, _eps) * _qks).transpose(0, 2, 1, 3)
+                    kh = mx.fast.rms_norm(k.reshape(B, L, _nkv, _hd), None, _eps).transpose(0, 2, 1, 3)
+                    vh = v.reshape(B, L, _nkv, _hd).transpose(0, 2, 1, 3)
+                    return qh, kh, vh, mx.sigmoid(g)
+
+                @mx.compile
+                def _mg_prep_kv_only(kv_raw: mx.array, _kvd=kvd, _nkv=nkv, _hd=hd, _eps=eps_a):
+                    B, L, _ = kv_raw.shape
+                    k, v = kv_raw[..., :_kvd], kv_raw[..., _kvd:]
+                    kh = mx.fast.rms_norm(k.reshape(B, L, _nkv, _hd), None, _eps).transpose(0, 2, 1, 3)
+                    vh = v.reshape(B, L, _nkv, _hd).transpose(0, 2, 1, 3)
+                    return kh, vh
+
+                def _fast_mg_attn(
+                    x: mx.array,
+                    mask: Any = None,
+                    cache: Any = None,
+                    _w=qkvg_w, _s=qkvg_s, _b=qkvg_b, _gs=gs_a, _bt=bt_a,
+                    _prep=_mg_prep_qkv, _urp=use_rp, _rp=rp_mod, _sc=sc_a, _op=op_mod,
+                ) -> mx.array:
+                    B, L, _ = x.shape
+                    qkvg = mx.quantized_matmul(x, _w, _s, _b, transpose=True, group_size=_gs, bits=_bt)
+                    qh, kh, vh, gate_sig = _prep(qkvg)
+                    if _urp and _rp is not None:
+                        off = cache.offset if cache is not None else 0
+                        qh = _rp(qh, offset=off)
+                        kh = _rp(kh, offset=off)
+                    if cache is not None:
+                        kh, vh = cache.update_and_fetch(kh, vh)
+                    out = mx.fast.scaled_dot_product_attention(qh, kh, vh, scale=_sc, mask=mask)
+                    out = out.transpose(0, 2, 1, 3).reshape(B, L, -1) * gate_sig
+                    return _op(out)
+
+                def _fast_mg_attn_last_only(
+                    x: mx.array,
+                    mask: Any = None,
+                    cache: Any = None,
+                    _w=qkvg_w, _s=qkvg_s, _b=qkvg_b,
+                    _kvw=kv_w_sl, _kvs=kv_s_sl, _kvb=kv_b_sl,
+                    _gs=gs_a, _bt=bt_a, _pack=pack_f,
+                    _prep=_mg_prep_qkv, _prepkv=_mg_prep_kv_only,
+                    _urp=use_rp, _rp=rp_mod, _sc=sc_a, _op=op_mod,
+                ) -> mx.array:
+                    B, L, _ = x.shape
+                    off = cache.offset if cache is not None else 0
+                    kv_all = mx.quantized_matmul(x, _kvw, _kvs, _kvb, transpose=True, group_size=_gs, bits=_bt)
+                    kh, vh = _prepkv(kv_all)
+                    qkvg_1 = mx.quantized_matmul(x[:, -1:, :], _w, _s, _b, transpose=True, group_size=_gs, bits=_bt)
+                    qh_1, _, _, gate_1 = _prep(qkvg_1)
+                    if _urp and _rp is not None:
+                        qh_1 = _rp(qh_1, offset=off + (L - 1))
+                        kh = _rp(kh, offset=off)
+                    if cache is not None:
+                        kh, vh = cache.update_and_fetch(kh, vh)
+                    m_last = mask[..., -1:, :] if isinstance(mask, mx.array) else None
+                    out_1 = mx.fast.scaled_dot_product_attention(qh_1, kh, vh, scale=_sc, mask=m_last)
+                    out_1 = out_1.transpose(0, 2, 1, 3).reshape(B, 1, -1) * gate_1
+                    return _op(out_1)
+
+                _set_module_call(att, _fast_mg_attn)
+                att._silicon_mg_attn_last_only = _fast_mg_attn_last_only
+                att._silicon_mg_attn_fused = True
+                att.q_proj = None
+                att.k_proj = None
+                att.v_proj = None
+                att.gate_proj = None
+                stats["fused_qkv_patched"] += 1
+
+        # Fuse the 4 ZeroCenteredRMSNorms (`1.0 + w` precomputed once!) + 2 residuals per MuseGlimmer layer
+        if not getattr(ly, "_silicon_mg_layer_compiled", False) and all(
+            hasattr(ly, a)
+            for a in (
+                "input_layernorm",
+                "post_attention_layernorm",
+                "pre_feedforward_layernorm",
+                "post_feedforward_layernorm",
+                "mlp",
+            )
+        ):
+            w_in = mx.contiguous(1.0 + ly.input_layernorm.weight)
+            eps_in = float(ly.input_layernorm.eps)
+            w_pa = mx.contiguous(1.0 + ly.post_attention_layernorm.weight)
+            eps_pa = float(ly.post_attention_layernorm.eps)
+            w_pre = mx.contiguous(1.0 + ly.pre_feedforward_layernorm.weight)
+            eps_pre = float(ly.pre_feedforward_layernorm.eps)
+            w_post = mx.contiguous(1.0 + ly.post_feedforward_layernorm.weight)
+            eps_post = float(ly.post_feedforward_layernorm.eps)
+            mx.eval(w_in, w_pa, w_pre, w_post)
+
+            @mx.compile
+            def _mg_mid(res: mx.array, a_out: mx.array, _wpa=w_pa, _epa=eps_pa, _wpr=w_pre, _epr=eps_pre):
+                h = res + mx.fast.rms_norm(a_out, _wpa, _epa)
+                return h, mx.fast.rms_norm(h, _wpr, _epr)
+
+            @mx.compile
+            def _mg_end(h: mx.array, m_out: mx.array, _wpo=w_post, _epo=eps_post) -> mx.array:
+                return h + mx.fast.rms_norm(m_out, _wpo, _epo)
+
+            is_final_mg = li_mg + 1 == n_mg_layers
+            attn_last_fn = getattr(att, "_silicon_mg_attn_last_only", None)
+            sa_ref = ly.self_attn
+            mlp_ref = ly.mlp
+
+            def _fast_mg_layer(
+                x: mx.array,
+                mask: Any = None,
+                cache: Any = None,
+                _win=w_in, _ein=eps_in,
+                _sa=sa_ref, _alast=attn_last_fn, _isfin=is_final_mg,
+                _mid=_mg_mid, _mlp=mlp_ref, _end=_mg_end,
+            ) -> mx.array:
+                x_n = mx.fast.rms_norm(x, _win, _ein)
+                if _isfin and _alast is not None and x.ndim == 3 and x.shape[1] > 16:
+                    a_1 = _alast(x_n, mask, cache)
+                    h_1, m_in_1 = _mid(x[:, -1:, :], a_1)
+                    return _end(h_1, _mlp(m_in_1))
+                a_out = _sa(x_n, mask, cache)
+                h_m, m_in = _mid(x, a_out)
+                return _end(h_m, _mlp(m_in))
+
+            _set_module_call(ly, _fast_mg_layer)
+            ly._silicon_mg_layer_compiled = True
+            stats["compiled_post_ar_blocks"] += 1
+
     def _fast_muse_call(inputs: mx.array, cache: Any = None) -> mx.array:
-        out = inner_m(inputs, cache=cache)
-        raw = inner_m.embed_tokens.as_linear(out) if tie else model.lm_head(out)
+        out = lm_text(inputs, cache=cache)
+        if out.ndim == 3 and out.shape[1] > 16:
+            out = out[:, -1:, :]
+        raw = lm_text.embed_tokens.as_linear(out) if tie else model.lm_head(out)
         return _fused_softcap(raw)
 
+    def _fast_muse_pf_last(x_in: mx.array, cache_in: Any, need_logits: bool) -> mx.array | None:
+        out = lm_text(x_in, cache=cache_in)
+        if not need_logits:
+            return None
+        h_last = out[:, -1:, :]
+        raw = lm_text.embed_tokens.as_linear(h_last) if tie else model.lm_head(h_last)
+        return _fused_softcap(raw)
+
+    def _fast_muse_1tok_argmax(inputs_1: mx.array, cache_list: Any) -> mx.array:
+        # `cap * tanh((mult / cap) * z)` with mult>0, cap>0 is strictly monotonic -> skip 202K tanh on greedy L=1!
+        h1 = lm_text(inputs_1, cache=cache_list)
+        raw1 = lm_text.embed_tokens.as_linear(h1) if tie else model.lm_head(h1)
+        if mult < 0.0:
+            return mx.argmin(raw1[:, -1, :], axis=-1).astype(mx.int32)
+        return mx.argmax(raw1[:, -1, :], axis=-1).astype(mx.int32)
+
     _set_module_call(model, _fast_muse_call)
+    model._silicon_prefill_last_fn = _fast_muse_pf_last
+    model._silicon_fast_1tok_argmax = _fast_muse_1tok_argmax
     model._silicon_softcap_compiled = True
     stats["compiled_post_ar_blocks"] += 1
     return True
@@ -5032,6 +5283,12 @@ def _bind_gemma4_swa_attn_fast_path(attn: Any, stats: dict[str, Any]) -> bool:
                     return _apply_rope(qh, off_a), _apply_rope(kh, off_a), vh
 
                 o_proj = attn.o_proj
+                fw_ref = getattr(fused_qkv, "fused_weight", getattr(fused_qkv, "qkv_weight", None))
+                fs_ref = getattr(fused_qkv, "fused_scales", getattr(fused_qkv, "qkv_scales", None))
+                fb_ref = getattr(fused_qkv, "fused_biases", getattr(fused_qkv, "qkv_biases", None))
+                f_gs_r = int(fused_qkv._group_size)
+                f_bt_r = int(fused_qkv._bits)
+                f_cb_r = bool(fused_qkv._cast_back)
 
                 def _fast_swa_kv_attn(x: mx.array, mask: Any = None, cache: Any = None, shared_kv: Any = None, offset: Any = None):
                     B, L, _ = x.shape
@@ -5041,6 +5298,55 @@ def _bind_gemma4_swa_attn_fast_path(attn: Any, stats: dict[str, Any]) -> bool:
                         kh, vh = cache.update_and_fetch(kh, vh)
                     out = mx.fast.scaled_dot_product_attention(qh, kh, vh, scale=sc, mask=mask)
                     return o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, nh * hd)), (kh, vh), off_a
+
+                if fw_ref is not None:
+                    kv_w_g4 = fw_ref[q_dim:]
+                    kv_s_g4 = fs_ref[q_dim:]
+                    kv_b_g4 = fb_ref[q_dim:]
+                    q_w_g4 = fw_ref[:q_dim]
+                    q_s_g4 = fs_ref[:q_dim]
+                    q_b_g4 = fb_ref[:q_dim]
+                    k_only_dim = nkv * hd
+
+                    @mx.compile
+                    def _swa_kv_only_prep(kv_raw: mx.array, off_a: mx.array):
+                        B, L, _ = kv_raw.shape
+                        k_r, v_r = kv_raw[..., :k_only_dim], kv_raw[..., k_only_dim:]
+                        kh = mx.fast.rms_norm(k_r.reshape(B, L, nkv, hd), wk, eps).transpose(0, 2, 1, 3)
+                        vh = mx.fast.rms_norm(v_r.reshape(B, L, nkv, hd), None, eps).transpose(0, 2, 1, 3)
+                        return _apply_rope(kh, off_a), vh
+
+                    @mx.compile
+                    def _swa_q_last_prep(q_raw_1: mx.array, off_last: mx.array):
+                        B, _, _ = q_raw_1.shape
+                        qh1 = mx.fast.rms_norm(q_raw_1.reshape(B, 1, nh, hd), wq, eps).transpose(0, 2, 1, 3)
+                        return _apply_rope(qh1, off_last)
+
+                    def _fast_swa_kv_attn_last_q(
+                        x: mx.array,
+                        mask: Any = None,
+                        cache: Any = None,
+                        offset: Any = None,
+                    ):
+                        B, L, _ = x.shape
+                        base_i = int(cache.offset) if cache is not None else 0
+                        off_a = offset if isinstance(offset, mx.array) else mx.array(base_i, dtype=mx.int32)
+                        off_last = off_a + (L - 1)
+                        kv_y = mx.quantized_matmul(x, kv_w_g4, kv_s_g4, kv_b_g4, transpose=True, group_size=f_gs_r, bits=f_bt_r)
+                        if f_cb_r and kv_y.dtype != x.dtype:
+                            kv_y = kv_y.astype(x.dtype)
+                        kh, vh = _swa_kv_only_prep(kv_y, off_a)
+                        q_y1 = mx.quantized_matmul(x[:, -1:, :], q_w_g4, q_s_g4, q_b_g4, transpose=True, group_size=f_gs_r, bits=f_bt_r)
+                        if f_cb_r and q_y1.dtype != x.dtype:
+                            q_y1 = q_y1.astype(x.dtype)
+                        qh_1 = _swa_q_last_prep(q_y1, off_last)
+                        if cache is not None:
+                            kh, vh = cache.update_and_fetch(kh, vh)
+                        m_1 = mask[..., -1:, :] if isinstance(mask, mx.array) else None
+                        out_1 = mx.fast.scaled_dot_product_attention(qh_1, kh, vh, scale=sc, mask=m_1)
+                        return o_proj(out_1.transpose(0, 2, 1, 3).reshape(B, 1, nh * hd)), (kh, vh), off_last
+
+                    attn._silicon_g4_attn_last_q = _fast_swa_kv_attn_last_q
 
                 _set_module_call(attn, _fast_swa_kv_attn)
                 attn._silicon_g4_swa_compiled = True
@@ -5142,11 +5448,75 @@ def _bind_gemma4_ple_and_head_fast_path(
     if target_m is not None and "gemma4" in type(target_m).__module__.lower():
         for ly_i in getattr(target_m, "layers", ()):
             _bind_gemma4_swa_attn_fast_path(getattr(ly_i, "self_attn", None), stats)
+            attn_lq_i = getattr(getattr(ly_i, "self_attn", None), "_silicon_g4_attn_last_q", None)
+            if (
+                callable(attn_lq_i)
+                and not getattr(ly_i, "enable_moe", False)
+                and not callable(getattr(ly_i, "_silicon_g4_layer_last_q", None))
+                and hasattr(ly_i, "input_layernorm")
+                and hasattr(ly_i, "post_attention_layernorm")
+                and hasattr(ly_i, "pre_feedforward_layernorm")
+                and hasattr(ly_i, "post_feedforward_layernorm")
+            ):
+                _eps_i = float(ly_i.input_layernorm.eps)
+                _win_i = ly_i.input_layernorm.weight
+                _wpa_i = ly_i.post_attention_layernorm.weight
+                _wpr_i = ly_i.pre_feedforward_layernorm.weight
+                _wpo_i = ly_i.post_feedforward_layernorm.weight
+                _lsc_i = ly_i.layer_scalar
+                _pg_i = getattr(ly_i, "per_layer_input_gate", None)
+                _pp_i = getattr(ly_i, "per_layer_projection", None)
+                _pn_i = getattr(ly_i, "post_per_layer_input_norm", None)
+
+                @mx.compile
+                def _g4_mid_lq(res: mx.array, a_out: mx.array, _wpa=_wpa_i, _wpr=_wpr_i, _e=_eps_i):
+                    h = res + mx.fast.rms_norm(a_out, _wpa, _e)
+                    return h, mx.fast.rms_norm(h, _wpr, _e)
+
+                @mx.compile
+                def _g4_pff_lq(h: mx.array, d_out: mx.array, _wpo=_wpo_i, _e=_eps_i) -> mx.array:
+                    return h + mx.fast.rms_norm(d_out, _wpo, _e)
+
+                if _pg_i is not None and _pp_i is not None and _pn_i is not None:
+                    _wpn_i = _pn_i.weight
+
+                    @mx.compile
+                    def _g4_pact_lq(g_raw: mx.array, pli: mx.array) -> mx.array:
+                        return nn.gelu_approx(g_raw) * pli.reshape(g_raw.shape)
+
+                    if _lsc_i is not None:
+                        @mx.compile
+                        def _g4_pend_lq(h2: mx.array, p_out: mx.array, _wpn=_wpn_i, _e=_eps_i, _ls=_lsc_i) -> mx.array:
+                            return (h2 + mx.fast.rms_norm(p_out, _wpn, _e)) * _ls
+                    else:
+                        @mx.compile
+                        def _g4_pend_lq(h2: mx.array, p_out: mx.array, _wpn=_wpn_i, _e=_eps_i) -> mx.array:
+                            return h2 + mx.fast.rms_norm(p_out, _wpn, _e)
+
+                    def _make_lq_ple(
+                        _ly=ly_i, _alq=attn_lq_i, _wi=_win_i, _e=_eps_i,
+                        _mid=_g4_mid_lq, _pff=_g4_pff_lq, _pg=_pg_i, _pp=_pp_i,
+                        _pact=_g4_pact_lq, _pend=_g4_pend_lq, _ls=_lsc_i,
+                    ):
+                        def _fn(x: mx.array, mask: Any = None, cache: Any = None, per_layer_input: Any = None, offset: Any = None):
+                            a_in = mx.fast.rms_norm(x, _wi, _e)
+                            a_1, skv, off_l = _alq(a_in, mask, cache, offset=offset)
+                            h_1, hm_1 = _mid(x[:, -1:, :], a_1)
+                            h2_1 = _pff(h_1, _ly.mlp(hm_1))
+                            if per_layer_input is not None:
+                                return _pend(h2_1, _pp(_pact(_pg(h2_1), per_layer_input))), skv, off_l
+                            return (h2_1 * _ls if _ls is not None else h2_1), skv, off_l
+
+                        return _fn
+
+                    ly_i._silicon_g4_layer_last_q = _make_lq_ple()
 
     if target_m is not None and "gemma4" in type(target_m).__module__.lower() and not getattr(target_m, "_silicon_g4_ple_compiled", False):
         if getattr(target_m, "hidden_size_per_layer_input", 0) and getattr(target_m, "per_layer_model_projection", None) is not None:
             try:
                 n_layers = int(target_m.config.num_hidden_layers)
+                from functools import partial as _partial
+
                 n_kv_shared = int(getattr(target_m.config, "num_kv_shared_layers", 0) or 0)
                 first_kv_shared = n_layers - n_kv_shared if 0 < n_kv_shared < n_layers else n_layers
                 d_ple = int(target_m.hidden_size_per_layer_input)
@@ -5156,6 +5526,7 @@ def _bind_gemma4_ple_and_head_fast_path(
                 w_plen = target_m.per_layer_projection_norm.weight
                 ple_eps = float(target_m.per_layer_projection_norm.eps)
                 ple_mproj = target_m.per_layer_model_projection
+                ple_tok_emb = target_m.embed_tokens_per_layer
 
                 @mx.compile
                 def _g4_ple_backbone(proj_raw: mx.array, ple_raw: mx.array) -> mx.array:
@@ -5164,7 +5535,119 @@ def _bind_gemma4_ple_and_head_fast_path(
                     p2 = (ple_raw * ple_emb_scale).reshape(B, L, n_layers, d_ple)
                     return (p1 + p2) * ple_in_scale
 
+                # Check if layer `first_kv_shared - 1` supports last-query prefill pruning (populating full KV cache
+                # while projecting Q/SDPA/O/FFN/PLE ONLY on row L - 1, eliminating 33.3% of full-attention SDPA on E2B!)
+                last_kv_ly = target_m.layers[first_kv_shared - 1] if 0 < first_kv_shared <= n_layers else None
+                can_prune_last_kv_ly = (
+                    last_kv_ly is not None
+                    and first_kv_shared >= 2
+                    and callable(getattr(getattr(last_kv_ly, "self_attn", None), "_silicon_g4_attn_last_q", None))
+                    and callable(getattr(last_kv_ly, "_silicon_g4_layer_last_q", None))
+                )
+                ple_early_layers = (first_kv_shared - 1) if can_prune_last_kv_ly else first_kv_shared
+
+                @mx.compile
+                def _g4_ple_backbone_early(proj_raw: mx.array, ple_raw: mx.array) -> mx.array:
+                    B, L, _ = proj_raw.shape
+                    p1 = mx.fast.rms_norm((proj_raw * ple_proj_scale).reshape(B, L, ple_early_layers, d_ple), w_plen, ple_eps)
+                    p2 = (ple_raw * ple_emb_scale).reshape(B, L, ple_early_layers, d_ple)
+                    return (p1 + p2) * ple_in_scale
+
+                # Pre-slice zero-copy early `[0 : ple_early_layers * d_ple]` PLE projection & token embedding views
+                # (supports BOTH GPU `nn.QuantizedEmbedding` AND `SiliconHostMappedPLE`!)
+                early_dim = ple_early_layers * d_ple
+                _ple_early_fn = None
+                if 0 < ple_early_layers < n_layers and isinstance(ple_mproj, nn.QuantizedLinear):
+                    mp_w_e = ple_mproj.weight[:early_dim]
+                    mp_s_e = ple_mproj.scales[:early_dim]
+                    mp_b_e = ple_mproj.biases[:early_dim] if getattr(ple_mproj, "biases", None) is not None else None
+                    mp_gs, mp_bt = int(ple_mproj.group_size), int(ple_mproj.bits)
+
+                    if isinstance(ple_tok_emb, nn.QuantizedEmbedding):
+                        eb_gs, eb_bt = int(ple_tok_emb.group_size), int(ple_tok_emb.bits)
+                        eb_pack = 32 // eb_bt
+                        if early_dim % eb_gs == 0 and early_dim % eb_pack == 0:
+                            eb_w_e = ple_tok_emb.weight[:, : early_dim // eb_pack]
+                            eb_s_e = ple_tok_emb.scales[:, : early_dim // eb_gs]
+                            eb_b_e = ple_tok_emb.biases[:, : early_dim // eb_gs] if getattr(ple_tok_emb, "biases", None) is not None else None
+
+                            def _run_ple_pruned(h_all: mx.array, inp_all: mx.array) -> list[mx.array]:
+                                B_p, L_p, _ = h_all.shape
+                                h_pre = h_all[:, :-1, :]
+                                i_pre = inp_all[:, :-1].reshape(-1)
+                                pr_e = mx.quantized_matmul(h_pre, mp_w_e, mp_s_e, mp_b_e, transpose=True, group_size=mp_gs, bits=mp_bt)
+                                em_e = mx.dequantize(
+                                    eb_w_e[i_pre],
+                                    eb_s_e[i_pre],
+                                    eb_b_e[i_pre] if eb_b_e is not None else None,
+                                    group_size=eb_gs,
+                                    bits=eb_bt,
+                                ).reshape(B_p, L_p - 1, early_dim).astype(pr_e.dtype)
+                                ple_pre_e = _g4_ple_backbone_early(pr_e, em_e)
+                                h_last = h_all[:, -1:, :]
+                                i_last = inp_all[:, -1:]
+                                ple_last_all = _g4_ple_backbone(ple_mproj(h_last), ple_tok_emb(i_last))
+                                ple_early_full = mx.concatenate([ple_pre_e, ple_last_all[:, :, :ple_early_layers, :]], axis=1)
+                                early_splits = list(mx.split(ple_early_full, ple_early_layers, axis=2))
+                                late_splits = list(mx.split(ple_last_all[:, :, ple_early_layers:, :], n_layers - ple_early_layers, axis=2))
+                                return early_splits + late_splits
+
+                            _ple_early_fn = _run_ple_pruned
+                    elif hasattr(ple_tok_emb, "_w_view") and getattr(ple_tok_emb, "_is_quantized", False):
+                        eb_gs, eb_bt = int(ple_tok_emb.group_size), int(ple_tok_emb.bits)
+                        eb_pack = 32 // eb_bt
+                        if early_dim % eb_gs == 0 and early_dim % eb_pack == 0:
+                            w_cols = early_dim // eb_pack
+                            s_cols = early_dim // eb_gs
+
+                            def _run_ple_pruned_mmap(h_all: mx.array, inp_all: mx.array) -> list[mx.array]:
+                                import numpy as _np
+
+                                B_p, L_p, _ = h_all.shape
+                                h_pre = h_all[:, :-1, :]
+                                pr_e = mx.quantized_matmul(h_pre, mp_w_e, mp_s_e, mp_b_e, transpose=True, group_size=mp_gs, bits=mp_bt)
+                                ids_np = _np.asarray(inp_all[:, :-1], dtype=_np.int64)
+                                w_sub = mx.array(_np.ascontiguousarray(ple_tok_emb._w_view[ids_np, :w_cols]))
+                                s_sub = ple_tok_emb._to_mx_tensor(_np.ascontiguousarray(ple_tok_emb._sc_view[ids_np, :s_cols]), ple_tok_emb._sc_raw_dtype, ple_tok_emb._sc_mx_dtype)
+                                b_sub = ple_tok_emb._to_mx_tensor(_np.ascontiguousarray(ple_tok_emb._bi_view[ids_np, :s_cols]), ple_tok_emb._bi_raw_dtype, ple_tok_emb._bi_mx_dtype)
+                                em_e = ple_tok_emb._deq_fn(w_sub, s_sub, b_sub).reshape(B_p, L_p - 1, early_dim).astype(pr_e.dtype)
+                                ple_pre_e = _g4_ple_backbone_early(pr_e, em_e)
+                                h_last = h_all[:, -1:, :]
+                                i_last = inp_all[:, -1:]
+                                ple_last_all = _g4_ple_backbone(ple_mproj(h_last), ple_tok_emb(i_last))
+                                ple_early_full = mx.concatenate([ple_pre_e, ple_last_all[:, :, :ple_early_layers, :]], axis=1)
+                                early_splits = list(mx.split(ple_early_full, ple_early_layers, axis=2))
+                                late_splits = list(mx.split(ple_last_all[:, :, ple_early_layers:, :], n_layers - ple_early_layers, axis=2))
+                                return early_splits + late_splits
+
+                            _ple_early_fn = _run_ple_pruned_mmap
+
                 orig_get_ple = target_m._get_per_layer_inputs
+                is_sliding_flags = [bool(getattr(ly, "is_sliding", False)) for ly in target_m.layers]
+
+                def _make_g4_masks_dedup(h_in: mx.array, c_list_in: list[Any]) -> list[Any]:
+                    # Deduplicate identical sliding vs full attention masks (cuts 42 mask kernels/tok -> <=2!)
+                    l_in = int(h_in.shape[1]) if h_in.ndim == 3 else 1
+                    if c_list_in[0] is None:
+                        return list(target_m._make_masks(h_in, c_list_in))
+                    memo: dict[tuple[bool, str, int, int], Any] = {}
+                    out_m: list[Any] = [None] * n_layers
+                    for i_m in range(n_layers):
+                        ref_i = int(target_m.previous_kvs[i_m])
+                        c_ref = c_list_in[ref_i]
+                        if c_ref is None:
+                            out_m[i_m] = "causal" if l_in > 1 else None
+                            continue
+                        is_sl = is_sliding_flags[i_m]
+                        key = (is_sl, type(c_ref).__name__, int(getattr(c_ref, "offset", 0)), int(getattr(c_ref, "max_size", 0) or 0))
+                        if key not in memo:
+                            if hasattr(c_ref, "make_mask"):
+                                win = int(target_m.sliding_window) if is_sl else None
+                                memo[key] = c_ref.make_mask(l_in, return_array=False, window_size=win)
+                            else:
+                                memo[key] = "causal" if l_in > 1 else None
+                        out_m[i_m] = memo[key]
+                    return out_m
 
                 def _fast_g4_text_call(
                     inputs: Any = None,
@@ -5175,14 +5658,23 @@ def _bind_gemma4_ple_and_head_fast_path(
                     if input_embeddings is None:
                         input_embeddings = target_m.embed_tokens(inputs)
                     h = input_embeddings * target_m.embed_scale
+                    l_orig = int(h.shape[1]) if h.ndim == 3 else 1
+                    prune_prefill = (first_kv_shared < n_layers) and (l_orig > 16)
+
                     if per_layer_inputs is None and inputs is not None:
-                        ple_all = _g4_ple_backbone(ple_mproj(h), target_m.embed_tokens_per_layer(inputs))
-                        ple_list = list(mx.split(ple_all, n_layers, axis=2))
+                        if prune_prefill and _ple_early_fn is not None:
+                            ple_list = _ple_early_fn(h, inputs)
+                            ple_already_pruned = True
+                        else:
+                            ple_all = _g4_ple_backbone(ple_mproj(h), target_m.embed_tokens_per_layer(inputs))
+                            ple_list = list(mx.split(ple_all, n_layers, axis=2))
+                            ple_already_pruned = False
                     else:
                         if per_layer_inputs is None:
                             per_layer_inputs = orig_get_ple(inputs, input_embeddings)
                         ple_all = target_m._project_per_layer_inputs(h, per_layer_inputs)
                         ple_list = list(mx.split(ple_all, n_layers, axis=2))
+                        ple_already_pruned = False
 
                     if cache is None:
                         c_list = [None] * n_layers
@@ -5191,15 +5683,32 @@ def _bind_gemma4_ple_and_head_fast_path(
 
                     base_off_int = int(c_list[0].offset) if c_list[0] is not None else 0
                     shared_off_arr = mx.array(base_off_int, dtype=mx.int32)
-                    masks = list(target_m._make_masks(h, c_list))
+                    masks = _make_g4_masks_dedup(h, c_list)
                     intermediates: list[tuple[Any, Any]] = [(None, shared_off_arr)] * n_layers
-                    l_orig = int(h.shape[1]) if h.ndim == 3 else 1
-                    prune_prefill = (first_kv_shared < n_layers) and (l_orig > 16)
 
                     for idx in range(n_layers):
-                        if prune_prefill and idx == first_kv_shared:
+                        if prune_prefill and can_prune_last_kv_ly and idx == first_kv_shared - 1:
+                            # Layer `first_kv_shared - 1` populates its full KV cache for all L tokens,
+                            # while computing Q / SDPA / O_proj / MLP / PLE ONLY on the final token `L - 1`!
+                            layer_lkv = target_m.layers[idx]
+                            pli_1 = ple_list[idx] if ple_already_pruned else ple_list[idx][:, -1:, :, :]
+                            h, kvs_lkv, off_lkv = layer_lkv._silicon_g4_layer_last_q(
+                                h, masks[idx], c_list[idx], per_layer_input=pli_1, offset=shared_off_arr
+                            )
+                            intermediates[idx] = (kvs_lkv, off_lkv)
+                            for k_p in range(idx):
+                                kvs_p, _ = intermediates[k_p]
+                                if kvs_p is not None:
+                                    intermediates[k_p] = (kvs_p, off_lkv)
+                            for m_i in range(first_kv_shared, n_layers):
+                                mc = masks[m_i]
+                                masks[m_i] = mc[..., -1:, :] if isinstance(mc, mx.array) else None
+                                if not ple_already_pruned:
+                                    ple_list[m_i] = ple_list[m_i][:, -1:, :, :]
+                            continue
+                        if prune_prefill and not can_prune_last_kv_ly and idx == first_kv_shared:
                             # KV-shared layers (15..34 on E2B, 20..41 on E4B) do not write to any KV cache:
-                            # prune non-output prompt rows before running the 20 double-wide MLP layers (100% bit-exact!).
+                            # prune non-output prompt rows before running the 20+ double-wide MLP layers (100% bit-exact!).
                             h = h[:, -1:, :]
                             delta_off = l_orig - 1
                             pruned_off_arr = mx.array(base_off_int + delta_off, dtype=mx.int32)
@@ -5210,7 +5719,8 @@ def _bind_gemma4_ple_and_head_fast_path(
                             for m_i in range(first_kv_shared, n_layers):
                                 mc = masks[m_i]
                                 masks[m_i] = mc[..., -1:, :] if isinstance(mc, mx.array) else None
-                                ple_list[m_i] = ple_list[m_i][:, -1:, :, :]
+                                if not ple_already_pruned:
+                                    ple_list[m_i] = ple_list[m_i][:, -1:, :, :]
 
                         layer = target_m.layers[idx]
                         c = c_list[idx]
@@ -5220,8 +5730,6 @@ def _bind_gemma4_ple_and_head_fast_path(
                         kvs, offset = intermediates[prev_idx]
                         h, kvs, offset = layer(h, mask, c, per_layer_input=pli, shared_kv=kvs, offset=offset)
                         intermediates[idx] = (kvs, offset)
-                        if l_orig <= 16 and (idx % 8 == 0) and idx + 4 < n_layers:
-                            mx.async_eval(h)
                     return target_m.norm(h)
 
                 _set_module_call(target_m, _fast_g4_text_call)
@@ -5277,8 +5785,6 @@ def _bind_gemma4_ple_and_head_fast_path(
                         kvs, offset = intermediates[prev_idx]
                         h, kvs, offset = layer(h, mask, c, per_layer_input=None, shared_kv=kvs, offset=offset)
                         intermediates[idx] = (kvs, offset)
-                        if l_orig <= 16 and (idx % 7 == 0) and idx + 4 < n_layers:
-                            mx.async_eval(h)
                     return target_m.norm(h)
 
                 _set_module_call(target_m, _fast_g4_nople_text_call)
@@ -5336,7 +5842,15 @@ def _bind_gemma4_ple_and_head_fast_path(
                         out = _g4_softcap(out)
                     return out
 
+                def _fast_g4_1tok_argmax(inputs_1: mx.array, cache_list: Any) -> mx.array:
+                    # `sc_val * tanh(z / sc_val)` with sc_val > 0 is strictly monotonic -> skip 262K tanh on greedy L=1!
+                    out1 = target_m(inputs_1, cache=cache_list)
+                    host_m._silicon_last_h_norm = out1
+                    raw1 = target_m.embed_tokens.as_linear(out1) if tied else host_m.lm_head(out1)
+                    return mx.argmax(raw1[:, -1, :], axis=-1).astype(mx.int32)
+
                 _set_module_call(host_m, _fast_g4_model_call)
+                host_m._silicon_fast_1tok_argmax = _fast_g4_1tok_argmax
                 host_m._silicon_g4_head_compiled = True
                 stats["compiled_post_ar_blocks"] += 1
                 patched = True
@@ -5497,6 +6011,26 @@ def _bind_gemma4_layer_fast_path(ly: Any, stats: dict[str, Any]) -> bool:
                         g_act = _g4_ple_act(ple_gate(h2), per_layer_input)
                         return _g4_ple_end(h2, ple_proj(g_act)), skv, off
                     return (h2 * l_scalar if l_scalar is not None else h2), skv, off
+
+                attn_lq = getattr(ly.self_attn, "_silicon_g4_attn_last_q", None)
+                if callable(attn_lq):
+                    def _fast_g4_dense_ple_layer_last_q(
+                        x: mx.array,
+                        mask: Any = None,
+                        cache: Any = None,
+                        per_layer_input: Any = None,
+                        offset: Any = None,
+                    ):
+                        a_in = mx.fast.rms_norm(x, w_in, eps)
+                        a_out_1, skv, off_last = attn_lq(a_in, mask, cache, offset=offset)
+                        h_1, h_mlp_in_1 = _g4_dense_mid(x[:, -1:, :], a_out_1)
+                        h2_1 = _g4_post_ffn(h_1, ly.mlp(h_mlp_in_1))
+                        if per_layer_input is not None:
+                            g_act_1 = _g4_ple_act(ple_gate(h2_1), per_layer_input)
+                            return _g4_ple_end(h2_1, ple_proj(g_act_1)), skv, off_last
+                        return (h2_1 * l_scalar if l_scalar is not None else h2_1), skv, off_last
+
+                    ly._silicon_g4_layer_last_q = _fast_g4_dense_ple_layer_last_q
 
                 _set_module_call(ly, _fast_g4_dense_ple_layer)
                 ly._silicon_g4_layer_compiled = True
@@ -7829,6 +8363,8 @@ def _bind_gpt_oss_mxfp4_fast_path(ly: Any, stats: dict[str, Any]) -> bool:
         dgs, dbts = int(dp.group_size), int(dp.bits)
         k_top = int(tk)
 
+        from functools import partial as _partial
+
         @mx.compile
         def _oai_route(g_logits: mx.array):
             part = mx.argpartition(g_logits, kth=-k_top, axis=-1)
@@ -7895,6 +8431,483 @@ def _bind_gpt_oss_mxfp4_fast_path(ly: Any, stats: dict[str, Any]) -> bool:
         return True
     except Exception:
         return False
+
+
+def _bind_prism_hadamard_fast_path(model: Any, stats: dict[str, Any]) -> bool:
+    """Fuse sibling 2-bit `HadamardQuantizedLinear` projections (`[gate; up]`, `[qkv; z]`, `[q; k; v]`) & `@mx.compile` FWHT."""
+    from functools import partial as _partial
+
+    args = getattr(model, "args", None)
+    mod_name = type(model).__module__.lower()
+    if "prism_hadamard" not in mod_name and "prism_hadamard" not in str(getattr(args, "model_type", "")).lower():
+        return False
+    if getattr(model, "_silicon_prism_hadamard_bound", False):
+        return False
+
+    inner = getattr(model, "language_model", None) or getattr(model, "model", None) or model
+    if hasattr(inner, "language_model") and callable(inner.language_model) and hasattr(inner.language_model, "layers"):
+        text_m = inner.language_model
+    elif hasattr(inner, "model") and callable(inner.model) and hasattr(inner.model, "layers"):
+        text_m = inner.model
+    elif callable(inner) and hasattr(inner, "layers"):
+        text_m = inner
+    else:
+        return False
+
+    rot_cache: dict[tuple[int, bool], Any] = {}
+
+    def _get_rot_fn(blk: int, all_ones: bool):
+        key = (blk, all_ones)
+        if key not in rot_cache:
+            sc = 1.0 / math.sqrt(float(blk))
+            if all_ones:
+                @mx.compile
+                def _rot_ones(x: mx.array, _b: int = blk, _sc: float = sc) -> mx.array:
+                    sh, dt = x.shape, x.dtype
+                    y = mx.hadamard_transform(x.astype(mx.float32).reshape(-1, _b), scale=_sc)
+                    return y.reshape(sh).astype(dt)
+
+                rot_cache[key] = _rot_ones
+            else:
+                @mx.compile
+                def _rot_signs(x: mx.array, signs: mx.array, _b: int = blk, _sc: float = sc) -> mx.array:
+                    sh, dt = x.shape, x.dtype
+                    y = mx.hadamard_transform((x.astype(mx.float32) * signs).reshape(-1, _b), scale=_sc)
+                    return y.reshape(sh).astype(dt)
+
+                rot_cache[key] = _rot_signs
+        return rot_cache[key]
+
+    def _is_had_lin(m: Any) -> bool:
+        return (
+            m is not None
+            and "HadamardQuantizedLinear" in type(m).__name__
+            and hasattr(m, "weight")
+            and hasattr(m, "scales")
+            and hasattr(m, "biases")
+            and hasattr(m, "block")
+        )
+
+    def _patch_single_had_lin(m: Any) -> bool:
+        if not _is_had_lin(m) or getattr(m, "_silicon_had_compiled", False):
+            return False
+        blk = int(m.block)
+        if blk <= 0:
+            return False
+        signs = m.signs
+        all_ones = bool(mx.all(signs == 1.0).item())
+        rfn = _get_rot_fn(blk, all_ones)
+        w, s, b = m.weight, m.scales, m.biases
+        gs, bt = int(m.group_size), int(m.bits)
+        if all_ones:
+            def _call_1(x: mx.array, _r=rfn, _w=w, _s=s, _b=b, _gs=gs, _bt=bt) -> mx.array:
+                return mx.quantized_matmul(_r(x), _w, _s, _b, transpose=True, group_size=_gs, bits=_bt)
+        else:
+            def _call_1(x: mx.array, _r=rfn, _sg=signs, _w=w, _s=s, _b=b, _gs=gs, _bt=bt) -> mx.array:
+                return mx.quantized_matmul(_r(x, _sg), _w, _s, _b, transpose=True, group_size=_gs, bits=_bt)
+        _set_module_call(m, _call_1)
+        m._silicon_had_compiled = True
+        return True
+
+    def _can_fuse_had_pair(projs: list[Any]) -> bool:
+        if len(projs) < 2 or not all(_is_had_lin(p) for p in projs):
+            return False
+        p0 = projs[0]
+        b0, gs0, bt0 = int(p0.block), int(p0.group_size), int(p0.bits)
+        for p in projs[1:]:
+            if int(p.block) != b0 or int(p.group_size) != gs0 or int(p.bits) != bt0:
+                return False
+            if p.weight.shape[1] != p0.weight.shape[1]:
+                return False
+            if b0 > 0 and not bool(mx.array_equal(p0.signs, p.signs).item()):
+                return False
+        return True
+
+    class _FusedHadamardMulti(nn.Module):
+        def __init__(self, projs: list[Any]) -> None:
+            super().__init__()
+            p0 = projs[0]
+            self._gs = int(p0.group_size)
+            self._bt = int(p0.bits)
+            self._blk = int(p0.block)
+            self._count = len(projs)
+            outs = [int(p.weight.shape[0]) for p in projs]
+            acc_s = 0
+            self._splits: list[int] = []
+            for o in outs[:-1]:
+                acc_s += o
+                self._splits.append(acc_s)
+            self.weight = mx.concatenate([p.weight for p in projs], axis=0)
+            self.scales = mx.concatenate([p.scales for p in projs], axis=0)
+            self.biases = mx.concatenate([p.biases for p in projs], axis=0)
+            mx.eval(self.weight, self.scales, self.biases)
+            if self._blk > 0:
+                self._all_ones = bool(mx.all(p0.signs == 1.0).item())
+                self._signs = None if self._all_ones else p0.signs
+                self._rfn = _get_rot_fn(self._blk, self._all_ones)
+            else:
+                self._all_ones = True
+                self._signs = None
+                self._rfn = None
+            self._cache_x: Any = None
+            self._cache_slices: tuple[mx.array, ...] | None = None
+
+        def project_all(self, x: mx.array) -> tuple[mx.array, ...]:
+            xr = x if self._rfn is None else (self._rfn(x) if self._all_ones else self._rfn(x, self._signs))
+            y = mx.quantized_matmul(xr, self.weight, self.scales, self.biases, transpose=True, group_size=self._gs, bits=self._bt)
+            return tuple(mx.split(y, self._splits, axis=-1))
+
+        def get_slice(self, x: mx.array, idx: int) -> mx.array:
+            if self._cache_x is x and self._cache_slices is not None:
+                res = self._cache_slices[idx]
+                if idx == self._count - 1:
+                    self._cache_x = None
+                    self._cache_slices = None
+                return res
+            sl = self.project_all(x)
+            if idx == 0:
+                self._cache_x = x
+                self._cache_slices = sl
+            return sl[idx]
+
+    class _FusedHadamardProxy(nn.Module):
+        def __init__(self, parent: _FusedHadamardMulti, idx: int) -> None:
+            super().__init__()
+            self._p = parent
+            self._i = idx
+
+        def __call__(self, x: mx.array) -> mx.array:
+            return self._p.get_slice(x, self._i)
+
+    patched = 0
+    for ly in getattr(text_m, "layers", ()):
+        # 1. Fuse linear_attn [in_proj_qkv, in_proj_z] or self_attn [q_proj, k_proj, v_proj, gate_proj]
+        la = getattr(ly, "linear_attn", None)
+        if la is not None:
+            cands = [n for n in ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a") if _is_had_lin(getattr(la, n, None))]
+            mods = [getattr(la, n) for n in cands]
+            if _can_fuse_had_pair(mods):
+                fm = _FusedHadamardMulti(mods)
+                for idx_m, n in enumerate(cands):
+                    setattr(la, n, _FusedHadamardProxy(fm, idx_m))
+                stats["fused_qkv_patched"] += 1
+                patched += 1
+            else:
+                for m in mods:
+                    patched += int(_patch_single_had_lin(m))
+            patched += int(_patch_single_had_lin(getattr(la, "out_proj", None)))
+
+        sa = getattr(ly, "self_attn", None)
+        if sa is not None:
+            cands_s = [n for n in ("q_proj", "k_proj", "v_proj", "gate_proj") if _is_had_lin(getattr(sa, n, None))]
+            mods_s = [getattr(sa, n) for n in cands_s]
+            if _can_fuse_had_pair(mods_s):
+                fm_s = _FusedHadamardMulti(mods_s)
+                for idx_m, n in enumerate(cands_s):
+                    setattr(sa, n, _FusedHadamardProxy(fm_s, idx_m))
+                stats["fused_qkv_patched"] += 1
+                patched += 1
+            else:
+                for m in mods_s:
+                    patched += int(_patch_single_had_lin(m))
+            patched += int(_patch_single_had_lin(getattr(sa, "o_proj", None)))
+
+        # 2. Fuse MLP [gate_proj; up_proj] + fused SwiGLU + down_proj Hadamard rotation in 1 compiled epilogue!
+        mlp = getattr(ly, "mlp", None)
+        if mlp is not None:
+            gp, up, dp = getattr(mlp, "gate_proj", None), getattr(mlp, "up_proj", None), getattr(mlp, "down_proj", None)
+            if _can_fuse_had_pair([gp, up]) and _is_had_lin(dp):
+                gu_w = mx.concatenate([gp.weight, up.weight], axis=0)
+                gu_s = mx.concatenate([gp.scales, up.scales], axis=0)
+                gu_b = mx.concatenate([gp.biases, up.biases], axis=0)
+                mx.eval(gu_w, gu_s, gu_b)
+                in_blk = int(gp.block)
+                in_ones = bool(mx.all(gp.signs == 1.0).item()) if in_blk > 0 else True
+                in_signs = None if in_ones else gp.signs
+                in_rfn = _get_rot_fn(in_blk, in_ones) if in_blk > 0 else None
+
+                dp_blk = int(dp.block)
+                dp_ones = bool(mx.all(dp.signs == 1.0).item()) if dp_blk > 0 else True
+                dp_signs = None if dp_ones else dp.signs
+                dp_sc = (1.0 / math.sqrt(float(dp_blk))) if dp_blk > 0 else 1.0
+                gs_m, bt_m = int(gp.group_size), int(gp.bits)
+                dp_w, dp_s, dp_b = dp.weight, dp.scales, dp.biases
+                dp_gs, dp_bt = int(dp.group_size), int(dp.bits)
+
+                if dp_blk > 0 and dp_ones:
+                    @mx.compile
+                    def _swiglu_rot_mid(gu: mx.array, _b: int = dp_blk, _sc: float = dp_sc) -> mx.array:
+                        g, u = mx.split(gu, 2, axis=-1)
+                        act = nn.silu(g) * u
+                        sh, dt = act.shape, act.dtype
+                        return mx.hadamard_transform(act.astype(mx.float32).reshape(-1, _b), scale=_sc).reshape(sh).astype(dt)
+                elif dp_blk > 0:
+                    @mx.compile
+                    def _swiglu_rot_mid(gu: mx.array, _sg=dp_signs, _b: int = dp_blk, _sc: float = dp_sc) -> mx.array:
+                        g, u = mx.split(gu, 2, axis=-1)
+                        act = nn.silu(g) * u
+                        sh, dt = act.shape, act.dtype
+                        return mx.hadamard_transform((act.astype(mx.float32) * _sg).reshape(-1, _b), scale=_sc).reshape(sh).astype(dt)
+                else:
+                    @mx.compile
+                    def _swiglu_rot_mid(gu: mx.array) -> mx.array:
+                        g, u = mx.split(gu, 2, axis=-1)
+                        return nn.silu(g) * u
+
+                def _fast_had_mlp(
+                    x: mx.array,
+                    _ir=in_rfn, _io=in_ones, _isg=in_signs,
+                    _gw=gu_w, _gs=gu_s, _gb=gu_b, _ggs=gs_m, _gbt=bt_m,
+                    _mid=_swiglu_rot_mid,
+                    _dw=dp_w, _ds=dp_s, _db=dp_b, _dgs=dp_gs, _dbt=dp_bt,
+                ) -> mx.array:
+                    xr = x if _ir is None else (_ir(x) if _io else _ir(x, _isg))
+                    gu = mx.quantized_matmul(xr, _gw, _gs, _gb, transpose=True, group_size=_ggs, bits=_gbt)
+                    h_mid = _mid(gu)
+                    return mx.quantized_matmul(h_mid, _dw, _ds, _db, transpose=True, group_size=_dgs, bits=_dbt)
+
+                _set_module_call(mlp, _fast_had_mlp)
+                mlp.gate_proj = None
+                mlp.up_proj = None
+                mlp.down_proj = None
+                stats["fused_dense_mlp_patched"] += 1
+                patched += 1
+            else:
+                for m in (gp, up, dp):
+                    patched += int(_patch_single_had_lin(m))
+
+    # Patch lm_head / embed_tokens inverse FWHT + bind last-token prefill head!
+    lm_host = getattr(model, "language_model", None) or model
+    patched += int(_patch_single_had_lin(getattr(lm_host, "lm_head", None)))
+    emb_mod = getattr(text_m, "embed_tokens", None)
+    if emb_mod is not None and "HadamardQuantizedEmbedding" in type(emb_mod).__name__ and int(getattr(emb_mod, "block", 0)) > 0:
+        e_blk = int(emb_mod.block)
+        e_ones = bool(mx.all(emb_mod.signs == 1.0).item())
+        e_sc = 1.0 / math.sqrt(float(e_blk))
+        e_signs = emb_mod.signs
+
+        if e_ones:
+            @mx.compile
+            def _inv_rot_e(u: mx.array, _b: int = e_blk, _sc: float = e_sc) -> mx.array:
+                sh, dt = u.shape, u.dtype
+                return mx.hadamard_transform(u.astype(mx.float32).reshape(-1, _b), scale=_sc).reshape(sh).astype(dt)
+        else:
+            @mx.compile
+            def _inv_rot_e(u: mx.array, _sg=e_signs, _b: int = e_blk, _sc: float = e_sc) -> mx.array:
+                sh, dt = u.shape, u.dtype
+                return (mx.hadamard_transform(u.astype(mx.float32).reshape(-1, _b), scale=_sc).reshape(sh) * _sg).astype(dt)
+
+        ew, es, eb, egs, ebt = emb_mod.weight, emb_mod.scales, emb_mod.biases, int(emb_mod.group_size), int(emb_mod.bits)
+
+        def _fast_had_emb(indices: mx.array, _ew=ew, _es=es, _eb=eb, _egs=egs, _ebt=ebt, _ir=_inv_rot_e) -> mx.array:
+            sh = indices.shape
+            idx_f = indices.reshape(-1)
+            out = mx.dequantize(_ew[idx_f], _es[idx_f], _eb[idx_f], group_size=_egs, bits=_ebt).reshape(*sh, -1).astype(mx.float16)
+            return _ir(out)
+
+        _set_module_call(emb_mod, _fast_had_emb)
+
+    text_args = getattr(args, "text", args)
+    tie_ph = bool(getattr(text_args, "tie_word_embeddings", getattr(args, "tie_word_embeddings", False)))
+
+    def _prism_pf_last(x_in: mx.array, cache_in: Any, need_logits: bool) -> mx.array | None:
+        h = text_m(x_in, cache_in)
+        if not need_logits:
+            return None
+        h_last = h[:, -1:, :]
+        if not tie_ph and hasattr(lm_host, "lm_head") and lm_host.lm_head is not None:
+            return lm_host.lm_head(h_last)
+        return text_m.embed_tokens.as_linear(h_last)
+
+    model._silicon_prefill_last_fn = _prism_pf_last
+    model._silicon_prism_hadamard_bound = True
+    gc.collect()
+    mx.clear_cache()
+    return patched > 0
+
+
+def _bind_inkling2_fast_path(model: Any, stats: dict[str, Any]) -> bool:
+    """Compile `Inkling-2` R=3 looped `MessageController` (`[forget; gain]` fused GEMM) + `DynamicShortConvolution` + prefill head."""
+    from functools import partial as _partial
+
+    mod_name = type(model).__module__.lower()
+    if "inkling2" not in mod_name:
+        return False
+    if getattr(model, "_silicon_inkling2_bound", False):
+        return False
+
+    inner_m = getattr(model, "model", None)
+    if inner_m is None or not hasattr(inner_m, "layers"):
+        return False
+
+    patched = 0
+    for ly in inner_m.layers:
+        # 1. Fuse `[forget_weight; gain_weight]` and `@mx.compile(shapeless=True)` on every MessageController (12x/layer/tok!)
+        ctrls = getattr(ly, "controllers", None)
+        if isinstance(ctrls, dict):
+            for c_mod in ctrls.values():
+                if c_mod is None or getattr(c_mod, "_silicon_mc_compiled", False):
+                    continue
+                if all(hasattr(c_mod, a) for a in ("down_weight", "forget_weight", "gain_weight", "eps")):
+                    dw = c_mod.down_weight
+                    fg_w = mx.concatenate([c_mod.forget_weight, c_mod.gain_weight], axis=0)
+                    mx.eval(fg_w)
+                    eps_c = float(c_mod.eps)
+
+                    @mx.compile
+                    def _mc_fused(x_in: mx.array, msg_in: mx.array, _dw=dw, _fgw=fg_w, _eps=eps_c) -> mx.array:
+                        pair = mx.concatenate([mx.fast.rms_norm(x_in, None, _eps), mx.fast.rms_norm(msg_in, None, _eps)], axis=-1)
+                        hid = (pair.astype(_dw.dtype) @ _dw.T).astype(mx.float32)
+                        fg = mx.tanh(hid @ _fgw.T)
+                        f_g, g_g = mx.split(fg, 2, axis=-1)
+                        return (1.0 - f_g) * x_in + g_g * msg_in
+
+                    _set_module_call(c_mod, _mc_fused)
+                    c_mod._silicon_mc_compiled = True
+                    stats["compiled_post_ar_blocks"] += 1
+                    patched += 1
+
+        # 2. Compile `DynamicShortConvolution` lag kernel inside `self_attn`
+        sa = getattr(ly, "self_attn", None)
+        for attr_n in ("q_sconv", "k_sconv", "v_sconv", "dynamic_sconv", "sconv"):
+            dsc = getattr(sa, attr_n, None) if sa is not None else None
+            if dsc is None or getattr(dsc, "_silicon_dsc_compiled", False):
+                continue
+            if "DynamicShortConvolution" in type(dsc).__name__ and hasattr(dsc, "static_weight") and hasattr(dsc, "kernel_size"):
+                k_sz = int(dsc.kernel_size)
+                nh_d = int(dsc.num_heads)
+                st_w = mx.contiguous(dsc.static_weight.T.reshape(nh_d, -1, k_sz))
+                mx.eval(st_w)
+                inv_sc = 1.0 / math.sqrt(float(2 * k_sz + 1))
+
+                @mx.compile
+                def _dsc_math(
+                    ctx: mx.array,
+                    xf: mx.array,
+                    dyn_raw: mx.array,
+                    orig_dt_sample: mx.array,
+                    _stw=st_w,
+                    _k=k_sz,
+                    _nh=nh_d,
+                    _isc=inv_sc,
+                ) -> mx.array:
+                    b_d, l_d, ch_d = xf.shape
+                    hd_d = ch_d // _nh
+                    wts = _stw + dyn_raw.astype(mx.float32).reshape(b_d, l_d, _nh, 1, _k)
+                    acc = ctx[:, _k - 1 : _k - 1 + l_d].reshape(b_d, l_d, _nh, hd_d) * wts[..., 0]
+                    for lag in range(1, _k):
+                        vals = ctx[:, _k - 1 - lag : _k - 1 - lag + l_d].reshape(b_d, l_d, _nh, hd_d)
+                        acc = acc + vals * wts[..., lag]
+                    return ((acc.reshape(b_d, l_d, ch_d) + xf) * _isc).astype(orig_dt_sample.dtype)
+
+                import sys as _sys
+
+                orig_dsc_mod = _sys.modules.get(type(dsc).__module__)
+                upd_fn = getattr(orig_dsc_mod, "_update_conv_cache", None) if orig_dsc_mod is not None else None
+                if callable(upd_fn):
+                    c_idx = int(dsc.conv_idx)
+                    w_proj = dsc.weight_proj
+
+                    def _fast_dsc(
+                        x_d: mx.array,
+                        dyn_in: mx.array,
+                        cache: Any = None,
+                        mask: Any = None,
+                        _k=k_sz, _ci=c_idx, _wp=w_proj, _upd=upd_fn, _math=_dsc_math,
+                    ) -> mx.array:
+                        b_d, _, ch_d = x_d.shape
+                        xf = x_d.astype(mx.float32)
+                        inps = xf if mask is None else mx.where(mask[..., None], xf, 0)
+                        st = cache[_ci] if cache is not None else None
+                        if st is None:
+                            st = mx.zeros((b_d, _k - 1, ch_d), mx.float32)
+                        ctx = mx.concatenate([st, inps], axis=1)
+                        _upd(cache, _ci, st, inps, mask)
+                        return _math(ctx, xf, _wp(dyn_in), x_d)
+
+                    _set_module_call(dsc, _fast_dsc)
+                    dsc._silicon_dsc_compiled = True
+                    stats["compiled_post_ar_blocks"] += 1
+                    patched += 1
+
+    # 3. Last-token-only prefill head for Inkling-2 LanguageModel
+    if hasattr(model, "_logits_from_norm") and hasattr(inner_m, "norm"):
+        def _ink_pf_last(x_in: mx.array, cache_in: Any, need_logits: bool) -> mx.array | None:
+            pre_n = inner_m(x_in, cache=cache_in, skip_final_norm=True)
+            if not need_logits:
+                return None
+            return model._logits_from_norm(inner_m.norm(pre_n[:, -1:, :]))
+
+        model._silicon_prefill_last_fn = _ink_pf_last
+        patched += 1
+
+    model._silicon_inkling2_bound = True
+    return patched > 0
+
+
+def _bind_nemotron_h_fast_path(model: Any, stats: dict[str, Any]) -> bool:
+    """Bind `NemotronH` (`self.backbone`) trailing stateless-MoE prefill row pruning + last-token `lm_head`."""
+    backbone = getattr(model, "backbone", None)
+    if backbone is None or "nemotron_h" not in type(model).__module__.lower():
+        return False
+    if getattr(model, "_silicon_nemotron_h_bound", False):
+        return False
+    layers = getattr(backbone, "layers", None)
+    if not isinstance(layers, list) or not layers:
+        return False
+
+    # Identify trailing stateless (`block_type not in ("M", "*")`, e.g. final 128-expert `E` MoE!) layers
+    first_trailing_stateless = len(layers)
+    while first_trailing_stateless > 0 and getattr(layers[first_trailing_stateless - 1], "block_type", "") not in ("M", "*"):
+        first_trailing_stateless -= 1
+
+    if first_trailing_stateless < len(layers) and all(
+        hasattr(backbone, a) for a in ("embeddings", "norm_f", "fa_idx", "ssm_idx")
+    ):
+        from mlx_lm.layers.attention import create_attention_mask
+        from mlx_lm.layers.recurrent import create_ssm_mask
+
+        n_ly_nh = len(layers)
+        cut_idx = int(first_trailing_stateless)
+
+        def _fast_nh_backbone_call(inputs: mx.array, cache: Any = None, *, prune_last: bool = False) -> mx.array:
+            hs = backbone.embeddings(inputs)
+            c_in = [None] * n_ly_nh if cache is None else cache
+            attn_mask = create_attention_mask(hs, c_in[backbone.fa_idx])
+            ssm_mask = create_ssm_mask(hs, c_in[backbone.ssm_idx])
+            do_prune = prune_last and hs.ndim == 3 and hs.shape[1] > 16
+            c_ctr = 0
+            for idx_b, ly_b in enumerate(layers):
+                if do_prune and idx_b == cut_idx:
+                    hs = hs[:, -1:, :]
+                    ssm_mask = None
+                bt = ly_b.block_type
+                if bt == "M" or bt == "*":
+                    c_cur = c_in[c_ctr]
+                    c_ctr += 1
+                else:
+                    c_cur = None
+                hs = ly_b(hs, mask=(attn_mask if bt == "*" else ssm_mask), cache=c_cur)
+            return backbone.norm_f(hs)
+
+        backbone._silicon_nh_fast_call = _fast_nh_backbone_call
+        stats["compiled_post_ar_blocks"] += 1
+
+    if hasattr(model, "lm_head") and model.lm_head is not None:
+        fast_bb = getattr(backbone, "_silicon_nh_fast_call", None)
+
+        def _nh_pf_last(x_in: mx.array, cache_in: Any, need_logits: bool) -> mx.array | None:
+            if callable(fast_bb):
+                h = fast_bb(x_in, cache_in, prune_last=need_logits)
+            else:
+                h = backbone(x_in, cache=cache_in)
+            if not need_logits:
+                return None
+            return model.lm_head(h[:, -1:, :])
+
+        model._silicon_prefill_last_fn = _nh_pf_last
+    model._silicon_nemotron_h_bound = True
+    return True
 
 
 def _bind_last_token_prefill_head(model: Any) -> bool:

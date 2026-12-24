@@ -27,6 +27,7 @@ import ctypes
 from dataclasses import asdict, dataclass, field
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import re
@@ -202,6 +203,17 @@ class SiliconMeshGroup:
         self._world_size = int(world_size)
         self._staging_out: dict[tuple[int, int], np.ndarray] = {}
         self._zero_i32_cache: dict[int, np.ndarray] = {}
+        self._onesided_ring_raw: np.ndarray | None = None
+        self._onesided_ring_addr: int = 0
+        self._onesided_slot_bytes: int = 0
+        self._peer_ring_addrs: dict[int, int] = {}
+        self._peer_ring_rkeys: dict[int, int] = {}
+        self._onesided_seq: int = 0
+        self._onesided_hw_verified: bool = bool(
+            isinstance(mesh_config, dict) and mesh_config.get("loopback", False)
+        ) or (os.environ.get("SILICON_RDMA_FORCE_ONESIDED", "0") == "1")
+        self.overlapped_collectives_count: int = 0
+        self.onesided_rdma_writes_count: int = 0
         payload = mesh_config if isinstance(mesh_config, str) else json.dumps(mesh_config)
         raw = self._lib.silicon_rdma_init_mesh(
             self._rank,
@@ -376,6 +388,177 @@ class SiliconMeshGroup:
         rc = int(self._lib.silicon_rdma_put_wait(self._handle, int(ticket)))
         if rc != 0:
             raise RuntimeError(f"silicon_rdma_put_wait({ticket}) failed: rc={rc}")
+
+    def enable_onesided_ring(self, slot_bytes: int = 262144) -> dict[str, Any]:
+        """Register a 16 KB page-aligned UMA RDMA ring MR and exchange `(base_addr, rkey)` across peers."""
+        if not getattr(self, "_handle", None) or not self._handle.value or self._world_size <= 1:
+            return {"enabled": False, "reason": "single_rank"}
+        page_sz = 16384
+        aligned_slot = ((max(4096, int(slot_bytes)) + page_sz - 1) // page_sz) * page_sz
+        n_slots = 2 * self._world_size  # [send_0..W-1, recv_0..W-1]
+        total_bytes = n_slots * aligned_slot
+        raw = np.zeros(total_bytes + page_sz, dtype=np.uint8)
+        raw_ptr = int(raw.ctypes.data)
+        mis = raw_ptr % page_sz
+        off = (page_sz - mis) if mis else 0
+        base_addr = raw_ptr + off
+        self.register_ring_mr(base_addr, total_bytes)
+        self._onesided_ring_raw = raw
+        self._onesided_ring_addr = base_addr
+        self._onesided_slot_bytes = aligned_slot
+
+        # Exchange 64-bit virtual ring base addresses AND per-peer MR rkeys across all ranks:
+        #   addr_in[my_rank, 0..1]     = my 64-bit virtual ring base_addr (lo32, hi32)
+        #   addr_in[my_rank, 2 + peer] = my local MR rkey registered on the PD facing `peer`
+        # Thus `addr_out[pr, 2 + self._rank]` is peer `pr`'s remote rkey for `self._rank`!
+        addr_in = np.zeros((self._world_size, 2 + self._world_size), dtype=np.int32)
+        lo32 = base_addr & 0xFFFFFFFF
+        hi32 = (base_addr >> 32) & 0xFFFFFFFF
+        addr_in[self._rank, 0] = np.uint32(lo32).view(np.int32)
+        addr_in[self._rank, 1] = np.uint32(hi32).view(np.int32)
+        for pr in range(self._world_size):
+            if pr != self._rank:
+                my_rk = int(self.get_mr_rkey(pr)) & 0xFFFFFFFF
+                addr_in[self._rank, 2 + pr] = np.uint32(my_rk).view(np.int32)
+        addr_out = np.zeros_like(addr_in)
+        self.all_sum_raw(int(addr_in.ctypes.data), int(addr_out.ctypes.data), addr_in.size, DTYPE_INT32)
+        self._peer_ring_addrs.clear()
+        self._peer_ring_rkeys.clear()
+        for pr in range(self._world_size):
+            u_lo = int(np.int32(addr_out[pr, 0]).view(np.uint32))
+            u_hi = int(np.int32(addr_out[pr, 1]).view(np.uint32))
+            self._peer_ring_addrs[pr] = (u_hi << 32) | u_lo
+            if pr != self._rank:
+                peer_rk = int(np.int32(addr_out[pr, 2 + self._rank]).view(np.uint32))
+                if peer_rk != 0:
+                    self._peer_ring_rkeys[pr] = peer_rk
+        self.barrier()
+        return {
+            "enabled": True,
+            "base_addr": base_addr,
+            "slot_bytes": aligned_slot,
+            "connected_rkey_peers": sorted(self._peer_ring_rkeys.keys()),
+        }
+
+    def onesided_exchange_pair_raw(self, peer_rank: int, payload_u8: np.ndarray) -> np.ndarray:
+        """Push `payload_u8` via 1-sided `IBV_WR_RDMA_WRITE` into `peer_rank`'s UMA ring slot and poll sequence trailer."""
+        n_bytes = int(payload_u8.nbytes)
+        slot_sz = self._onesided_slot_bytes
+        if slot_sz <= 0 or (n_bytes + 16) > slot_sz:
+            raise ValueError(f"1-sided payload {n_bytes}B exceeds registered ring slot {slot_sz}B")
+        rkey = self._peer_ring_rkeys.get(int(peer_rank), 0)
+        rbase = self._peer_ring_addrs.get(int(peer_rank), 0)
+        if rkey == 0 or rbase == 0:
+            raise RuntimeError(f"Peer {peer_rank} lacks direct 1-sided RDMA ring rkey")
+
+        self._onesided_seq += 1
+        seq = int(self._onesided_seq)
+        # Layout in ring: send slot `peer_rank` = [0..W-1], recv slot `from_rank` = [W + from_rank]
+        send_off = int(peer_rank) * slot_sz
+        remote_recv_off = (self._world_size + self._rank) * slot_sz
+        local_recv_off = (self._world_size + int(peer_rank)) * slot_sz
+        xfer_bytes = ((n_bytes + 7) // 8) * 8 + 8  # 8-byte aligned payload + 8-byte sequence trailer
+
+        # Copy payload + sequence trailer into registered send slot
+        send_ptr = self._onesided_ring_addr + send_off
+        ctypes.memmove(send_ptr, int(payload_u8.ctypes.data), n_bytes)
+        seq_c = ctypes.c_uint64.from_address(send_ptr + xfer_bytes - 8)
+        seq_c.value = seq
+
+        ticket = self.put_async(
+            int(peer_rank),
+            send_off,
+            rbase + remote_recv_off,
+            rkey,
+            xfer_bytes,
+        )
+        self.onesided_rdma_writes_count += 1
+        self.put_wait(ticket)
+
+        # Poll local recv slot sequence trailer written directly by peer's TB5 DMA engine
+        recv_ptr = self._onesided_ring_addr + local_recv_off
+        recv_seq_c = ctypes.c_uint64.from_address(recv_ptr + xfer_bytes - 8)
+        t_deadline = time.perf_counter() + 5.0
+        while int(recv_seq_c.value) < seq:
+            if time.perf_counter() > t_deadline:
+                raise TimeoutError(f"1-sided RDMA_WRITE recv timeout waiting for seq={seq} from rank {peer_rank}")
+
+        out = np.empty(n_bytes, dtype=np.uint8)
+        ctypes.memmove(int(out.ctypes.data), recv_ptr, n_bytes)
+        return out
+
+    def all_sum_overlapped_mlx(
+        self,
+        x: Any,
+        overlap_gpu: Any | None = None,
+        *,
+        use_onesided_pair: bool = True,
+    ) -> tuple[Any, Any]:
+        """Overlap Metal 4 GPU execution of `overlap_gpu` with TB5 RDMA `all_sum` (1-sided RDMA_WRITE or mesh tree)."""
+        import mlx.core as mx
+
+        if not getattr(self, "_handle", None) or not self._handle.value or self._world_size <= 1:
+            if overlap_gpu is not None:
+                mx.async_eval(overlap_gpu)
+            return x, overlap_gpu
+
+        dt = x.dtype
+        if dt == mx.bfloat16:
+            dtype_code, np_dtype = DTYPE_BFLOAT16, np.uint16
+        elif dt == mx.float16:
+            dtype_code, np_dtype = DTYPE_FLOAT16, np.float16
+        elif dt == mx.float32:
+            dtype_code, np_dtype = DTYPE_FLOAT32, np.float32
+        elif dt == mx.int32:
+            dtype_code, np_dtype = DTYPE_INT32, np.int32
+        else:
+            y_sum, ov = self.all_sum_overlapped_mlx(
+                x.astype(mx.float32), overlap_gpu=overlap_gpu, use_onesided_pair=use_onesided_pair
+            )
+            return y_sum.astype(dt), ov
+
+        # 1. Materialize x_c so its UMA pointer is ready for RDMA DMA
+        x_c = mx.contiguous(x)
+        mx.eval(x_c)
+        # 2. Enqueue independent GPU work (`overlap_gpu`, e.g. shared_experts) onto Metal 4 command queue
+        #    BEFORE entering the blocking TB5 RDMA transfer so GPU & RDMA run 100% concurrently!
+        if overlap_gpu is not None:
+            mx.async_eval(overlap_gpu)
+            self.overlapped_collectives_count += 1
+
+        n_elems = int(x_c.size)
+        if n_elems == 0:
+            return x_c, overlap_gpu
+
+        u8 = mx.view(x_c, mx.uint8)
+        mv = memoryview(u8)
+        in_ptr = ctypes.addressof(ctypes.c_uint8.from_buffer(mv))
+        n_bytes = int(u8.size)
+        out_np = self._get_staging_buf(n_elems, dtype_code, np_dtype)
+
+        peer_2n = 1 - self._rank
+        can_onesided = (
+            use_onesided_pair
+            and self._onesided_hw_verified
+            and self._world_size == 2
+            and self._onesided_slot_bytes >= (n_bytes + 16)
+            and self._peer_ring_rkeys.get(peer_2n, 0) != 0
+        )
+        if can_onesided:
+            loc_u8 = np.ctypeslib.as_array(ctypes.cast(in_ptr, ctypes.POINTER(ctypes.c_uint8)), shape=(n_bytes,))
+            peer_u8 = self.onesided_exchange_pair_raw(peer_2n, loc_u8)
+            loc_typed = loc_u8.view(np_dtype)
+            peer_typed = peer_u8.view(np_dtype)
+            inputs = [loc_typed, peer_typed] if self._rank == 0 else [peer_typed, loc_typed]
+            mesh_reduce_local(inputs, out_np, dtype_code=dtype_code, hierarchical=True)
+        else:
+            self.all_sum_raw(in_ptr, int(out_np.ctypes.data), n_elems, dtype_code)
+
+        if dtype_code == DTYPE_BFLOAT16:
+            y_red = mx.view(mx.array(out_np), mx.bfloat16).reshape(x.shape)
+        else:
+            y_red = mx.array(out_np).reshape(x.shape)
+        return y_red, overlap_gpu
 
     def close(self) -> None:
         if getattr(self, "_handle", None) and self._handle.value:

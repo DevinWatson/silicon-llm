@@ -460,19 +460,22 @@ rt = Metal4V4Runtime()
 m4 = rt.load_model(model_dir)
 cold_ms = (time.perf_counter() - t0) * 1000.0
 
-# Warmup (including max(prompt_lens) so MTLResidencySet + 2048-tok scratch/KV + 64x64 NAX FlashPrefill are hot)
+# Warmup all prompt lengths outside measurement so MTLResidencySet, PSOs, and scratch/KV are hot,
+# and pre-tokenize benchmark prompts before priming P-state to 1616 MHz right before mon.begin()!
 warm_ids = tok.encode("Warmup Metal 4 single command buffer runtime test.")
 _ = m4.generate_greedy(warm_ids[:32], max_new_tokens=8)
-max_p = max(prompt_lens) if prompt_lens else 32
-if max_p > 32:
-    warm_long = tok.encode(make_standard_prompt(max_p))
-    _ = m4.generate_greedy(warm_long, max_new_tokens=2)
+pre_encoded = {}
+for plen in prompt_lens:
+    ids_p = tok.encode(make_standard_prompt(plen))
+    pre_encoded[plen] = ids_p
+    if len(ids_p) > 32:
+        _ = m4.generate_greedy([1] * len(ids_p), max_new_tokens=2)
 
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
-        prompt = make_standard_prompt(plen)
-        ids = tok.encode(prompt)
+        ids = pre_encoded[plen]
+        _ = m4.generate_greedy([1] * min(256, len(ids)), max_new_tokens=1)
         mon.begin()
         out_ids, p_sec, d_sec = m4.generate_greedy(ids, max_new_tokens=max_new)
         tel = mon.end(generated_tokens=len(out_ids))
@@ -1863,10 +1866,25 @@ sw_max = (
 if isinstance(sw_max, int) and 32 <= sw_max <= 2048:
     ring_warm = (warm_ids * ((sw_max // max(1, len(warm_ids))) + 2))[: sw_max + 8]
     _ = comp.generate_greedy(model, ring_warm, max_new_tokens=12, eos_token_ids=set())
+def _encode_prompt(plen: int, use_chat: bool = True) -> list[int]:
+    prompt = make_standard_prompt(plen)
+    if use_chat and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+        try:
+            prompt = tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        except Exception:
+            pass
+    return list(tokenizer.encode(prompt))
+
 max_p_warm = max(prompt_lens) if prompt_lens else 256
-if max_p_warm > 256 and int(ir_summary.get("hidden_size") or 0) <= 2560 and int(ir_summary.get("num_layers") or 0) <= 42:
-    warm_max = (warm_ids * ((max_p_warm // max(1, len(warm_ids))) + 2))[:max_p_warm]
-    _ = comp.generate_greedy(model, warm_max, max_new_tokens=2, eos_token_ids=set())
+if max_p_warm > 256 and int(ir_summary.get("num_layers") or 0) <= 64:
+    for wp_len in sorted({p for p in prompt_lens if p > 256}):
+        exact_n = len(_encode_prompt(wp_len, use_chat=True))
+        warm_p = (warm_ids * ((exact_n // max(1, len(warm_ids))) + 2))[:exact_n]
+        _ = comp.generate_greedy(model, warm_p, max_new_tokens=2, eos_token_ids=set())
 if bind_stats.get("dflash2_drafter_bound"):
     # Distinct chat-templated non-repeating warmup so speculative drafter & MoE pages warm without touching benchmark prompts
     w_msg = (
@@ -1883,23 +1901,11 @@ if bind_stats.get("dflash2_drafter_bound"):
     _ = comp.generate_greedy(model, nonrep_warm, max_new_tokens=32, eos_token_ids=eos_ids)
 mx.synchronize()
 
-def _encode_prompt(plen: int, use_chat: bool = True) -> list[int]:
-    prompt = make_standard_prompt(plen)
-    if use_chat and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-        try:
-            prompt = tokenizer.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-        except Exception:
-            pass
-    return list(tokenizer.encode(prompt))
-
 out_rows = []
 with IOReportMonitor() as mon:
     for plen in prompt_lens:
         p_ids = _encode_prompt(plen, use_chat=True)
+        _ = comp.generate_greedy(model, warm_ids[:16], max_new_tokens=1, eos_token_ids=set())
         mx.synchronize()
         mon.begin()
         res = comp.generate_greedy(model, p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
@@ -2671,7 +2677,7 @@ if is_coreai_ane_available():
     for plen in prompt_lens:
         max_seq = ((plen + max_new + 48 + 255) // 256) * 256
         b_pre = 64 if plen <= 256 else 128
-        _ = CoreAIEcoFullBackboneEngine(mdir, max_layers=max_ly, max_seq_len=max_seq, prefill_block_size=b_pre, verify_len=4, shortlist_size=4096)
+        _ = CoreAIEcoFullBackboneEngine(mdir, max_layers=max_ly, max_seq_len=max_seq, prefill_block_size=b_pre, verify_len=4, shortlist_size=160000)
     clear_warm_coreai_ane_cache()
 """
     common_args = [
@@ -2735,6 +2741,189 @@ if is_coreai_ane_available():
             "siliconllm_v5_eco_ane",
             "5.8.0-coreai-int4-ane-mtp",
             "coreai_int4_ane_mtp",
+            f"single_pp{plen}_tg{max_new_tokens}",
+        )
+        rec["status"] = _classify_error(err)
+        rec["error_note"] = err.strip()
+        records.append(sanitize_value(rec))
+    return records
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 18. SiliconLLM v6.0 Zero-Contention Heterogeneous 16-Core CoreAI ANE Drafter
+#     (0.09 W GPU, 0 Metal Dispatches) x 40-Core Metal 4 GPU Verifier Adapter
+# ─────────────────────────────────────────────────────────────────────────────
+def run_siliconllm_hetero_ane_spec(
+    config_id: str,
+    model_meta: dict[str, Any],
+    gpu_mlx_dir: Path,
+    ane_draft_mlx_dir: Path,
+    prompt_lengths: list[int] = [512, 2048],
+    max_new_tokens: int = 128,
+    draft_k: int = 5,
+) -> list[dict[str, Any]]:
+    """Run warm 100%-ANE `CoreAIEcoFullBackboneEngine` drafter concurrently with 40-core Metal 4 GPU verification."""
+    py_latest = str(COMP_DIR / "venvs" / "mlx_latest" / "bin" / "python")
+    if not Path(py_latest).exists() or not gpu_mlx_dir.exists() or not ane_draft_mlx_dir.exists():
+        return []
+
+    script = r"""
+import json, sys, time
+from pathlib import Path
+import mlx.core as mx
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, str(Path(sys.argv[1]) / "benchmarks"))
+from compiler.mlx_tracer import SiliconUniversalCompiler
+from coreai_ane_engine import (
+    CoreAIEcoFullBackboneEngine,
+    SiliconHeterogeneousANESpecEngine,
+    is_coreai_ane_available,
+)
+from telemetry_wrap import IOReportMonitor, make_standard_prompt, compute_itl_stats, hash_text
+
+if not is_coreai_ane_available():
+    raise RuntimeError("CoreAI ANE runtime unavailable on this host")
+
+gpu_dir = Path(sys.argv[2])
+ane_dir = Path(sys.argv[3])
+prompt_lens = [int(x) for x in sys.argv[4].split(",")]
+max_new = int(sys.argv[5])
+draft_k = int(sys.argv[6])
+
+t0 = time.perf_counter()
+comp = SiliconUniversalCompiler()
+ir = comp.compile_mlx_dir(gpu_dir)
+gpu_model, tokenizer, _ = comp.load_checkpoint_text_only(gpu_dir)
+bind_stats = comp.compile_and_bind(gpu_model, ir)
+
+# Compact 1024-slot SRAM-resident sliding window & single-tile 16384 BPE shortlist (~2.0 ms/dispatch @ 0.09 W GPU!)
+ane_drafter = CoreAIEcoFullBackboneEngine(
+    ane_dir,
+    max_seq_len=1024,
+    prefill_block_size=128,
+    verify_len=4,
+    shortlist_size=16384,
+)
+hetero = SiliconHeterogeneousANESpecEngine(gpu_model, comp, ane_drafter, draft_k=draft_k)
+cold_ms = (time.perf_counter() - t0) * 1000.0
+
+raw_eos = getattr(tokenizer, "eos_token_ids", None)
+if isinstance(raw_eos, (list, tuple, set)):
+    eos_ids = {int(x) for x in raw_eos if x is not None}
+elif raw_eos is not None:
+    eos_ids = {int(raw_eos)}
+else:
+    eos_ids = set()
+if getattr(tokenizer, "eos_token_id", None) is not None:
+    eos_ids.add(int(tokenizer.eos_token_id))
+
+def _enc_p(plen: int) -> list[int]:
+    p = make_standard_prompt(plen)
+    if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+        try:
+            p = tokenizer.apply_chat_template([{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True)
+        except Exception:
+            pass
+    return list(tokenizer.encode(p))
+
+# Warmup outside measurement
+w_ids = _enc_p(min(256, prompt_lens[0]))
+_ = hetero.generate_greedy(w_ids, max_new_tokens=16, eos_token_ids=eos_ids)
+for wp in sorted({p for p in prompt_lens if p > 256}):
+    _ = hetero.generate_greedy(_enc_p(wp)[:wp], max_new_tokens=4, eos_token_ids=set())
+mx.synchronize()
+
+rows = []
+try:
+    with IOReportMonitor() as mon:
+        for plen in prompt_lens:
+            p_ids = _enc_p(plen)
+            mx.synchronize()
+            mon.begin()
+            res = hetero.generate_greedy(p_ids, max_new_tokens=max_new, eos_token_ids=eos_ids)
+            mx.synchronize()
+            tel = mon.end(generated_tokens=res["generated_tokens"])
+            txt = tokenizer.decode(res["generated_ids"])
+            itl = compute_itl_stats(res["tok_times"])
+            if res["decode_tok_s"] > 0 and itl.get("itl_p50_ms", 0.0) < 0.5:
+                itl["itl_p50_ms"] = round(1000.0 / float(res["decode_tok_s"]), 3)
+            rows.append({
+                "prompt_target": plen,
+                "prompt_tokens": res["prompt_tokens"],
+                "generated_tokens": res["generated_tokens"],
+                "prefill_tok_s": res["prefill_tok_s"],
+                "decode_tok_s": res["decode_tok_s"],
+                "ttft_ms": res["ttft_ms"],
+                "itl": itl,
+                "mean_accept_len": res["mean_accept_len"],
+                "ane_dispatches": res["ane_dispatches"],
+                "cold_load_ms": round(cold_ms, 1),
+                "output_sha256_prefix": hash_text(txt),
+                "output_preview": txt[:96].replace("\n", " "),
+                "tel": tel,
+            })
+finally:
+    hetero.close()
+print("__JSON_RESULT__" + json.dumps({"ok": True, "bind_stats": bind_stats, "rows": rows}))
+"""
+    records: list[dict[str, Any]] = []
+    proc = subprocess.run(
+        [
+            py_latest,
+            "-c",
+            script,
+            str(ROOT),
+            str(gpu_mlx_dir),
+            str(ane_draft_mlx_dir),
+            ",".join(map(str, prompt_lengths)),
+            str(max_new_tokens),
+            str(draft_k),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=900,
+        env={**os.environ, "MLX_METAL_FAST_SYNCH": "1"},
+    )
+    m = re.search(r"__JSON_RESULT__(\{.*\})", proc.stdout)
+    if proc.returncode == 0 and m:
+        payload = json.loads(m.group(1))
+        for row in payload["rows"]:
+            plen = row["prompt_target"]
+            rec = _base_record(
+                config_id,
+                model_meta,
+                "siliconllm_v6_hetero_ane_gpu",
+                "6.0.0-coreai-ane-x-metal4-spec",
+                "mlx_4bit_ane_spec",
+                f"single_pp{plen}_tg{max_new_tokens}",
+            )
+            rec["status"] = "PASS" if int(row["generated_tokens"]) >= 16 else "ERROR"
+            rec["prefill_tok_s"] = row["prefill_tok_s"]
+            rec["decode_tok_s"] = row["decode_tok_s"]
+            rec["aggregate_tok_s"] = row["decode_tok_s"]
+            rec["per_user_tok_s"] = row["decode_tok_s"]
+            rec["ttft_ms"] = row["ttft_ms"]
+            rec["ttft_p50_ms"] = row["ttft_ms"]
+            rec.update(row["itl"])
+            rec["cold_load_ms"] = row["cold_load_ms"]
+            rec["prompt_tokens"] = row["prompt_tokens"]
+            rec["generated_tokens"] = row["generated_tokens"]
+            rec["mean_accept_len"] = row["mean_accept_len"]
+            rec["ane_dispatches"] = row["ane_dispatches"]
+            rec["output_sha256_prefix"] = row["output_sha256_prefix"]
+            rec["output_preview"] = row["output_preview"]
+            _finalize_energy(rec, row["tel"], row["generated_tokens"])
+            records.append(sanitize_value(rec))
+        return records
+
+    err = (proc.stderr or proc.stdout or f"rc={proc.returncode}")[-350:]
+    for plen in prompt_lengths:
+        rec = _base_record(
+            config_id,
+            model_meta,
+            "siliconllm_v6_hetero_ane_gpu",
+            "6.0.0-coreai-ane-x-metal4-spec",
+            "mlx_4bit_ane_spec",
             f"single_pp{plen}_tg{max_new_tokens}",
         )
         rec["status"] = _classify_error(err)

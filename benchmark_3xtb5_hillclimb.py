@@ -1,4 +1,4 @@
-"""3x 80 Gbps Thunderbolt 5 RDMA (240 Gbps) Dual-Node M5 Max Sovereign Cluster Benchmark.
+"""3x 80 Gbps Thunderbolt 5 RDMA (240 Gbps) Dual-Node M5 Max Cluster Benchmark.
 
 Evaluates the complete hill-climb across 2x Apple Mac Studio (M5 Max, 40-core Metal 4 GPU + NAX,
 128 GiB 614 GB/s UMA each = 256 GiB combined UMA, 1,228 GB/s aggregate DRAM) connected via
@@ -109,10 +109,31 @@ ROOFLINE_CASES = [
 
 
 def _enable_metal_wired_residency() -> None:
-    """Pin Metal buffers in Apple Silicon Unified Memory residency sets (>64 GiB/node)."""
+    """Pin Metal buffers in Apple Silicon Unified Memory residency sets while honoring co-resident services."""
+    import psutil
+
     max_ws = int(mx.device_info().get("max_recommended_working_set_size", 0))
-    if max_ws > 0 and hasattr(mx, "set_wired_limit"):
-        mx.set_wired_limit(max_ws)
+    vm = psutil.virtual_memory()
+    # Leave >=14 GiB OS/UI reserve above already-wired & active co-resident processes
+    my_pid = os.getpid()
+    other_rss = 0
+    for p in psutil.process_iter(["pid", "memory_info"]):
+        try:
+            if p.info["pid"] != my_pid and p.info["memory_info"] is not None:
+                rss = int(p.info["memory_info"].rss)
+                if rss >= int(1024 * 1024**2):  # >=1 GiB co-resident services
+                    other_rss += rss
+        except Exception:
+            pass
+    safe_cap = max(int(16 * 1024**3), int(vm.total) - other_rss - int(18 * 1024**3))
+    target = min(max_ws, safe_cap) if max_ws > 0 else safe_cap
+    if hasattr(mx, "set_cache_limit") and other_rss >= int(16 * 1024**3):
+        mx.set_cache_limit(int(256 * 1024**2))
+    if target > 0 and hasattr(mx, "set_wired_limit"):
+        try:
+            mx.set_wired_limit(target)
+        except Exception:
+            pass
 
 
 def _free_all() -> None:

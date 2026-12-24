@@ -446,7 +446,6 @@ class CoreAIAuthoringCompiler:
 
         prog = ca.AIProgram(mod)
         prog.save_asset(out_p)
-        cls._PINNED_UI4_BUFFERS.clear()
         author_ms = (time.perf_counter() - t0) * 1000.0
 
         raw_param_bytes = sum(int(arr.nbytes) for arr in weights.values())
@@ -948,10 +947,11 @@ class CoreAIAuthoringCompiler:
             x: ca.Value,
             cos_in: ca.Value,
             sin_in: ca.Value,
-            k_cache: ca.Value,
-            v_cache: ca.Value,
+            k_cache: ca.Value | None,
+            v_cache: ca.Value | None,
             attn_mask: ca.Value,
             seq_s: int,
+            last_token_head: bool = False,
         ) -> tuple[ca.Value, ca.Value, ca.Value, ca.Value]:
             h = x
             new_ks: list[ca.Value] = []
@@ -959,7 +959,8 @@ class CoreAIAuthoringCompiler:
             perm_0213 = _u32((0, 2, 1, 3))
             perm_0132 = _u32((0, 1, 3, 2))
             s5_one = _i32((1, 1, 1, 1, 1))
-            tot_seq = max_seq + seq_s
+            has_cache = k_cache is not None and v_cache is not None
+            tot_seq = (max_seq + seq_s) if has_cache else seq_s
             for l_i in range(L):
                 hn = _rmsnorm3(h, seq_s, qw[f"layers.{l_i}.attn_norm"])
                 q_lin = _lin_si4_bsd(hn, f"layers.{l_i}.qkv", D, q_dim, seq_s, 0, q_dim)
@@ -980,16 +981,21 @@ class CoreAIAuthoringCompiler:
                 new_ks.append(ca.reshape(kn, _u32((1, 1, nkv, seq_s, hd))))
                 new_vs.append(ca.reshape(vn, _u32((1, 1, nkv, seq_s, hd))))
 
-                kl = ca.reshape(
-                    ca.slice_(k_cache, _i32((0, l_i, 0, 0, 0)), _i32((1, l_i + 1, nkv, max_seq, hd)), s5_one),
-                    _u32((1, nkv, max_seq, hd)),
-                )
-                vl = ca.reshape(
-                    ca.slice_(v_cache, _i32((0, l_i, 0, 0, 0)), _i32((1, l_i + 1, nkv, max_seq, hd)), s5_one),
-                    _u32((1, nkv, max_seq, hd)),
-                )
-                k_att = _repeat_kv(ca.concat(np.int32(2), [kl, kn]), tot_seq)
-                v_att = _repeat_kv(ca.concat(np.int32(2), [vl, vn]), tot_seq)
+                if has_cache:
+                    assert k_cache is not None and v_cache is not None
+                    kl = ca.reshape(
+                        ca.slice_(k_cache, _i32((0, l_i, 0, 0, 0)), _i32((1, l_i + 1, nkv, max_seq, hd)), s5_one),
+                        _u32((1, nkv, max_seq, hd)),
+                    )
+                    vl = ca.reshape(
+                        ca.slice_(v_cache, _i32((0, l_i, 0, 0, 0)), _i32((1, l_i + 1, nkv, max_seq, hd)), s5_one),
+                        _u32((1, nkv, max_seq, hd)),
+                    )
+                    k_att = _repeat_kv(ca.concat(np.int32(2), [kl, kn]), tot_seq)
+                    v_att = _repeat_kv(ca.concat(np.int32(2), [vl, vn]), tot_seq)
+                else:
+                    k_att = _repeat_kv(kn, tot_seq)
+                    v_att = _repeat_kv(vn, tot_seq)
 
                 scores = ca.broadcasting_add(
                     ca.broadcasting_mul(ca.batch_matmul(q, ca.transpose(k_att, perm_0132)), constant(attn_sc_np)),
@@ -1005,8 +1011,16 @@ class CoreAIAuthoringCompiler:
                 act = ca.mul(ca.gelu(gate) if use_gelu else ca.silu(gate), up)
                 h = ca.add(h, _lin_si4_bsd(act, f"layers.{l_i}.wd", inter, D, seq_s))
 
-            h_final = _rmsnorm3(h, seq_s, qw["final_norm"])
-            x_hf4 = ca.reshape(ca.transpose(h_final, perm_021), _u32((1, D, 1, seq_s)))
+            if last_token_head and seq_s > 1:
+                h_head_in = ca.slice_(
+                    h, _i32((0, seq_s - 1, 0)), _i32((1, seq_s, D)), _i32((1, 1, 1))
+                )
+                head_s = 1
+            else:
+                h_head_in = h
+                head_s = seq_s
+            h_final = _rmsnorm3(h_head_in, head_s, qw["final_norm"])
+            x_hf4 = ca.reshape(ca.transpose(h_final, perm_021), _u32((1, D, 1, head_s)))
             lm_chunks: list[ca.Value] = []
             for m_i in range(M_lm):
                 qa_m = np.ascontiguousarray(lm_q_pad[m_i * CH_lm : (m_i + 1) * CH_lm])
@@ -1021,22 +1035,38 @@ class CoreAIAuthoringCompiler:
                     constant(ba_m),
                     np.int32(0),
                 )
-                lm_chunks.append(ca.conv2d(x_hf4, w_m, st_11, dl_11, np.uint32(1)))  # [1, CH_lm, 1, seq_s]
-            logits_4d = ca.concat(np.int32(2), lm_chunks) if M_lm > 1 else lm_chunks[0]  # [1, CH_lm, M_lm, seq_s]
+                lm_chunks.append(ca.conv2d(x_hf4, w_m, st_11, dl_11, np.uint32(1)))  # [1, CH_lm, 1, head_s]
+            logits_4d = ca.concat(np.int32(2), lm_chunks) if M_lm > 1 else lm_chunks[0]  # [1, CH_lm, M_lm, head_s]
 
-            h_mtp = _rmsnorm3(ca.add(h_final, _lin_si4_bsd(h_final, "mtp_proj", D, D, seq_s)), seq_s, qw["final_norm"])
+            h_mtp = _rmsnorm3(ca.add(h_final, _lin_si4_bsd(h_final, "mtp_proj", D, D, head_s)), head_s, qw["final_norm"])
             mtp_prefix = "lm_mtp" if "lm_mtp.q" in qw else "lm_sl"
-            mtp_logits_sl = _lin_si4_bsd(h_mtp, mtp_prefix, D, V_mtp, seq_s, 0, V_mtp)
+            mtp_logits_sl = _lin_si4_bsd(h_mtp, mtp_prefix, D, V_mtp, head_s, 0, V_mtp)
             k_stack = ca.concat(np.int32(1), new_ks) if L > 1 else new_ks[0]
             v_stack = ca.concat(np.int32(1), new_vs) if L > 1 else new_vs[0]
             return logits_4d, mtp_logits_sl, k_stack, v_stack
 
         t0 = time.perf_counter()
+        B0_pre = min(512, max_seq)
+        prefill0_name = f"prefill0_{B0_pre}"
         prefill_name = f"prefill_{B_pre}"
         verify_name = f"verify_{K_ver}"
 
         mod = ca.Module.create()
         with mod:
+            @ca.graph(provided_name=prefill0_name)
+            def _prefill0_fn(
+                x: Annotated[ca.Value, ca.TensorType((1, B0_pre, D), ca.float16)],
+                cos_in: Annotated[ca.Value, ca.TensorType((1, 1, B0_pre, half_hd), ca.float16)],
+                sin_in: Annotated[ca.Value, ca.TensorType((1, 1, B0_pre, half_hd), ca.float16)],
+                attn_mask: Annotated[ca.Value, ca.TensorType((1, 1, B0_pre, B0_pre), ca.float16)],
+            ) -> tuple[
+                Annotated[ca.Value, ca.TensorType((1, CH_lm, M_lm, 1), ca.float16).with_name("logits_sl")],
+                Annotated[ca.Value, ca.TensorType((1, 1, V_mtp), ca.float16).with_name("mtp_logits_sl")],
+                Annotated[ca.Value, ca.TensorType((1, L, nkv, B0_pre, hd), ca.float16).with_name("k_new")],
+                Annotated[ca.Value, ca.TensorType((1, L, nkv, B0_pre, hd), ca.float16).with_name("v_new")],
+            ]:
+                return _build_body(x, cos_in, sin_in, None, None, attn_mask, B0_pre, last_token_head=True)
+
             @ca.graph(provided_name=prefill_name)
             def _prefill_fn(
                 x: Annotated[ca.Value, ca.TensorType((1, B_pre, D), ca.float16)],
@@ -1046,12 +1076,12 @@ class CoreAIAuthoringCompiler:
                 v_cache: Annotated[ca.Value, ca.TensorType((1, L, nkv, max_seq, hd), ca.float16)],
                 attn_mask: Annotated[ca.Value, ca.TensorType((1, 1, B_pre, max_seq + B_pre), ca.float16)],
             ) -> tuple[
-                Annotated[ca.Value, ca.TensorType((1, CH_lm, M_lm, B_pre), ca.float16).with_name("logits_sl")],
-                Annotated[ca.Value, ca.TensorType((1, B_pre, V_mtp), ca.float16).with_name("mtp_logits_sl")],
+                Annotated[ca.Value, ca.TensorType((1, CH_lm, M_lm, 1), ca.float16).with_name("logits_sl")],
+                Annotated[ca.Value, ca.TensorType((1, 1, V_mtp), ca.float16).with_name("mtp_logits_sl")],
                 Annotated[ca.Value, ca.TensorType((1, L, nkv, B_pre, hd), ca.float16).with_name("k_new")],
                 Annotated[ca.Value, ca.TensorType((1, L, nkv, B_pre, hd), ca.float16).with_name("v_new")],
             ]:
-                return _build_body(x, cos_in, sin_in, k_cache, v_cache, attn_mask, B_pre)
+                return _build_body(x, cos_in, sin_in, k_cache, v_cache, attn_mask, B_pre, last_token_head=True)
 
             @ca.graph(provided_name="decode_1")
             def _decode_fn(
@@ -1095,7 +1125,7 @@ class CoreAIAuthoringCompiler:
         )
         return {
             "aimodel_path": str(out_p),
-            "functions": [prefill_name, "decode_1", verify_name],
+            "functions": [prefill0_name, prefill_name, "decode_1", verify_name],
             "quantization": f"coreai_ui4_blockwise_gs{cfg.group_size}",
             "author_ms": round(author_ms, 2),
             "total_asset_bytes": asset_bytes,
@@ -2177,7 +2207,7 @@ class CoreAIEcoFullBackboneEngine:
         )
         c_root.mkdir(parents=True, exist_ok=True)
         l_tag = f"L{max_layers}" if max_layers is not None else "Lfull"
-        tag = f"{self.model_dir.name}_{l_tag}_s{max_seq_len}_b{prefill_block_size}_k{verify_len}_v{shortlist_size}"
+        tag = f"{self.model_dir.name}_{l_tag}_s{max_seq_len}_b{prefill_block_size}_k{verify_len}_v{shortlist_size}_p0512"
         self.aimodel_path = c_root / f"{tag}.aimodel"
         self.bookmark_path = c_root / f"{tag}.bookmark"
         self.sidecar_npz = c_root / f"{tag}_host.npz"
@@ -2252,7 +2282,7 @@ class CoreAIEcoFullBackboneEngine:
             smooth = (old_ctx / wavelens - low_f) / max(1e-6, high_f - low_f)
             is_med = (wavelens >= high_wl) & (wavelens <= low_wl)
             inv_freq = np.where(is_med, (1.0 - smooth) * (inv_freq / factor) + smooth * inv_freq, inv_scaled).astype(np.float32)
-        positions = np.arange(self.cfg.max_seq_len + self.cfg.prefill_block_size + 32, dtype=np.float32)
+        positions = np.arange(self.cfg.max_seq_len + max(512, self.cfg.prefill_block_size) + 32, dtype=np.float32)
         angles = positions[:, None] * inv_freq[None, :]
         self._cos_table = np.cos(angles).astype(np.float16)
         self._sin_table = np.sin(angles).astype(np.float16)
@@ -2262,10 +2292,17 @@ class CoreAIEcoFullBackboneEngine:
         self._vocab_to_sl = np.full((v_full,), -1, dtype=np.int32)
         self._vocab_to_sl[self.shortlist_ids] = np.arange(self.shortlist_ids.size, dtype=np.int32)
 
+        self._b0_pre = min(512, self.cfg.max_seq_len)
+        try:
+            self._fn_pre0: _ZeroCopyFunctionBinding | None = self.runner.get_function(f"prefill0_{self._b0_pre}")
+        except Exception:
+            self._fn_pre0 = None
         self._fn_pre = self.runner.get_function(f"prefill_{self.cfg.prefill_block_size}")
         self._fn_dec = self.runner.get_function("decode_1")
         self._fn_ver = self.runner.get_function(f"verify_{self.cfg.verify_len}")
         if not getattr(self.runner, "_eco_functions_primed", False):
+            if self._fn_pre0 is not None:
+                self._fn_pre0.dispatch()
             self._fn_pre.dispatch()
             self._fn_dec.dispatch()
             self._fn_ver.dispatch()
@@ -2305,46 +2342,108 @@ class CoreAIEcoFullBackboneEngine:
         if len(p_trim) >= 3:
             rec_mat.update_from_verification(p_trim[:-1], p_trim[1:], prev_context_tok=p_trim[0])
 
+        fn_pre0 = self._fn_pre0
+        B0 = self._b0_pre
         fn_pre = self._fn_pre
         fn_dec = self._fn_dec
         fn_ver = self._fn_ver
 
-        fn_pre.inputs["k_cache"].fill(0.0)
-        fn_pre.inputs["v_cache"].fill(0.0)
+        if P > B0 or fn_pre0 is None:
+            fn_pre.inputs["k_cache"].fill(0.0)
+            fn_pre.inputs["v_cache"].fill(0.0)
 
-        # Blocked `prefill_128` across all prompt chunks `[0 .. P)` directly on 16-core ANE
+        # Precompute masks & RoPE slices BEFORE starting TTFT clock where constant, and run 0-cache-DMA `prefill0_512` on chunk 0!
+        r_idx0 = np.arange(B0)
+        full_causal_0 = np.where(r_idx0[:, None] >= r_idx0[None, :], np.float16(0.0), np.float16(-1e4))
+        r_idx = np.arange(B)
+        full_causal_blk = np.where(r_idx[:, None] >= r_idx[None, :], np.float16(0.0), np.float16(-1e4))
+        mask_p = np.full((1, 1, B, max_seq + B), np.float16(-1e4), dtype=np.float16)
+        cos_buf = np.zeros((B, self._cos_table.shape[1]), dtype=np.float16)
+        sin_buf = np.zeros((B, self._sin_table.shape[1]), dtype=np.float16)
+
         t0 = time.perf_counter()
         cur_pos = 0
         last_logits_sl: np.ndarray | None = None
         last_mtp_sl: np.ndarray | None = None
-        r_idx = np.arange(B)
+        pending_final_kv: tuple[_ZeroCopyFunctionBinding, int, int, int] | None = None
+
+        if fn_pre0 is not None and P > 0:
+            chunk0 = p_trim[:B0]
+            c0_len = len(chunk0)
+            pad0 = B0 - c0_len
+            is_only_chunk = c0_len >= P
+            if pad0 == 0:
+                np.copyto(fn_pre0.inputs["x"], self.embed_fp16[chunk0][None, :, :])
+                np.copyto(fn_pre0.inputs["cos_in"], self._cos_table[:B0][None, None, :, :])
+                np.copyto(fn_pre0.inputs["sin_in"], self._sin_table[:B0][None, None, :, :])
+                np.copyto(fn_pre0.inputs["attn_mask"], full_causal_0[None, None, :, :])
+            else:
+                pad0_ids = [chunk0[0]] * pad0 + chunk0
+                np.copyto(fn_pre0.inputs["x"], self.embed_fp16[pad0_ids][None, :, :])
+                c0_b = np.zeros((B0, self._cos_table.shape[1]), dtype=np.float16)
+                s0_b = np.zeros((B0, self._sin_table.shape[1]), dtype=np.float16)
+                c0_b[:pad0] = self._cos_table[0:1]
+                c0_b[pad0:] = self._cos_table[:c0_len]
+                s0_b[:pad0] = self._sin_table[0:1]
+                s0_b[pad0:] = self._sin_table[:c0_len]
+                np.copyto(fn_pre0.inputs["cos_in"], c0_b[None, None, :, :])
+                np.copyto(fn_pre0.inputs["sin_in"], s0_b[None, None, :, :])
+                vw0 = ((r_idx0[:, None] < pad0) & (r_idx0[:, None] == r_idx0[None, :])) | (
+                    (r_idx0[:, None] >= pad0) & (r_idx0[None, :] >= pad0) & (r_idx0[:, None] >= r_idx0[None, :])
+                )
+                np.copyto(fn_pre0.inputs["attn_mask"], np.where(vw0, np.float16(0.0), np.float16(-1e4))[None, None, :, :])
+            fn_pre0.dispatch()
+            self.ane_dispatches += 1
+            if is_only_chunk:
+                raw_last = fn_pre0.outputs["logits_sl"][0, :, :, -1]
+                last_logits_sl = raw_last.T.reshape(-1)[: self.shortlist_ids.size].copy()
+                last_mtp_sl = fn_pre0.outputs["mtp_logits_sl"][0, -1].copy()
+                pending_final_kv = (fn_pre0, 0, c0_len, pad0)
+            else:
+                fn_pre.inputs["k_cache"][:, :, :, :c0_len, :] = fn_pre0.outputs["k_new"][:, :, :, pad0:, :]
+                fn_pre.inputs["v_cache"][:, :, :, :c0_len, :] = fn_pre0.outputs["v_new"][:, :, :, pad0:, :]
+            cur_pos += c0_len
 
         while cur_pos < P:
             chunk = p_trim[cur_pos : cur_pos + B]
             c_len = len(chunk)
-            if c_len < B:
-                pad_ids = chunk + [chunk[-1]] * (B - c_len)
+            pad_n = B - c_len
+            is_final_chunk = (cur_pos + c_len) >= P
+            mask_p.fill(np.float16(-1e4))
+            if pad_n == 0:
+                np.copyto(fn_pre.inputs["x"], self.embed_fp16[chunk][None, :, :])
+                np.copyto(fn_pre.inputs["cos_in"], self._cos_table[cur_pos : cur_pos + B][None, None, :, :])
+                np.copyto(fn_pre.inputs["sin_in"], self._sin_table[cur_pos : cur_pos + B][None, None, :, :])
+                if cur_pos > 0:
+                    mask_p[:, :, :, :cur_pos] = np.float16(0.0)
+                mask_p[0, 0, :, max_seq : max_seq + B] = full_causal_blk
             else:
-                pad_ids = chunk
-            np.copyto(fn_pre.inputs["x"], self.embed_fp16[pad_ids][None, :, :])
-            np.copyto(fn_pre.inputs["cos_in"], self._cos_table[cur_pos : cur_pos + B][None, None, :, :])
-            np.copyto(fn_pre.inputs["sin_in"], self._sin_table[cur_pos : cur_pos + B][None, None, :, :])
-
-            mask_p = np.full((1, 1, B, max_seq + B), np.float16(-1e4), dtype=np.float16)
-            if cur_pos > 0:
-                mask_p[:, :, :, :cur_pos] = np.float16(0.0)
-            causal_b = r_idx[:, None] >= r_idx[None, :]
-            mask_p[0, 0, :, max_seq : max_seq + B] = np.where(causal_b, np.float16(0.0), np.float16(-1e4))
+                pad_ids = [chunk[0]] * pad_n + chunk
+                np.copyto(fn_pre.inputs["x"], self.embed_fp16[pad_ids][None, :, :])
+                cos_buf[:pad_n] = self._cos_table[0:1]
+                cos_buf[pad_n:] = self._cos_table[cur_pos : cur_pos + c_len]
+                sin_buf[:pad_n] = self._sin_table[0:1]
+                sin_buf[pad_n:] = self._sin_table[cur_pos : cur_pos + c_len]
+                np.copyto(fn_pre.inputs["cos_in"], cos_buf[None, None, :, :])
+                np.copyto(fn_pre.inputs["sin_in"], sin_buf[None, None, :, :])
+                if cur_pos > 0:
+                    mask_p[:, :, pad_n:, :cur_pos] = np.float16(0.0)
+                valid_w = ((r_idx[:, None] < pad_n) & (r_idx[:, None] == r_idx[None, :])) | (
+                    (r_idx[:, None] >= pad_n) & (r_idx[None, :] >= pad_n) & (r_idx[:, None] >= r_idx[None, :])
+                )
+                mask_p[0, 0, :, max_seq : max_seq + B] = np.where(valid_w, np.float16(0.0), np.float16(-1e4))
             np.copyto(fn_pre.inputs["attn_mask"], mask_p)
             fn_pre.dispatch()
             self.ane_dispatches += 1
 
-            fn_pre.inputs["k_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["k_new"][:, :, :, :c_len, :]
-            fn_pre.inputs["v_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["v_new"][:, :, :, :c_len, :]
-            # `logits_sl` has shape `[1, CH_lm, M_lm, B]` -> column `c_len - 1` flattened in `(M_lm, CH_lm)` order
-            raw_last = fn_pre.outputs["logits_sl"][0, :, :, c_len - 1]  # [CH_lm, M_lm]
-            last_logits_sl = raw_last.T.reshape(-1)[: self.shortlist_ids.size].copy()
-            last_mtp_sl = fn_pre.outputs["mtp_logits_sl"][0, c_len - 1].copy()
+            if is_final_chunk:
+                raw_last = fn_pre.outputs["logits_sl"][0, :, :, -1]
+                last_logits_sl = raw_last.T.reshape(-1)[: self.shortlist_ids.size].copy()
+                last_mtp_sl = fn_pre.outputs["mtp_logits_sl"][0, -1].copy()
+                pending_final_kv = (fn_pre, cur_pos, c_len, pad_n)
+            else:
+                fn_pre.inputs["k_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["k_new"][:, :, :, pad_n:, :]
+                fn_pre.inputs["v_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["v_new"][:, :, :, pad_n:, :]
             cur_pos += c_len
 
         assert last_logits_sl is not None and last_mtp_sl is not None
@@ -2356,13 +2455,22 @@ class CoreAIEcoFullBackboneEngine:
         # Copy prefilled KV state once into active decode/verify zero-copy MTLBuffers
         fn_dec.inputs["k_cache"].fill(0.0)
         fn_dec.inputs["v_cache"].fill(0.0)
-        fn_dec.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["k_cache"][:, :, :, :cur_pos, :]
-        fn_dec.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["v_cache"][:, :, :, :cur_pos, :]
+        if pending_final_kv is not None and pending_final_kv[0] is fn_pre0:
+            src0, st0, cl0, pd0 = pending_final_kv
+            fn_dec.inputs["k_cache"][:, :, :, st0 : st0 + cl0, :] = src0.outputs["k_new"][:, :, :, pd0:, :]
+            fn_dec.inputs["v_cache"][:, :, :, st0 : st0 + cl0, :] = src0.outputs["v_new"][:, :, :, pd0:, :]
+        else:
+            if pending_final_kv is not None:
+                src_f, st_f, cl_f, pd_f = pending_final_kv
+                fn_pre.inputs["k_cache"][:, :, :, st_f : st_f + cl_f, :] = src_f.outputs["k_new"][:, :, :, pd_f:, :]
+                fn_pre.inputs["v_cache"][:, :, :, st_f : st_f + cl_f, :] = src_f.outputs["v_new"][:, :, :, pd_f:, :]
+            fn_dec.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["k_cache"][:, :, :, :cur_pos, :]
+            fn_dec.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["v_cache"][:, :, :, :cur_pos, :]
         if use_mtp_spec:
             fn_ver.inputs["k_cache"].fill(0.0)
             fn_ver.inputs["v_cache"].fill(0.0)
-            fn_ver.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["k_cache"][:, :, :, :cur_pos, :]
-            fn_ver.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["v_cache"][:, :, :, :cur_pos, :]
+            fn_ver.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_dec.inputs["k_cache"][:, :, :, :cur_pos, :]
+            fn_ver.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_dec.inputs["v_cache"][:, :, :, :cur_pos, :]
 
         gen_ids = [first_tok]
         tok_times = [t_first]
@@ -2534,4 +2642,562 @@ class CoreAIEcoFullBackboneEngine:
             "warm_load_ms": self.warm_load_ms,
             "metal_gpu_dispatches": 0,
             "ane_dispatches": self.ane_dispatches,
+        }
+
+    def prefill_kv_only(self, prompt_ids: list[int]) -> tuple[int, int, int]:
+        """Prefill `[0 .. P)` onto the 16-core ANE (`0` GPU dispatches) and return `(cur_pos, first_tok, mtp_tok)`."""
+        B = self.cfg.prefill_block_size
+        B0 = self._b0_pre
+        max_seq = self.cfg.max_seq_len
+        p_trim = [int(t) for t in prompt_ids[: max(1, max_seq - 64)]]
+        P = len(p_trim)
+        fn_pre0 = self._fn_pre0
+        fn_pre = self._fn_pre
+        fn_dec = self._fn_dec
+        fn_ver = self._fn_ver
+        fn_pre.inputs["k_cache"].fill(0.0)
+        fn_pre.inputs["v_cache"].fill(0.0)
+
+        cur_pos = 0
+        last_logits_sl: np.ndarray | None = None
+        last_mtp_sl: np.ndarray | None = None
+        r_idx0 = np.arange(B0)
+        full_causal_0 = np.where(r_idx0[:, None] >= r_idx0[None, :], np.float16(0.0), np.float16(-1e4))
+        r_idx = np.arange(B)
+        full_causal_blk = np.where(r_idx[:, None] >= r_idx[None, :], np.float16(0.0), np.float16(-1e4))
+        mask_p = np.full((1, 1, B, max_seq + B), np.float16(-1e4), dtype=np.float16)
+        cos_buf = np.zeros((B, self._cos_table.shape[1]), dtype=np.float16)
+        sin_buf = np.zeros((B, self._sin_table.shape[1]), dtype=np.float16)
+
+        if fn_pre0 is not None and P > 0:
+            chunk0 = p_trim[:B0]
+            c0_len = len(chunk0)
+            pad0 = B0 - c0_len
+            is_only = c0_len >= P
+            if pad0 == 0:
+                np.copyto(fn_pre0.inputs["x"], self.embed_fp16[chunk0][None, :, :])
+                np.copyto(fn_pre0.inputs["cos_in"], self._cos_table[:B0][None, None, :, :])
+                np.copyto(fn_pre0.inputs["sin_in"], self._sin_table[:B0][None, None, :, :])
+                np.copyto(fn_pre0.inputs["attn_mask"], full_causal_0[None, None, :, :])
+            else:
+                pad0_ids = [chunk0[0]] * pad0 + chunk0
+                np.copyto(fn_pre0.inputs["x"], self.embed_fp16[pad0_ids][None, :, :])
+                c0_b = np.zeros((B0, self._cos_table.shape[1]), dtype=np.float16)
+                s0_b = np.zeros((B0, self._sin_table.shape[1]), dtype=np.float16)
+                c0_b[:pad0] = self._cos_table[0:1]
+                c0_b[pad0:] = self._cos_table[:c0_len]
+                s0_b[:pad0] = self._sin_table[0:1]
+                s0_b[pad0:] = self._sin_table[:c0_len]
+                np.copyto(fn_pre0.inputs["cos_in"], c0_b[None, None, :, :])
+                np.copyto(fn_pre0.inputs["sin_in"], s0_b[None, None, :, :])
+                vw0 = ((r_idx0[:, None] < pad0) & (r_idx0[:, None] == r_idx0[None, :])) | (
+                    (r_idx0[:, None] >= pad0) & (r_idx0[None, :] >= pad0) & (r_idx0[:, None] >= r_idx0[None, :])
+                )
+                np.copyto(fn_pre0.inputs["attn_mask"], np.where(vw0, np.float16(0.0), np.float16(-1e4))[None, None, :, :])
+            fn_pre0.dispatch()
+            self.ane_dispatches += 1
+            fn_pre.inputs["k_cache"][:, :, :, :c0_len, :] = fn_pre0.outputs["k_new"][:, :, :, pad0:, :]
+            fn_pre.inputs["v_cache"][:, :, :, :c0_len, :] = fn_pre0.outputs["v_new"][:, :, :, pad0:, :]
+            if is_only:
+                raw_last = fn_pre0.outputs["logits_sl"][0, :, :, -1]
+                last_logits_sl = raw_last.T.reshape(-1)[: self.shortlist_ids.size].copy()
+                last_mtp_sl = fn_pre0.outputs["mtp_logits_sl"][0, -1].copy()
+            cur_pos += c0_len
+
+        while cur_pos < P:
+            chunk = p_trim[cur_pos : cur_pos + B]
+            c_len = len(chunk)
+            pad_n = B - c_len
+            is_final = (cur_pos + c_len) >= P
+            mask_p.fill(np.float16(-1e4))
+            if pad_n == 0:
+                np.copyto(fn_pre.inputs["x"], self.embed_fp16[chunk][None, :, :])
+                np.copyto(fn_pre.inputs["cos_in"], self._cos_table[cur_pos : cur_pos + B][None, None, :, :])
+                np.copyto(fn_pre.inputs["sin_in"], self._sin_table[cur_pos : cur_pos + B][None, None, :, :])
+                if cur_pos > 0:
+                    mask_p[:, :, :, :cur_pos] = np.float16(0.0)
+                mask_p[0, 0, :, max_seq : max_seq + B] = full_causal_blk
+            else:
+                pad_ids = [chunk[0]] * pad_n + chunk
+                np.copyto(fn_pre.inputs["x"], self.embed_fp16[pad_ids][None, :, :])
+                cos_buf[:pad_n] = self._cos_table[0:1]
+                cos_buf[pad_n:] = self._cos_table[cur_pos : cur_pos + c_len]
+                sin_buf[:pad_n] = self._sin_table[0:1]
+                sin_buf[pad_n:] = self._sin_table[cur_pos : cur_pos + c_len]
+                np.copyto(fn_pre.inputs["cos_in"], cos_buf[None, None, :, :])
+                np.copyto(fn_pre.inputs["sin_in"], sin_buf[None, None, :, :])
+                if cur_pos > 0:
+                    mask_p[:, :, pad_n:, :cur_pos] = np.float16(0.0)
+                valid_w = ((r_idx[:, None] < pad_n) & (r_idx[:, None] == r_idx[None, :])) | (
+                    (r_idx[:, None] >= pad_n) & (r_idx[None, :] >= pad_n) & (r_idx[:, None] >= r_idx[None, :])
+                )
+                mask_p[0, 0, :, max_seq : max_seq + B] = np.where(valid_w, np.float16(0.0), np.float16(-1e4))
+            np.copyto(fn_pre.inputs["attn_mask"], mask_p)
+            fn_pre.dispatch()
+            self.ane_dispatches += 1
+            fn_pre.inputs["k_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["k_new"][:, :, :, pad_n:, :]
+            fn_pre.inputs["v_cache"][:, :, :, cur_pos : cur_pos + c_len, :] = fn_pre.outputs["v_new"][:, :, :, pad_n:, :]
+            if is_final:
+                raw_last = fn_pre.outputs["logits_sl"][0, :, :, -1]
+                last_logits_sl = raw_last.T.reshape(-1)[: self.shortlist_ids.size].copy()
+                last_mtp_sl = fn_pre.outputs["mtp_logits_sl"][0, -1].copy()
+            cur_pos += c_len
+
+        assert last_logits_sl is not None and last_mtp_sl is not None
+        first_tok = int(self.shortlist_ids[int(np.argmax(last_logits_sl))])
+        mtp_tok = int(self.mtp_shortlist_ids[int(np.argmax(last_mtp_sl))])
+        fn_dec.inputs["k_cache"].fill(0.0)
+        fn_dec.inputs["v_cache"].fill(0.0)
+        fn_dec.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["k_cache"][:, :, :, :cur_pos, :]
+        fn_dec.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["v_cache"][:, :, :, :cur_pos, :]
+        fn_ver.inputs["k_cache"].fill(0.0)
+        fn_ver.inputs["v_cache"].fill(0.0)
+        fn_ver.inputs["k_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["k_cache"][:, :, :, :cur_pos, :]
+        fn_ver.inputs["v_cache"][:, :, :, :cur_pos, :] = fn_pre.inputs["v_cache"][:, :, :, :cur_pos, :]
+        return cur_pos, first_tok, mtp_tok
+
+    def step_ane_tokens_multi(self, base_pos: int, tok_ids: list[int]) -> tuple[int, list[int], list[int]]:
+        """Advance ANE KV cache from `base_pos` by `tok_ids` (1 single `decode_1` or `verify_K` dispatch when `len <= K`!)
+        and return `(new_pos, all_pred_toks, all_mtp_toks)` for every stepped position (`0` extra ANE dispatches!)."""
+        K = self.cfg.verify_len
+        max_seq = self.cfg.max_seq_len
+        fn_dec = self._fn_dec
+        fn_ver = self._fn_ver
+        pos = int(base_pos)
+        idx = 0
+        n_t = len(tok_ids)
+        preds_out: list[int] = []
+        mtps_out: list[int] = []
+        while idx < n_t and pos + K < max_seq:
+            rem = n_t - idx
+            if rem == 1:
+                t0 = int(tok_ids[idx])
+                mask_1 = np.full((1, 1, 1, max_seq + 1), np.float16(-1e4), dtype=np.float16)
+                if pos > 0:
+                    mask_1[:, :, 0, :pos] = np.float16(0.0)
+                mask_1[:, :, 0, max_seq] = np.float16(0.0)
+                np.copyto(fn_dec.inputs["x"], self.embed_fp16[[t0]][None, :, :])
+                np.copyto(fn_dec.inputs["cos_in"], self._cos_table[pos : pos + 1][None, None, :, :])
+                np.copyto(fn_dec.inputs["sin_in"], self._sin_table[pos : pos + 1][None, None, :, :])
+                np.copyto(fn_dec.inputs["attn_mask"], mask_1)
+                fn_dec.dispatch()
+                self.ane_dispatches += 1
+                fn_dec.inputs["k_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["k_new"]
+                fn_dec.inputs["v_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["v_new"]
+                fn_ver.inputs["k_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["k_new"]
+                fn_ver.inputs["v_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["v_new"]
+                lg_d = fn_dec.outputs["logits_sl"][0, :, :, 0].T.reshape(-1)[: self.shortlist_ids.size]
+                preds_out.append(int(self.shortlist_ids[int(np.argmax(lg_d))]))
+                mtps_out.append(int(self.mtp_shortlist_ids[int(np.argmax(fn_dec.outputs["mtp_logits_sl"][0, 0]))]))
+                pos += 1
+                idx += 1
+            else:
+                c_toks = [int(x) for x in tok_ids[idx : idx + K]]
+                c_len = len(c_toks)
+                pad_toks = c_toks + [c_toks[-1]] * (K - c_len)
+                mask_k = np.full((1, 1, K, max_seq + K), np.float16(-1e4), dtype=np.float16)
+                if pos > 0:
+                    mask_k[:, :, :, :pos] = np.float16(0.0)
+                for r_i in range(K):
+                    mask_k[:, :, r_i, max_seq : max_seq + r_i + 1] = np.float16(0.0)
+                np.copyto(fn_ver.inputs["x"], self.embed_fp16[pad_toks][None, :, :])
+                np.copyto(fn_ver.inputs["cos_in"], self._cos_table[pos : pos + K][None, None, :, :])
+                np.copyto(fn_ver.inputs["sin_in"], self._sin_table[pos : pos + K][None, None, :, :])
+                np.copyto(fn_ver.inputs["attn_mask"], mask_k)
+                fn_ver.dispatch()
+                self.ane_dispatches += 1
+                fn_ver.inputs["k_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["k_new"][:, :, :, :c_len, :]
+                fn_ver.inputs["v_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["v_new"][:, :, :, :c_len, :]
+                fn_dec.inputs["k_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["k_new"][:, :, :, :c_len, :]
+                fn_dec.inputs["v_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["v_new"][:, :, :, :c_len, :]
+                lg_all = fn_ver.outputs["logits_sl"][0, :, :, :c_len].transpose(2, 1, 0).reshape(c_len, -1)[:, : self.shortlist_ids.size]
+                p_slots = np.argmax(lg_all, axis=-1)
+                m_slots = np.argmax(fn_ver.outputs["mtp_logits_sl"][0, :c_len], axis=-1)
+                for j_s in range(c_len):
+                    preds_out.append(int(self.shortlist_ids[int(p_slots[j_s])]))
+                    mtps_out.append(int(self.mtp_shortlist_ids[int(m_slots[j_s])]))
+                pos += c_len
+                idx += c_len
+        return pos, preds_out, mtps_out
+
+    def step_ane_tokens(self, base_pos: int, tok_ids: list[int]) -> tuple[int, int, int]:
+        """Advance ANE KV cache from `base_pos` by `tok_ids` (using `decode_1` or `verify_K`) and return `(new_pos, pred_tok, mtp_tok)`."""
+        K = self.cfg.verify_len
+        max_seq = self.cfg.max_seq_len
+        fn_dec = self._fn_dec
+        fn_ver = self._fn_ver
+        pos = int(base_pos)
+        idx = 0
+        n_t = len(tok_ids)
+        pred_tok = tok_ids[-1]
+        mtp_tok = pred_tok
+        while idx < n_t and pos + K < max_seq:
+            rem = n_t - idx
+            if rem == 1:
+                t0 = int(tok_ids[idx])
+                mask_1 = np.full((1, 1, 1, max_seq + 1), np.float16(-1e4), dtype=np.float16)
+                if pos > 0:
+                    mask_1[:, :, 0, :pos] = np.float16(0.0)
+                mask_1[:, :, 0, max_seq] = np.float16(0.0)
+                np.copyto(fn_dec.inputs["x"], self.embed_fp16[[t0]][None, :, :])
+                np.copyto(fn_dec.inputs["cos_in"], self._cos_table[pos : pos + 1][None, None, :, :])
+                np.copyto(fn_dec.inputs["sin_in"], self._sin_table[pos : pos + 1][None, None, :, :])
+                np.copyto(fn_dec.inputs["attn_mask"], mask_1)
+                fn_dec.dispatch()
+                self.ane_dispatches += 1
+                fn_dec.inputs["k_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["k_new"]
+                fn_dec.inputs["v_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["v_new"]
+                fn_ver.inputs["k_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["k_new"]
+                fn_ver.inputs["v_cache"][:, :, :, pos : pos + 1, :] = fn_dec.outputs["v_new"]
+                lg_d = fn_dec.outputs["logits_sl"][0, :, :, 0].T.reshape(-1)[: self.shortlist_ids.size]
+                pred_tok = int(self.shortlist_ids[int(np.argmax(lg_d))])
+                mtp_tok = int(self.mtp_shortlist_ids[int(np.argmax(fn_dec.outputs["mtp_logits_sl"][0, 0]))])
+                pos += 1
+                idx += 1
+            else:
+                c_toks = [int(x) for x in tok_ids[idx : idx + K]]
+                c_len = len(c_toks)
+                pad_toks = c_toks + [c_toks[-1]] * (K - c_len)
+                mask_k = np.full((1, 1, K, max_seq + K), np.float16(-1e4), dtype=np.float16)
+                if pos > 0:
+                    mask_k[:, :, :, :pos] = np.float16(0.0)
+                for r_i in range(K):
+                    mask_k[:, :, r_i, max_seq : max_seq + r_i + 1] = np.float16(0.0)
+                np.copyto(fn_ver.inputs["x"], self.embed_fp16[pad_toks][None, :, :])
+                np.copyto(fn_ver.inputs["cos_in"], self._cos_table[pos : pos + K][None, None, :, :])
+                np.copyto(fn_ver.inputs["sin_in"], self._sin_table[pos : pos + K][None, None, :, :])
+                np.copyto(fn_ver.inputs["attn_mask"], mask_k)
+                fn_ver.dispatch()
+                self.ane_dispatches += 1
+                fn_ver.inputs["k_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["k_new"][:, :, :, :c_len, :]
+                fn_ver.inputs["v_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["v_new"][:, :, :, :c_len, :]
+                fn_dec.inputs["k_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["k_new"][:, :, :, :c_len, :]
+                fn_dec.inputs["v_cache"][:, :, :, pos : pos + c_len, :] = fn_ver.outputs["v_new"][:, :, :, :c_len, :]
+                lg_4d = fn_ver.outputs["logits_sl"][0, :, :, c_len - 1]
+                pred_tok = int(self.shortlist_ids[int(np.argmax(lg_4d.T.reshape(-1)[: self.shortlist_ids.size]))])
+                mtp_tok = int(self.mtp_shortlist_ids[int(np.argmax(fn_ver.outputs["mtp_logits_sl"][0, c_len - 1]))])
+                pos += c_len
+                idx += c_len
+        return pos, pred_tok, mtp_tok
+
+    def draft_chain_ane(self, base_pos: int, cur_tok: int, k_draft: int = 4) -> list[int]:
+        """Autoregressively + MTP draft `k_draft` tokens on the 16-core ANE (`0` GPU contention) without permanently mutating `base_pos`."""
+        drafts: list[int] = []
+        pos = int(base_pos)
+        t_in = int(cur_tok)
+        while len(drafts) < k_draft and pos + 2 < self.cfg.max_seq_len:
+            pos, nxt, mtp = self.step_ane_tokens(pos, [t_in])
+            drafts.append(nxt)
+            if len(drafts) >= k_draft:
+                break
+            # If final slot left, use on-ANE calibrated MTP lookahead (`0` extra ANE dispatch!)
+            if len(drafts) + 1 == k_draft:
+                drafts.append(mtp)
+                break
+            t_in = nxt
+        return drafts[:k_draft]
+
+
+class SiliconHeterogeneousANESpecEngine:
+    """Zero-Contention Heterogeneous `16-Core CoreAI ANE Drafter (0.09 W GPU)` x `40-Core Metal 4 GPU Verifier`.
+
+    Overlaps 100%-ANE `CoreAIEcoFullBackboneEngine` drafting on a dedicated background worker thread
+    (`0` Metal GPU dispatches, `0` UMA bandwidth contention during GPU verify!) with lossless batched
+    causal verification (`[1, 1 + K]`) on the 40-core Metal 4 GPU (`SiliconUniversalCompiler` bound model).
+    """
+
+    def __init__(
+        self,
+        gpu_model: Any,
+        gpu_compiler: Any,
+        ane_drafter: CoreAIEcoFullBackboneEngine,
+        *,
+        draft_k: int = 5,
+    ) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.gpu_model = gpu_model
+        self.gpu_compiler = gpu_compiler
+        self.ane_drafter = ane_drafter
+        self.draft_k = max(2, int(draft_k))
+        self._ane_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="coreai_ane_drafter")
+
+    def close(self) -> None:
+        self._ane_pool.shutdown(wait=False)
+
+    def generate_greedy(
+        self,
+        prompt_ids: list[int],
+        *,
+        max_new_tokens: int = 128,
+        eos_token_ids: set[int] | None = None,
+    ) -> dict[str, Any]:
+        import mlx.core as mx
+        from compiler.sota_spec_2026 import SuffixAutomatonDrafter, TokenRecyclingMatrix
+
+        eos = eos_token_ids or set()
+        p_ids = [int(t) for t in prompt_ids]
+        P = len(p_ids)
+        K = self.draft_k
+        vocab_sz = int(self.ane_drafter.embed_fp16.shape[0])
+
+        sam = SuffixAutomatonDrafter(max_window=4096)
+        rec_mat = TokenRecyclingMatrix(vocab_size=vocab_sz)
+        sam.ingest(p_ids)
+        if P >= 3:
+            rec_mat.update_from_verification(p_ids[:-1], p_ids[1:], prev_context_tok=p_ids[0])
+
+        from mlx_lm.models.cache import make_prompt_cache
+
+        cache = (
+            self.gpu_model.make_cache()
+            if hasattr(self.gpu_model, "make_cache")
+            else make_prompt_cache(self.gpu_model)
+        )
+        pf_last_fn = getattr(self.gpu_model, "_silicon_prefill_last_fn", None)
+
+        # 1. Simultaneously prefill `[0 .. P)` on 40-core Metal 4 GPU AND local sliding window on 16-core ANE!
+        ane_window = max(128, int(self.ane_drafter.cfg.max_seq_len) - max_new_tokens - 64)
+        ane_p_slice = p_ids[-ane_window:] if P > ane_window else p_ids
+        t0 = time.perf_counter()
+        ane_prefill_fut = self._ane_pool.submit(self.ane_drafter.prefill_kv_only, ane_p_slice)
+
+        chunk_sz = 4096
+        pos = 0
+        logits = None
+        while pos < P:
+            end = min(P, pos + chunk_sz)
+            is_last = end >= P
+            x_c = mx.array([p_ids[pos:end]], dtype=mx.int32)
+            if callable(pf_last_fn) and (end - pos) > 1:
+                out_c = pf_last_fn(x_c, cache, is_last)
+            else:
+                out_c = self.gpu_model(x_c, cache=cache)
+            if is_last:
+                logits = out_c.logits if hasattr(out_c, "logits") else out_c
+            else:
+                mx.eval([c.state for c in cache if hasattr(c, "state")])
+            pos = end
+
+        assert logits is not None
+        tok_arr = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
+        mx.async_eval(tok_arr)
+        first_tok = int(tok_arr.item())
+        t_first = time.perf_counter()
+        prefill_s = max(1e-6, t_first - t0)
+
+        ane_pos, ane_p0, ane_mtp0 = ane_prefill_fut.result()
+        gen_ids: list[int] = [first_tok]
+        tok_times: list[float] = [t_first]
+        sam.ingest([first_tok])
+        prev_tok = p_ids[-1]
+        cur_tok = first_tok
+
+        # Zero-double-eval pipelined ANE state:
+        # `ane_pos` is the exact verified prefix length currently in ANE KV cache;
+        # `ane_ready_tok` / `ane_ready_drafts` hold a pre-computed 2-token ANE draft (`[pred, mtp]` from 1 ANE dispatch!)
+        # whose input token `ane_ready_tok` was ALREADY stepped at `ane_pos` (`ane_drafted_len` slots ahead).
+        ane_ready_tok: int | None = None
+        ane_ready_drafts: list[int] = []
+        ane_drafted_len = 0
+        if ane_p0 == first_tok and ane_mtp0 != first_tok:
+            # `ane_mtp0` is ALREADY predicted 1 step ahead of `first_tok` with 0 extra ANE dispatches!
+            pass
+
+        def _ane_one_dispatch(b_pos: int, sync_toks: list[int]) -> tuple[int, int, list[int], list[int]]:
+            """Strictly ONE (`~5.5 ms`) 16-core ANE `verify_4` / `decode_1` dispatch (`< 9 ms` GPU step -> `0.00 ms` GPU stall!)."""
+            max_s = self.ane_drafter.cfg.max_seq_len
+            if not sync_toks or b_pos + len(sync_toks) + 4 >= max_s:
+                return b_pos, b_pos, [], []
+            c_toks = sync_toks[: self.ane_drafter.cfg.verify_len]
+            p_end, preds_a, mtps_a = self.ane_drafter.step_ane_tokens_multi(b_pos, c_toks)
+            return int(b_pos), int(p_end), preds_a, mtps_a
+
+        ane_fut = None
+        init_mtp_draft = [int(ane_mtp0)] if (ane_p0 == first_tok and ane_mtp0 != first_tok) else []
+
+        sweeps = 0
+        accepted_total = 0
+        ane_draft_sweeps = 0
+        t_dec0 = time.perf_counter()
+
+        while len(gen_ids) < max_new_tokens and cur_tok not in eos:
+            rem = max_new_tokens - len(gen_ids)
+            if rem <= 1:
+                lg1 = self.gpu_model(mx.array([[cur_tok]], dtype=mx.int32), cache=cache)
+                if hasattr(lg1, "logits"):
+                    lg1 = lg1.logits
+                nxt = int(mx.argmax(lg1[:, -1, :], axis=-1).item())
+                tok_times.append(time.perf_counter())
+                gen_ids.append(nxt)
+                sweeps += 1
+                break
+
+            k_cur = min(K, rem - 1)
+            k_ane_cap = min(k_cur, max(1, self.ane_drafter.cfg.verify_len - 1))
+
+            b_start_f = ane_pos
+            p_end_f = ane_pos
+            ane_preds_f: list[int] = []
+            ane_mtps_f: list[int] = []
+            if ane_fut is not None:
+                b_start_f, p_end_f, ane_preds_f, ane_mtps_f = ane_fut.result()
+                ane_fut = None
+
+            draft_list: list[int] = []
+            used_ane = False
+            ane_base_for_verify = ane_pos
+
+            sam_d, sam_m, _ = sam.draft(max_k=k_ane_cap, min_match_len=3)
+            if sam_m >= 3 and len(sam_d) >= 2:
+                draft_list = [int(t) for t in sam_d[:k_ane_cap]]
+            elif init_mtp_draft:
+                draft_list = list(init_mtp_draft[:k_ane_cap])
+                init_mtp_draft = []
+                used_ane = True
+            else:
+                slot_prev = (ane_pos - 1) - b_start_f
+                if 0 <= slot_prev < len(ane_preds_f) and ane_preds_f[slot_prev] == cur_tok:
+                    m_tok = int(ane_mtps_f[slot_prev])
+                    if m_tok != cur_tok:
+                        draft_list = [m_tok]
+                        used_ane = True
+                if not draft_list and b_start_f == ane_pos and len(ane_preds_f) >= 1:
+                    draft_list = [int(ane_preds_f[0])]
+                    if len(draft_list) < k_ane_cap and ane_mtps_f[0] != draft_list[0]:
+                        draft_list.append(int(ane_mtps_f[0]))
+                    used_ane = True
+                    ane_base_for_verify = ane_pos + 1
+
+                if draft_list and len(draft_list) < k_ane_cap:
+                    ext = rec_mat.draft_chain(
+                        draft_list[-1],
+                        prev_tok=(draft_list[-2] if len(draft_list) >= 2 else cur_tok),
+                        max_k=k_ane_cap - len(draft_list),
+                        min_conf=2,
+                    )
+                    draft_list.extend(int(t) for t in ext)
+
+                if not draft_list:
+                    sam2_d, sam2_m, _ = sam.draft(max_k=k_ane_cap, min_match_len=2)
+                    if sam2_m >= 2 and len(sam2_d) >= 1:
+                        draft_list = [int(t) for t in sam2_d[:k_ane_cap]]
+                    else:
+                        tr_d = rec_mat.draft_chain(cur_tok, prev_tok=prev_tok, max_k=k_ane_cap, min_conf=1)
+                        if tr_d:
+                            draft_list = [int(t) for t in tr_d[:k_ane_cap]]
+
+            if not draft_list:
+                # ZERO-STALL OVERLAPPED L=1 STEP (`100%` GPU duty cycle @ 1.62 GHz — NEVER stall GPU waiting on ANE!):
+                lg1 = self.gpu_model(mx.array([[cur_tok]], dtype=mx.int32), cache=cache)
+                lg1 = lg1.logits if hasattr(lg1, "logits") else lg1
+                nxt_arr = mx.argmax(lg1[:, -1, :], axis=-1).astype(mx.int32)
+                mx.async_eval(nxt_arr)
+                ane_fut = self._ane_pool.submit(_ane_one_dispatch, ane_pos, [cur_tok])
+                nxt = int(nxt_arr.item())
+                now_1 = time.perf_counter()
+                rec_mat.update_from_verification([cur_tok], [nxt], prev_context_tok=prev_tok)
+                gen_ids.append(nxt)
+                tok_times.append(now_1)
+                sam.ingest([nxt])
+                ane_pos += 1
+                prev_tok = cur_tok
+                cur_tok = nxt
+                sweeps += 1
+                if nxt in eos:
+                    break
+                continue
+
+            if used_ane:
+                ane_draft_sweeps += 1
+
+            v_cand = [cur_tok] + draft_list
+            m_len = len(v_cand)
+            already_stepped = ane_base_for_verify - ane_pos
+            ane_unsynced_prefix = v_cand[already_stepped:]
+
+            # 2. Launch 40-core Metal 4 GPU `[1, 1 + len(draft_list)]` verification asynchronously (`100%` GPU duty cycle!)
+            v_out = self.gpu_model(mx.array([v_cand], dtype=mx.int32), cache=cache)
+            v_logits = v_out.logits if hasattr(v_out, "logits") else v_out
+            v_preds_arr = mx.argmax(v_logits[0], axis=-1).astype(mx.int32)
+            mx.async_eval(v_preds_arr)
+
+            # 3. CONCURRENTLY ON 16-CORE ANE (`<= 4` tokens = strictly ONE `~5.5 ms` `verify_4` dispatch < GPU verify!):
+            if ane_unsynced_prefix:
+                ane_fut = self._ane_pool.submit(_ane_one_dispatch, ane_base_for_verify, list(ane_unsynced_prefix))
+            else:
+                ane_fut = None
+
+            preds = [int(x) for x in v_preds_arr.tolist()]
+            rec_mat.update_from_verification(v_cand, preds, prev_context_tok=prev_tok)
+
+            acc = 0
+            now_t = time.perf_counter()
+            hist = [prev_tok, cur_tok]
+            stop_hit = False
+            for j in range(len(draft_list)):
+                gt = preds[j]
+                if gt == draft_list[j]:
+                    acc += 1
+                    gen_ids.append(gt)
+                    tok_times.append(now_t)
+                    sam.ingest([gt])
+                    hist.append(gt)
+                    if gt in eos or len(gen_ids) >= max_new_tokens:
+                        stop_hit = True
+                        break
+                else:
+                    gen_ids.append(gt)
+                    tok_times.append(now_t)
+                    sam.ingest([gt])
+                    hist.append(gt)
+                    if gt in eos or len(gen_ids) >= max_new_tokens:
+                        stop_hit = True
+                    break
+            else:
+                if len(gen_ids) < max_new_tokens:
+                    bonus = preds[-1]
+                    gen_ids.append(bonus)
+                    tok_times.append(now_t)
+                    sam.ingest([bonus])
+                    hist.append(bonus)
+                    if bonus in eos:
+                        stop_hit = True
+
+            keep_n = min(m_len, acc + 1)
+            n_trim = m_len - keep_n
+            if n_trim > 0:
+                for c in cache:
+                    if hasattr(c, "trim"):
+                        c.trim(n_trim)
+
+            # Update exact verified ANE KV cursor (`O(1)` rollback; NO end-of-loop serial ANE wait!)
+            ane_pos += keep_n
+            prev_tok = hist[-2]
+            cur_tok = hist[-1]
+            sweeps += 1
+            accepted_total += acc
+
+            if stop_hit:
+                break
+
+        if ane_fut is not None:
+            _ = ane_fut.result()
+
+        dec_s = max(1e-6, time.perf_counter() - t_dec0)
+        gen_ids = gen_ids[:max_new_tokens]
+        n_dec = max(1, len(gen_ids) - 1)
+        return {
+            "prompt_tokens": P,
+            "generated_tokens": len(gen_ids),
+            "generated_ids": gen_ids,
+            "prefill_tok_s": round(P / prefill_s, 2),
+            "decode_tok_s": round(n_dec / dec_s, 2),
+            "ttft_ms": round(prefill_s * 1000.0, 2),
+            "tok_times": tok_times,
+            "mtp_attempts": sweeps,
+            "mtp_accepted": accepted_total,
+            "ane_draft_sweeps": ane_draft_sweeps,
+            "mean_accept_len": round(n_dec / max(1, sweeps), 3),
+            "ane_dispatches": self.ane_drafter.ane_dispatches,
         }

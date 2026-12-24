@@ -3477,7 +3477,7 @@ int silicon_engine_generate_speculative_b1(
     auto t0 = std::chrono::steady_clock::now();
     std::optional<mx::array> h_last;
     int offset = 0;
-    const int chunk_sz = 512;
+    const int chunk_sz = eng->has_any_deltanet() ? 512 : 2048;
     for (int st = 0; st < prompt_len; st += chunk_sz) {
         int clen = std::min(chunk_sz, prompt_len - st);
         mx::array xp(prompt_ids + st, {1, clen}, mx::int32);
@@ -3795,11 +3795,11 @@ int silicon_engine_generate_multi_user(
     const int max_slots = prompt_len + max_new_tokens * K + 64;
     auto caches = eng->create_caches(B, max_slots);
 
-    // Chunked [B, chunk_sz] multi-user prefill
+    // Chunked [B, chunk_sz] multi-user prefill (full 2048-tok NAX sweep for B==1 non-DeltaNet!)
     auto t0 = std::chrono::steady_clock::now();
     std::optional<mx::array> h_last;
     int pre_off = 0;
-    const int chunk_sz = 512;
+    const int chunk_sz = (B == 1 && !eng->has_any_deltanet()) ? 2048 : 512;
     std::vector<int32_t> chunk_buf(size_t(B) * chunk_sz);
     for (int st = 0; st < prompt_len; st += chunk_sz) {
         int clen = std::min(chunk_sz, prompt_len - st);
@@ -4172,23 +4172,30 @@ int silicon_engine_generate_neural_spec_b1(
         [](const LayerWeights& lw) { return lw.is_moe; }
     );
 
-    // 1. Prefill both target (TP=1/2) and local replicated draft (TP=1)
+    // 1. Prefill both target (TP=1/2) and local replicated draft (TP=1) with last-token-only lm_head
     auto t_pre0 = std::chrono::steady_clock::now();
-    mx::array xp(prompt_ids, {1, prompt_len}, mx::int32);
-    auto ht = target->forward_layers(
-        target->embed(xp), t_caches, 0, target->get_pos_lin_meta(prompt_len, 0),
-        (prompt_len > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
-    );
-    auto pr_t = target->readout_argmax(ht);
-    auto hd = draft->forward_layers(
-        draft->embed(xp), d_caches, 0, draft->get_pos_lin_meta(prompt_len, 0),
-        (prompt_len > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
-    );
-    auto pr_d = draft->readout_argmax(hd);
-    mx::eval({pr_t, pr_d});
+    int pre_off = 0;
+    std::optional<mx::array> ht;
+    const int nspec_chunk = target->has_any_deltanet() ? 512 : 2048;
+    for (int st = 0; st < prompt_len; st += nspec_chunk) {
+        const int cl = std::min(nspec_chunk, prompt_len - st);
+        mx::array xpc(prompt_ids + st, {1, cl}, mx::int32);
+        ht = target->forward_layers(
+            target->embed(xpc), t_caches, 0, target->get_pos_lin_meta(cl, pre_off),
+            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+        );
+        if (st + cl < prompt_len) {
+            mx::eval(*ht);
+        }
+        pre_off += cl;
+    }
+    auto ht_last = mx::slice(*ht, {0, ht->shape(1) - 1, 0}, {1, ht->shape(1), target->cfg.hidden_size});
+    auto pr_t = target->readout_argmax(ht_last);
+    int d_pre_off = 0;
+    pr_t.eval();
     double t_prefill = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pre0).count();
 
-    int32_t first_tok = static_cast<int32_t>(pr_t.data<uint32_t>()[prompt_len - 1]);
+    int32_t first_tok = static_cast<int32_t>(pr_t.data<uint32_t>()[0]);
     out_tokens[0] = first_tok;
     int n_gen = 1;
     int32_t next_tok = first_tok;
@@ -4213,6 +4220,21 @@ int silicon_engine_generate_neural_spec_b1(
     int32_t cand[24];
 
     auto t_dec0 = std::chrono::steady_clock::now();
+    // Deferred post-TTFT draft prefill: first_tok is already emitted to caller at t_prefill!
+    if (max_new_tokens > 1) {
+        const int dspec_chunk = draft->has_any_deltanet() ? 512 : 2048;
+        std::optional<mx::array> hd;
+        for (int st = 0; st < prompt_len; st += dspec_chunk) {
+            const int cl = std::min(dspec_chunk, prompt_len - st);
+            mx::array xpc(prompt_ids + st, {1, cl}, mx::int32);
+            hd = draft->forward_layers(
+                draft->embed(xpc), d_caches, 0, draft->get_pos_lin_meta(cl, d_pre_off),
+                (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+            );
+            mx::eval(*hd);
+            d_pre_off += cl;
+        }
+    }
     while (n_gen < max_new_tokens) {
         ++sweep_idx;
         const int rem = max_new_tokens - n_gen;
@@ -4478,8 +4500,9 @@ int silicon_engine_generate_tree_spec_b1(
     auto t_pre0 = std::chrono::steady_clock::now();
     int offset = 0;
     std::optional<mx::array> ht;
-    for (int st = 0; st < prompt_len; st += 512) {
-        const int cl = std::min(512, prompt_len - st);
+    const int tree_pre_chunk = 2048;
+    for (int st = 0; st < prompt_len; st += tree_pre_chunk) {
+        const int cl = std::min(tree_pre_chunk, prompt_len - st);
         mx::array xp(prompt_ids + st, {1, cl}, mx::int32);
         ht = target->forward_layers(
             target->embed(xp), t_caches, 0, target->get_pos_lin_meta(cl, offset),
@@ -4489,17 +4512,6 @@ int silicon_engine_generate_tree_spec_b1(
         offset += cl;
     }
     auto pr_t = target->readout_argmax(mx::slice(*ht, {0, ht->shape(1) - 1, 0}, {1, ht->shape(1), target->cfg.hidden_size}));
-    int d_slot = 0;
-    for (int st = 0; st < prompt_len; st += 512) {
-        const int cl = std::min(512, prompt_len - st);
-        mx::array xp(prompt_ids + st, {1, cl}, mx::int32);
-        auto hd = draft->forward_layers(
-            draft->embed(xp), d_caches, 0, draft->get_pos_lin_meta(cl, d_slot),
-            (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
-        );
-        mx::eval(hd);
-        d_slot += cl;
-    }
     pr_t.eval();
     double t_prefill = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pre0).count();
 
@@ -4519,6 +4531,20 @@ int silicon_engine_generate_tree_spec_b1(
     int sweeps = 0, max_seen = 0, desyncs = 0, branching = 0;
 
     auto t_dec0 = std::chrono::steady_clock::now();
+    // Deferred post-TTFT draft prefill: first token is already emitted at t_prefill!
+    int d_slot = 0;
+    if (max_new_tokens > 1) {
+        for (int st = 0; st < prompt_len; st += tree_pre_chunk) {
+            const int cl = std::min(tree_pre_chunk, prompt_len - st);
+            mx::array xp(prompt_ids + st, {1, cl}, mx::int32);
+            auto hd = draft->forward_layers(
+                draft->embed(xp), d_caches, 0, draft->get_pos_lin_meta(cl, d_slot),
+                (cl > 1) ? "causal" : "", std::nullopt, std::nullopt, true, false
+            );
+            mx::eval(hd);
+            d_slot += cl;
+        }
+    }
     while (n_gen < max_new_tokens) {
         const int rem = max_new_tokens - n_gen;
         const int depth_cap = (rem > 1) ? std::min(dmax, rem - 1) : 0;

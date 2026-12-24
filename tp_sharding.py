@@ -975,7 +975,13 @@ class _AsymSwitchLinearShard(nn.Module):
             mode=str(getattr(projs[0], "mode", "affine")),
         )
 
-    def __call__(self, x: mx.array, local_indices: mx.array) -> mx.array:
+    def __call__(
+        self,
+        x: mx.array,
+        local_indices: mx.array,
+        *,
+        sorted_indices: bool = False,
+    ) -> mx.array:
         if self._quantized:
             y = mx.gather_qmm(
                 x,
@@ -987,10 +993,14 @@ class _AsymSwitchLinearShard(nn.Module):
                 group_size=self.group_size,
                 bits=self.bits,
                 mode=self.mode,
+                sorted_indices=sorted_indices,
             )
         else:
             y = mx.gather_mm(
-                x, self.weight.swapaxes(-1, -2), rhs_indices=local_indices
+                x,
+                self.weight.swapaxes(-1, -2),
+                rhs_indices=local_indices,
+                sorted_indices=sorted_indices,
             )
         if getattr(self, "bias", None) is not None:
             y = y + mx.expand_dims(self.bias[local_indices], -2)
@@ -1107,8 +1117,71 @@ class AsymSwitchGLU(nn.Module):
         indices: mx.array,
         scores: mx.array | None = None,
     ) -> mx.array:
-        # Match mlx_lm.models.switch_layers.SwitchGLU input convention:
-        #   x: [..., D], indices: [..., K] -> output: [..., K, D] (or [..., D] when scores given).
+        import os
+
+        # Active-Expert Compaction + Sorted NAX `gather_qmm` fast-path for multi-rank Asym-EP:
+        # Evaluates ONLY locally-owned routed assignments (skipping 100% of non-owned expert GEMVs
+        # and sorting by local expert ID when M_act >= 16 so M5 NAX block-grouped GEMM triggers).
+        orig_shape = x.shape[:-1]
+        n_tok_est = int(np.prod(orig_shape)) if orig_shape else 1
+        if (
+            (n_tok_est >= 2 or (self.num_local_experts * 4 <= self.total_experts))
+            and self.num_local_experts < self.total_experts
+            and os.environ.get("SILICON_ASYM_EP_DENSE_MASK", "0") != "1"
+        ):
+            orig_shape = x.shape[:-1]
+            d_dim = int(x.shape[-1])
+            k_top = int(indices.shape[-1])
+            n_tok = int(np.prod(orig_shape)) if orig_shape else 1
+            x_flat = x.reshape(n_tok, d_dim)
+            idx_flat = indices.reshape(n_tok * k_top)
+            if scores is not None:
+                sc_flat = scores.reshape(n_tok * k_top)
+                mx.eval(x_flat, idx_flat, sc_flat)
+            else:
+                sc_flat = None
+                mx.eval(x_flat, idx_flat)
+
+            idx_np = np.asarray(idx_flat)
+            active_pos = np.flatnonzero((idx_np >= self.expert_start) & (idx_np < self.expert_end))
+            if active_pos.size == 0:
+                z_sh = (*orig_shape, d_dim) if scores is not None else (*orig_shape, k_top, d_dim)
+                return _apply_group_all_sum(mx.zeros(z_sh, dtype=x.dtype), self._group)
+
+            loc_exp_np = (idx_np[active_pos] - self.expert_start).astype(np.uint32)
+            tok_idx_np = (active_pos // k_top).astype(np.uint32)
+            do_sort = bool(active_pos.size >= 16)
+            if do_sort:
+                order = np.argsort(loc_exp_np, kind="stable")
+                loc_exp_np = loc_exp_np[order]
+                tok_idx_np = tok_idx_np[order]
+                active_pos = active_pos[order]
+
+            tok_idx_mx = mx.array(tok_idx_np)
+            rhs_idx_mx = mx.array(loc_exp_np)
+            x_act = x_flat[tok_idx_mx][:, None, :]
+            if getattr(self, "gate_up_proj", None) is not None:
+                gu = self.gate_up_proj(x_act, rhs_idx_mx, sorted_indices=do_sort)
+                x_gate, x_up = mx.split(gu, 2, axis=-1)
+            else:
+                x_up = self.up_proj(x_act, rhs_idx_mx, sorted_indices=do_sort)
+                x_gate = self.gate_proj(x_act, rhs_idx_mx, sorted_indices=do_sort)
+            if self.activation is not None:
+                mid = self.activation(x_up, x_gate)
+            else:
+                mid = nn.silu(x_gate) * x_up
+            y_act = self.down_proj(mid, rhs_idx_mx, sorted_indices=do_sort).squeeze(-2)
+
+            if sc_flat is not None:
+                w_act = sc_flat[mx.array(active_pos.astype(np.uint32))].astype(y_act.dtype)[:, None]
+                out = mx.zeros((n_tok, d_dim), dtype=y_act.dtype).at[tok_idx_mx].add(y_act * w_act)
+                return _apply_group_all_sum(out.reshape(*orig_shape, d_dim), self._group)
+
+            pos_mx = mx.array(active_pos.astype(np.uint32))
+            out = mx.zeros((n_tok * k_top, d_dim), dtype=y_act.dtype).at[pos_mx].add(y_act)
+            return _apply_group_all_sum(out.reshape(*orig_shape, k_top, d_dim), self._group)
+
+        # Fallback dense-mask path (world_size == 1 or explicit dense mask override):
         x_exp = mx.expand_dims(x, (-2, -3))
         local_mask = (indices >= self.expert_start) & (indices < self.expert_end)
         local_idx = mx.where(local_mask, indices - self.expert_start, mx.zeros_like(indices))
@@ -1323,6 +1396,7 @@ class AsymEPMoEMLP(nn.Module):
         shared_expert_rank: int = 0,
         shared_experts: nn.Module | None = None,
         group: Any = None,
+        replicate_shared_overlap: bool = False,
     ) -> None:
         super().__init__()
         self.gate = gate
@@ -1333,7 +1407,8 @@ class AsymEPMoEMLP(nn.Module):
         self.rank = int(rank)
         self.shared_expert_rank = int(shared_expert_rank)
         self._group = group
-        if shared_experts is not None and self.rank == self.shared_expert_rank:
+        self._replicate_shared_overlap = bool(replicate_shared_overlap and shared_experts is not None)
+        if shared_experts is not None and (self._replicate_shared_overlap or self.rank == self.shared_expert_rank):
             self.shared_experts = shared_experts
 
     @classmethod
@@ -1347,6 +1422,7 @@ class AsymEPMoEMLP(nn.Module):
         shared_expert_rank: int = 0,
         group: Any = None,
         fuse_gate_up: bool = True,
+        replicate_shared_overlap: bool = False,
     ) -> "AsymEPMoEMLP":
         sw = mlp.switch_mlp
         ref_proj = (
@@ -1376,6 +1452,7 @@ class AsymEPMoEMLP(nn.Module):
             shared_expert_rank=shared_expert_rank,
             shared_experts=shared,
             group=group,
+            replicate_shared_overlap=replicate_shared_overlap,
         )
 
     def __call__(self, x: mx.array) -> mx.array:
@@ -1391,6 +1468,13 @@ class AsymEPMoEMLP(nn.Module):
                 scores = scores / mx.sum(scores, axis=-1, keepdims=True)
         y = self.switch_mlp(x, inds, scores=scores)
         shared = getattr(self, "shared_experts", None)
+        if self._replicate_shared_overlap and shared is not None:
+            y_shared = shared(x)
+            if self._group is not None and hasattr(self._group, "all_sum_overlapped_mlx"):
+                y_sum, y_shared = self._group.all_sum_overlapped_mlx(y, overlap_gpu=y_shared)
+                return y_sum + y_shared
+            mx.async_eval(y_shared)
+            return _apply_group_all_sum(y, self._group) + y_shared
         if shared is not None and self.rank == self.shared_expert_rank:
             y = y + shared(x)
         return _apply_group_all_sum(y, self._group)
@@ -1549,6 +1633,8 @@ def shard_model_asym_tp(
     model._tp_vocab_local = int(v_en - v_st)
     model._tp_vocab_parallel = bool(shard_lm_head and not tie_emb)
     model._asym_fused_projections = bool(fuse_projections)
+    if hasattr(model, "eval"):
+        model.eval()
     return plan
 
 
@@ -1575,6 +1661,7 @@ def shard_moe_asym_ep(
     shard_attention_tp: bool = False,
     shard_lm_head: bool = False,
     fuse_gate_up: bool = True,
+    replicate_shared_overlap: bool = False,
 ) -> AsymmetricTPPlan:
     """Shard MoE routed experts across `world_size` ranks proportional to `ratios` (`Asym-EP`).
 
@@ -1663,6 +1750,7 @@ def shard_moe_asym_ep(
                 shared_expert_rank=shared_rank,
                 group=mesh_group,
                 fuse_gate_up=fuse_gate_up,
+                replicate_shared_overlap=replicate_shared_overlap,
             )
         mx.eval(ly.parameters())
         if (idx + 1) % 4 == 0:
@@ -1683,6 +1771,8 @@ def shard_moe_asym_ep(
     model._tp_vocab_offset = int(v_st if shard_lm_head and not tie_emb else 0)
     model._tp_vocab_local = int((v_en - v_st) if shard_lm_head and not tie_emb else vocab_size)
     model._tp_vocab_parallel = bool(shard_lm_head and not tie_emb)
+    if hasattr(model, "eval"):
+        model.eval()
     return plan
 
 
@@ -1819,6 +1909,20 @@ class _HybridSuffixRecycleDrafter:
             pad = chain[-1] if chain else int(cur_tok)
             chain.extend([pad] * (k - len(chain)))
         return chain[:k]
+
+    def draft_confident(self, cur_tok: int, max_k: int = 4) -> list[int]:
+        """Return 0..max_k genuinely high-confidence draft tokens (NO dummy padding for giant MoEs)."""
+        if max_k <= 0:
+            return []
+        # 1. Exact suffix-automaton match (>=3-token suffix match in prompt/output history)
+        chain, match_len, _ = self.sam.draft(max_k=max_k, min_match_len=3)
+        # 2. High-confidence (>=2 verified hits) verifier token recycling tail
+        if len(chain) < max_k:
+            seed = chain[-1] if chain else int(cur_tok)
+            prev_ctx = chain[-2] if len(chain) >= 2 else (int(cur_tok) if chain else self._prev_tok)
+            rec = self.recycler.draft_chain(seed, prev_tok=prev_ctx, max_k=max_k - len(chain), min_conf=2)
+            chain.extend(rec)
+        return [int(t) for t in chain[:max_k]]
 
     def close(self) -> None:
         if self.base is not None and hasattr(self.base, "close"):
